@@ -1,5 +1,5 @@
-# The factory test boots (boot entries ff1_factory_{panel,hardware,fields}.conf,
-# written by ff1-boot-options.sh): systemd.unit=ff1-burnin.target replaces the default
+# The factory test boot (boot entry ff1_factory.conf, written by
+# ff1-boot-options.sh): systemd.unit=ff1-burnin.target replaces the default
 # target, so only what this file names starts. Not multi-user.target: the
 # kiosk startup, owner guard, tailscale, the OTA subvolume manager and every
 # feral user service stay off, so nothing updates, reboots or changes the
