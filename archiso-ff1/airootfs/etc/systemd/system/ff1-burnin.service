@@ -1,8 +1,7 @@
-# Runs ffos-user's ff1-burnin.sh on tty1 for the three factory test boots
-# (ff1-burnin.target). The entry's ff1.factory= word picks the test: panel
-# (load, then the Panel Check's black/gray loop until the power is pulled),
-# hardware (the unit checks once, result held), fields (the nine-point chart
-# and color fields, one per key press).
+# Runs ffos-user's ff1-burnin.sh on tty1 for the factory test boot
+# (ff1-burnin.target): the device QR, ten minutes of aging, then a menu of
+# nine tests (ffos-user docs/plans/factory-test-menu.md). An ff1.factory= word
+# on the command line (a boot set saved before the single entry) is ignored.
 #
 # Ordering:
 #   plymouth-quit, plymouth-quit-wait  Wants= as well as After=: on this boot
