@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Probe the kiosk Chromium's video decode path for silent green-frame failures.
+"""Probe feral-display's video decode path for silent green-frame failures.
 
 Context: feral-file/ffos-user#302 (fix: the amdgpu-vcn-h264-cap package one directory up). On FF1 (Radeon 680M, VCN 3.1.1) an H.264
 clip at 4096x4096 "plays" through VA-API but every decoded frame is an
@@ -13,9 +13,8 @@ How it works (all on the device, no extra packages):
   1. Serves a directory of test clips over HTTP on 127.0.0.1 with CORS and
      Range support (Chromium needs both: CORS so the canvas readback is not
      tainted, Range because the media stack fetches byte ranges).
-  2. Connects to the kiosk Chromium's DevTools socket (--remote-debugging-port
-     9222 in start-kiosk.sh) with a minimal hand-rolled WebSocket client and
-     picks the player page target.
+  2. Connects to the explicit diagnostic DevTools endpoint (see ../README.md)
+     and picks a page target.
   3. For each clip, evaluates an in-page probe that loads the clip in a
      DETACHED <video> (never inserted into the DOM, so nothing is drawn on the
      wall), waits for the first presented frame, samples two frames a second
@@ -28,9 +27,8 @@ How it works (all on the device, no extra packages):
      mediaCapabilities `powerEfficient` answer for that codec at that size.
 
 Usage (on the device, as the feralfile user, from this directory):
-  python3 probe-video-decode.py --clips /home/feralfile/probe-clips
-  python3 probe-video-decode.py --manifest manifests/bytedance-hevc-demo.json
-  python3 probe-video-decode.py --clips ./clips --manifest demo.json --json results.json
+  python3 probe-video-decode.py --devtools http://127.0.0.1:9224 --clips ./clips
+  python3 probe-video-decode.py --devtools http://127.0.0.1:9224 --manifest manifests/bytedance-hevc-demo.json
 
 Remote manifests are played straight from their URLs, so the CDN must send
 Access-Control-Allow-Origin (otherwise every row reads "unmeasured").
@@ -363,7 +361,7 @@ def find_player_target(devtools_http: str, page_prefix: str) -> dict:
             return target
     if pages:
         return pages[0]
-    raise SystemExit(f"no page target at {devtools_http}; is chromium-kiosk running with --remote-debugging-port?")
+    raise SystemExit(f"no page target at {devtools_http}; start a feral-display diagnostic worker first")
 
 
 # mediaCapabilities answers for the codec string it is given, not for the clip,
@@ -470,8 +468,8 @@ def main() -> int:
         help="JSON manifest of remote clips to play straight from their URLs (repeatable)",
     )
     parser.add_argument("--port", type=int, default=8765, help="local port to serve clips on")
-    parser.add_argument("--devtools", default="http://127.0.0.1:9222", help="Chromium DevTools HTTP endpoint")
-    parser.add_argument("--page-prefix", default="http://127.0.0.1:8080", help="URL prefix of the player page target")
+    parser.add_argument("--devtools", required=True, help="diagnostic DevTools HTTP endpoint")
+    parser.add_argument("--page-prefix", default="about:blank", help="preferred URL prefix when choosing a page")
     parser.add_argument("--timeout", type=float, default=20.0, help="seconds to wait for a first frame per clip")
     parser.add_argument(
         "--codec",

@@ -3,21 +3,21 @@
 
 Companion to probe-video-decode.py (same directory; imported for its clip
 server and DevTools client). Plays each named clip for N seconds in a
-detached <video> inside the kiosk page and reports decoded frame rate,
+detached <video> inside the diagnostic browser page and reports decoded frame rate,
 dropped frames, whole-system CPU busy (from /proc/stat, averaged over the
 window) and amdgpu busy percent sampled once before and once after. Written for #302 to price the software-decode
 path that a corrected driver cap would send 4096x4096 H.264 down:
 
-  python3 measure-video-decode-cost.py /home/feralfile/probe-clips \
+  python3 measure-video-decode-cost.py --devtools http://127.0.0.1:9224 /home/feralfile/probe-clips \
       h264_3840x2160.mp4,h264_4096x4096.mp4 10
 
 CPU is system-wide, so run it on an otherwise idle wall; the on-screen
 artwork's own decode is included in the number.
 """
+import argparse
 import importlib.util
 import json
 import pathlib
-import sys
 import urllib.parse
 
 spec = importlib.util.spec_from_file_location(
@@ -55,15 +55,17 @@ PLAY_JS = """
 })(%s, %d)
 """
 
-if len(sys.argv) != 4:
-    print("usage: measure-video-decode-cost.py <clips-dir> <name,name,...> <seconds>", file=sys.stderr)
-    sys.exit(2)
-clips_dir = pathlib.Path(sys.argv[1])
-names = sys.argv[2].split(",")
-seconds = int(sys.argv[3])
+parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
+parser.add_argument("--devtools", required=True, help="diagnostic DevTools HTTP endpoint")
+parser.add_argument("clips_dir", type=pathlib.Path)
+parser.add_argument("names", help="comma-separated clip filenames")
+parser.add_argument("seconds", type=int)
+args = parser.parse_args()
+names = args.names.split(",")
+seconds = args.seconds
 port = 8766
-server = probe.serve_clips(clips_dir.resolve(), port)
-target = probe.find_player_target("http://127.0.0.1:9222", "http://127.0.0.1:8080")
+server = probe.serve_clips(args.clips_dir.resolve(), port)
+target = probe.find_player_target(args.devtools, "about:blank")
 session = probe.CDPSession(target["webSocketDebuggerUrl"], timeout=seconds + 30)
 try:
     for name in names:
