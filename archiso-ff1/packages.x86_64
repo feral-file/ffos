@@ -37,7 +37,7 @@ p7zip
 btrfs-progs
 dmidecode
 tpm2-tools
-# mesa provides libva-mesa-driver (radeonsi VAAPI) for Chromium hardware video
+# mesa provides libva-mesa-driver (radeonsi VAAPI) for hardware video
 # decode on the AMD iGPU; no separate VA driver package is needed
 mesa
 vulkan-radeon
@@ -70,7 +70,6 @@ wayland
 cage
 wlroots0.18
 xorg-xwayland
-chromium
 wlr-randr
 grim
 # seatd gives cage DRM/input access without a logind session (ffos#126): no
