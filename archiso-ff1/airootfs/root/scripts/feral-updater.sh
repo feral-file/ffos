@@ -13,6 +13,19 @@ log_error() {
   echo "$(date '+%Y-%m-%dT%H:%M:%S%z') [ERROR] id=$UNIQUE_ID message=\"$message\""
 }
 
+IMAGE_OVERRIDE=""
+if [[ "${1:-}" == "--image" ]]; then
+  # An explicit URL must select one object, with no curl URL globbing.
+  url_glob='[][{}]'
+  if [[ $# -lt 2 || $# -gt 3 || ! "${2:-}" =~ ^https://[^/?#[:space:]]+/[^?#[:space:]]+\.iso$ ||
+        "${2:-}" =~ $url_glob ]]; then
+    echo "Usage: $0 --image https://host/path/image.iso [update-id]" >&2
+    exit 1
+  fi
+  IMAGE_OVERRIDE="$2"
+  shift 2
+fi
+
 # Accept UNIQUE_ID from argument, or default to current UNIX timestamp
 if [[ $# -ge 1 && -n "$1" ]]; then
   UNIQUE_ID="$1"
@@ -33,6 +46,7 @@ fi
 exec 9>"$LOCKFILE"
 if ! flock -n 9; then
   log_error "Lock already held by another instance."
+  [[ -z "$IMAGE_OVERRIDE" ]] || exit 1
   exit 0
 fi
 
@@ -55,6 +69,13 @@ fi
 source /root/scripts/internet-check.sh
 if ! internet_reachable; then
   log_error "No network connection. Aborting update."
+  [[ -z "$IMAGE_OVERRIDE" ]] || exit 1
+  exit 0
+fi
+
+if [[ -n "$IMAGE_OVERRIDE" ]]; then
+  log_info "Running full OTA update with the explicitly selected image."
+  /root/scripts/feral-system-update.sh "$IMAGE_OVERRIDE" "$UNIQUE_ID" 9>&-
   exit 0
 fi
 

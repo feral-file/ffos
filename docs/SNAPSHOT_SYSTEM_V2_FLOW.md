@@ -77,6 +77,14 @@ While the update runs, `feral-updater.sh` (the caller of this script and of the 
 
 The btrfs default subvolume remains `@snapshots/@` throughout. Only after a successful boot from `@ota_new` does the subvolume manager promote it (see Post-boot promotion).
 
+To install a specific signed ISO over OTA, run the updater as root with its HTTPS URL.
+
+```bash
+sudo /root/scripts/feral-updater.sh --image https://updates.example.com/download/FF1-3.2.4.iso
+```
+
+The updater uses the same lock, download, signature verification, state carry, and one-shot boot as a scheduled full-image OTA. The signature must be available at the ISO URL with `.sig` appended. A successful update reboots the device. The installed image supplies the branch and endpoint for future scheduled updates.
+
 **V1 difference** — In v1, OTA wrote boot files directly to `/boot`, updated mkinitcpio in chroot, and set the btrfs default to `@ota_new` before rebooting. v2 defers writing to `/boot` until after a successful candidate boot and uses a one-shot entry so a bad update does not change the default.
 
 ### What survives an OTA

@@ -806,7 +806,7 @@ rsync_main=$(line_of '"$SFS_MOUNT"/ "$NEW_ROOT"/')
 guard=$(line_of 'if ! refuse_update_without_carry "$SFS_MOUNT"; then')
 sfs_mount=$(line_of 'mount -t squashfs -o loop "$SFS_PATH" "$SFS_MOUNT"')
 stoppable=$(line_of 'if ! check_controld_stoppable; then')
-download=$(line_of 'download_file_with_slow_retry "$ENDPOINT$IMAGE_URL" "$ISO_FILE" "OTA image"')
+download=$(line_of 'download_file_with_slow_retry "$IMAGE_URL" "$ISO_FILE" "OTA image"')
 for v in sigs rsync_main guard sfs_mount stoppable download; do
   [[ -n "${!v}" ]] || fail "wiring: $v not found in feral-system-update.sh"
 done
