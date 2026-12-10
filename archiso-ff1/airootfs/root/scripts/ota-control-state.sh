@@ -55,6 +55,7 @@
 # a device sets them.
 FF1_CONTROL_STATE_DIR="${FF1_CONTROL_STATE_DIR:-/home/feralfile/.state/control}"
 FF1_MEDIA_HEALTH_STATE_DIR="${FF1_MEDIA_HEALTH_STATE_DIR:-/home/feralfile/.state/media-health}"
+FF1_AUTO_UPDATE_STATE_FILE="${FF1_AUTO_UPDATE_STATE_FILE:-/home/feralfile/.state/auto-update}"
 FF1_CONTROL_USER="${FF1_CONTROL_USER:-feralfile}"
 FF1_CONTROLD_OTA_STOP_MARKER="${FF1_CONTROLD_OTA_STOP_MARKER:-/run/feral-controld-ota-stop}"
 # Where this helper lives in an image; its absence in a candidate marks an
@@ -124,8 +125,13 @@ control_path_state() {
 #                     skipped, and a copy that fails part-way is removed from
 #                     the candidate, so the next boot rebuilds the store from
 #                     nothing rather than opening a torn database.
+#   auto-update       owner's automatic-updates preference (feral-file#3657):
+#                     plain "true\n" / "false\n" file written by
+#                     feral-controld. Carried in the same stopped window so
+#                     toggling automatic updates off during a full-image
+#                     download is not silently reverted on reboot.
 best_effort_state_paths() {
-  printf '%s\n' "$FF1_MEDIA_HEALTH_STATE_DIR"
+  printf '%s\n' "$FF1_MEDIA_HEALTH_STATE_DIR" "$FF1_AUTO_UPDATE_STATE_FILE"
 }
 
 # soft_path_state PATH: control_path_state for a best-effort path: "present",
