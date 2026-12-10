@@ -165,6 +165,8 @@ LIVE_NEW="$LIVE.new"
 DEST_NEW="$CAND$LIVE_NEW"
 MEDIA="$WORK/live/home/feralfile/.state/media-health"
 DEST_MEDIA="$CAND$MEDIA"
+AUTO_UPDATE="$WORK/live/home/feralfile/.state/auto-update"
+DEST_AUTO_UPDATE="$CAND$AUTO_UPDATE"
 
 # reset_case: stale candidate copy from the "OTA start", fresh live state.
 reset_case() {
@@ -200,6 +202,7 @@ run_helper() {
     export PATH="$WORK/bin:$PATH"
     export FF1_CONTROL_STATE_DIR="$LIVE"
     export FF1_MEDIA_HEALTH_STATE_DIR="$MEDIA"
+    export FF1_AUTO_UPDATE_STATE_FILE="$AUTO_UPDATE"
     export FF1_CONTROLD_OTA_STOP_MARKER="$MARKER"
     # shellcheck source=/dev/null
     source "$HELPER"
@@ -836,5 +839,23 @@ if [[ -z "$held_check" ]] || ! (( reboot < held_check && held_check < force )); 
 fi
 grep -qF '"/root/scripts/ota-control-state.sh"' "$ROOT_DIR/archiso-ff1/profiledef.sh" \
   || fail "wiring: profiledef.sh must list /root/scripts/ota-control-state.sh"
+
+echo "== auto-update setting changed during OTA download"
+reset_case
+printf 'true\n' > "$DEST_AUTO_UPDATE"
+printf 'false\n' > "$AUTO_UPDATE"
+run_helper carry_control_state "$CAND"
+(( RC == 0 )) || { cat "$WORK/out"; fail "auto-update: rc=$RC"; }
+[[ "$(cat "$DEST_AUTO_UPDATE")" == "false" ]] || fail "auto-update: candidate kept stale value after live change"
+# Also carried when only auto-update changed and no control dir exists.
+reset_case
+rm -rf "$LIVE" "$DEST"
+mkdir -p "$(dirname "$AUTO_UPDATE")" "$(dirname "$DEST_AUTO_UPDATE")"
+printf 'true\n' > "$DEST_AUTO_UPDATE"
+printf 'false\n' > "$AUTO_UPDATE"
+run_helper carry_control_state "$CAND"
+(( RC == 0 )) || { cat "$WORK/out"; fail "auto-update-only: rc=$RC"; }
+[[ "$(cat "$DEST_AUTO_UPDATE")" == "false" ]] || fail "auto-update-only: candidate did not receive live false"
+grep -qxF -- "$stop_line" "$WORK/calls" || fail "auto-update-only: controld not stopped before copying auto-update"
 
 echo "ota-control-state: all cases passed"
