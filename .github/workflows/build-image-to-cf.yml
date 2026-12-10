@@ -30,7 +30,7 @@ on:
         description: 'ffos-user repository reference'
         required: true
         type: string
-        default: 'develop'
+        default: 'f40264c69651f7307f93aa61b31540760758b1cf' # FF1 in-house CEF 158 candidate
       dev_iso:
         description: "Build development ISO"
         required: true
