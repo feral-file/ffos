@@ -26,6 +26,16 @@ source /root/scripts/ota-download.sh
 
 trap 'code=$?; log_error "EXCEPTION ERR: LINE=$LINENO CMD=\"$BASH_COMMAND\""; exit $code' ERR
 
+# Respect the owner's automatic-updates setting (feral-file#3657).
+AUTO_UPDATE_STATE_FILE="/home/feralfile/.state/auto-update"
+if [[ -r "$AUTO_UPDATE_STATE_FILE" ]]; then
+  auto_setting="$(tr -d '[:space:]' < "$AUTO_UPDATE_STATE_FILE" 2>/dev/null || true)"
+  if [[ "$auto_setting" == "false" ]]; then
+    log_info "Automatic updates are disabled ($AUTO_UPDATE_STATE_FILE); skipping recovery update."
+    exit 0
+  fi
+fi
+
 # Check if OTA updater is running - don't interfere with normal updates
 if /usr/bin/flock -n /run/feral-updater.lock -c "exit 0" 2>/dev/null; then
   # Lock is available (no OTA update running)

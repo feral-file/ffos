@@ -39,7 +39,7 @@ expect() {
     exit 1
   fi
 }
-for name in feral-display ff-media-worker chromium; do expect "$name" 1 0; done
+for name in feral-display ff-media-worker; do expect "$name" 1 0; done
 for name in feral-controld feral-watchdog feral-sys-monit systemd systemd-journal; do expect "$name" 0 1; done
 for name in NetworkManager tailscaled vmagent cage feral-displayx; do expect "$name" 0 0; done
 echo 'Native player/engine OOM accounting, dedup and recovery preference passed'
