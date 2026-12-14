@@ -51,7 +51,7 @@ download_file() {
 trap 'code=$?; log_error "EXCEPTION ERR: LINE=$LINENO CMD=\"$BASH_COMMAND\""; exit $code' ERR
 
 if [[ $# -lt 2 || -z "${1:-}" || -z "${2:-}" ]]; then
-  echo "ERROR: Usage: $0 /path/to/image.zip 2025-06-19T16:00:00"
+  echo "ERROR: Usage: $0 <endpoint-relative image path or HTTPS ISO URL> <update-id>"
   exit 1
 fi
 
@@ -114,8 +114,11 @@ log_info "=== OTA Update: Snapshot-based Update with One-Shot Candidate Boot ===
 # --- Step 1: Load local config ------------------------------------------------
 log_progress "0" "Getting device information..."
 
-log_info "Loading config from $CONFIG_FILE"
-ENDPOINT=$(jq -r '.endpoint' "$CONFIG_FILE")
+if [[ "$IMAGE_URL" != https://* ]]; then
+  log_info "Loading config from $CONFIG_FILE"
+  ENDPOINT=$(jq -r '.endpoint' "$CONFIG_FILE")
+  IMAGE_URL="$ENDPOINT$IMAGE_URL"
+fi
  
 log_progress "5" "Preparing update environment..."
 
@@ -159,7 +162,7 @@ fi
 log_progress "10" "Downloading new iso..."
 mkdir -p "$TMP_DIR"
  
-TOTAL_SIZE=$(curl -sLI "$ENDPOINT$IMAGE_URL" \
+TOTAL_SIZE=$(curl -sLI "$IMAGE_URL" \
   | tr -d '\r' \
   | awk 'BEGIN{IGNORECASE=1} /^content-length:/ {print $2}' \
   | tail -n1)
@@ -303,14 +306,14 @@ PROGRESS_PID=$!
 # retried by this script: it exits with "Failed to download OTA image.", which
 # feral-controld's OTA gate classifies as transient and retries by re-running
 # this whole script.
-download_file_with_slow_retry "$ENDPOINT$IMAGE_URL" "$ISO_FILE" "OTA image"
+download_file_with_slow_retry "$IMAGE_URL" "$ISO_FILE" "OTA image"
 
 kill "$PROGRESS_PID" 2>/dev/null || true
 
 # Download signature file
 log_progress "80" "Verifying download integrity..."
 
-download_file "$ENDPOINT$IMAGE_URL.sig" "$ISO_FILE.sig" "signature file" || {
+download_file "$IMAGE_URL.sig" "$ISO_FILE.sig" "signature file" || {
   log_error "Failed to download signature file."
   exit 1
 }

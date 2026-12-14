@@ -13,11 +13,42 @@ log_error() {
   echo "$(date '+%Y-%m-%dT%H:%M:%S%z') [ERROR] id=$UNIQUE_ID message=\"$message\""
 }
 
+AUTO_MODE="false"
+if [[ "${1:-}" == "--auto" ]]; then
+  AUTO_MODE="true"
+  shift
+fi
+
+IMAGE_OVERRIDE=""
+if [[ "${1:-}" == "--image" ]]; then
+  # An explicit URL must select one object, with no curl URL globbing.
+  url_glob='[][{}]'
+  if [[ $# -lt 2 || $# -gt 3 || ! "${2:-}" =~ ^https://[^/?#[:space:]]+/[^?#[:space:]]+\.iso$ ||
+        "${2:-}" =~ $url_glob ]]; then
+    echo "Usage: $0 [--auto] [--image https://host/path/image.iso] [update-id]" >&2
+    exit 1
+  fi
+  IMAGE_OVERRIDE="$2"
+  shift 2
+fi
+
 # Accept UNIQUE_ID from argument, or default to current UNIX timestamp
 if [[ $# -ge 1 && -n "$1" ]]; then
   UNIQUE_ID="$1"
 else
   UNIQUE_ID="$(date +%s)"
+fi
+
+# Respect the owner's automatic-updates setting (feral-file#3657).
+# Only timer-driven (--auto) runs check this flag; manual updateToLatestVersion
+# (feral-updater-run@.service) and --image runs always proceed.
+AUTO_UPDATE_STATE_FILE="/home/feralfile/.state/auto-update"
+if [[ "$AUTO_MODE" == "true" && -z "$IMAGE_OVERRIDE" && -r "$AUTO_UPDATE_STATE_FILE" ]]; then
+  auto_setting="$(tr -d '[:space:]' < "$AUTO_UPDATE_STATE_FILE" 2>/dev/null || true)"
+  if [[ "$auto_setting" == "false" ]]; then
+    log_info "Automatic updates are disabled ($AUTO_UPDATE_STATE_FILE); skipping update."
+    exit 0
+  fi
 fi
 
 # Acquire exclusive lock (non-blocking).
@@ -33,6 +64,7 @@ fi
 exec 9>"$LOCKFILE"
 if ! flock -n 9; then
   log_error "Lock already held by another instance."
+  [[ -z "$IMAGE_OVERRIDE" ]] || exit 1
   exit 0
 fi
 
@@ -55,6 +87,13 @@ fi
 source /root/scripts/internet-check.sh
 if ! internet_reachable; then
   log_error "No network connection. Aborting update."
+  [[ -z "$IMAGE_OVERRIDE" ]] || exit 1
+  exit 0
+fi
+
+if [[ -n "$IMAGE_OVERRIDE" ]]; then
+  log_info "Running full OTA update with the explicitly selected image."
+  /root/scripts/feral-system-update.sh "$IMAGE_OVERRIDE" "$UNIQUE_ID" 9>&-
   exit 0
 fi
 

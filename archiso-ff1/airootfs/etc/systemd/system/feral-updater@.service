@@ -4,6 +4,6 @@ After=network.target
 
 [Service]
 Type=simple
-ExecStart=/root/scripts/feral-updater.sh
+ExecStart=/root/scripts/feral-updater.sh --auto
 StandardOutput=append:/var/log/auto-updaterd.log
 StandardError=append:/var/log/auto-updaterd.log

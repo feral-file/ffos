@@ -107,11 +107,11 @@ bsdtar -tf amdgpu-vcn-h264-cap-*.pkg.tar.zst
 
 `verify/` holds the tooling and the raw results the fix was measured with:
 
-- `probe-video-decode.py`: runs on the device, drives the kiosk Chromium over
-  its DevTools port, plays each clip in a detached `<video>` and reports
+- `probe-video-decode.py`: runs on the device, connects to a feral-display
+  diagnostic worker, plays each clip in a detached `<video>` and reports
   whether the frames are real, the zero-YUV green, or stalled, plus
-  Chromium's `powerEfficient` answer (hardware vs software) per clip.
-  Dependency-free (python3 only).
+  the browser's `powerEfficient` answer per clip. The Python client uses
+  only the standard library.
 - `gen-video-decode-probe-clips.sh`: generates the macroblock bracket clips
   with ffmpeg on a dev machine (`--hevc` for the HEVC twins).
 - `measure-video-decode-cost.py`: decoded fps, dropped frames, CPU and GPU
@@ -128,17 +128,35 @@ bsdtar -tf amdgpu-vcn-h264-cap-*.pkg.tar.zst
   open on a black frame (multiview, Dolby Vision, one 1080p Main10) show
   content when sampled with `--sample-gap 4`; only HEVC RExt fails.
 
-With the package installed and the device rebooted:
+With the package installed and the device rebooted, run as `feralfile` in
+the device's Wayland session. Use a separate profile and loopback port for
+the diagnostic worker.
 
 ```
-cat /sys/module/amdgpu/srcversion      # differs from the stock module's
-modinfo -n amdgpu                      # .../updates/amdgpu.ko.zst
-python3 verify/probe-video-decode.py --clips /home/feralfile/probe-clips
+cat /sys/module/amdgpu/srcversion       # differs from the stock module's
+modinfo -n amdgpu                       # .../updates/amdgpu.ko.zst
+(
+  profile=$(mktemp -d)
+  WAYLAND_DISPLAY=${WAYLAND_DISPLAY:-wayland-0} AMD_DEBUG=nodcc \
+    /usr/bin/feral-display --cef --ffos-headless --ozone-platform=wayland \
+    --use-angle=vulkan --disable-vulkan-surface \
+    --enable-features=Vulkan,VulkanFromANGLE,DefaultANGLEVulkan,VaapiIgnoreDriverChecks \
+    --remote-debugging-address=127.0.0.1 --remote-debugging-port=9224 \
+    --user-data-dir="$profile" >"$profile/browser.log" 2>&1 &
+  browser=$!
+  trap 'kill -TERM "$browser" 2>/dev/null; wait "$browser"; rm -rf "$profile"' EXIT
+  endpoint=http://127.0.0.1:9224
+  for attempt in {1..40}; do
+    curl -fsS "$endpoint/json/list" >/dev/null 2>&1 && break
+    sleep 0.25
+  done
+  curl -fsS "$endpoint/json/list" >/dev/null || { cat "$profile/browser.log" >&2; exit 1; }
+  python3 verify/probe-video-decode.py --devtools "$endpoint" --clips /home/feralfile/probe-clips
+)
 ```
 
 The `h264_4096x4096` row must read `ok` with
 `powerEfficient(avc1.640034)=False`, `h264_4080x4096` flips to `False` as
 well (height cap), every other H.264 row stays `True`, and all HEVC rows are
-unchanged. `VaapiIgnoreDriverChecks` must stay in the kiosk's Chromium
-flags: on AMD under Vulkan/ANGLE it is what enables hardware decode at all,
-and without it HEVC has no decoder (Chromium ships no software HEVC).
+unchanged. `VaapiIgnoreDriverChecks` enables hardware decode on AMD under
+Vulkan/ANGLE. HEVC relies on the hardware decoder in this browser build.

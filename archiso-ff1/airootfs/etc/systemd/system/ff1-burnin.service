@@ -11,7 +11,7 @@
 #       check, pulled directly, as feral-kiosk-startup.service does.
 #
 # Runs as root: DDC/CI, wpa_cli and Bluetooth discovery need it, and so
-# Chromium runs with --no-sandbox (an offline local page on a boot an engineer
+# the CEF worker runs with --no-sandbox (an offline local page on a boot an engineer
 # picked from the menu). XDG_RUNTIME_DIR is this unit's own runtime directory,
 # because root has no logind session here; the script also writes its status
 # there.
