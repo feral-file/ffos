@@ -24,6 +24,39 @@ jobs:
       - name: Run repo verification
         run: ./scripts/verify.sh
 
+      # The agent guards exist in both repos because each clone's hooks run a
+      # local file; ffos-user is the source (AGENTS.md). Compared against
+      # ffos-user develop, so only on the develop line: staging and release
+      # legitimately carry older copies until the next promotion.
+      - name: Checkout ffos-user agent guards
+        if: github.base_ref == 'develop' || github.ref == 'refs/heads/develop'
+        uses: actions/checkout@v4
+        with:
+          repository: feral-file/ffos-user
+          ref: develop
+          path: .ffos-user
+          sparse-checkout: |
+            scripts
+            .claude
+            .codex
+            .cursor/hooks.json
+            .gemini
+            .opencode/plugins
+
+      - name: Agent guards match ffos-user
+        if: github.base_ref == 'develop' || github.ref == 'refs/heads/develop'
+        run: |
+          rc=0
+          for f in scripts/agent-iso-build-guard.sh scripts/agent-branch-flow-guard.sh \
+                   scripts/test-agent-iso-build-guard.sh scripts/test-agent-branch-flow-guard.sh \
+                   scripts/codex-hook-trust.sh scripts/verify-agent-hooks-e2e.sh \
+                   .claude/settings.json .codex/hooks.json .cursor/hooks.json \
+                   .gemini/settings.json .opencode/plugins/iso-build-guard.js; do
+            cmp "$f" ".ffos-user/$f" || rc=1
+          done
+          [ "$rc" -eq 0 ] || echo "::error::agent guard files differ from ffos-user develop; copy them from ffos-user unchanged (AGENTS.md)"
+          exit "$rc"
+
       - name: Exercise owner firewall in an isolated network namespace
         run: |
           sudo apt-get update

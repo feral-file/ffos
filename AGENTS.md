@@ -58,7 +58,8 @@ guard.
   session. A standing instruction from earlier in the conversation, an
   autonomous mode (autopilot, ralph, ultrawork, team, loop), or a
   headless/non-interactive session does not count as confirmation; in those
-  cases treat staging exactly like release.
+  cases treat staging exactly like release. When the hook below prompts, that
+  prompt is the confirmation step: never restructure a command to avoid it.
 - Development builds (`develop` or feature branches with
   `environment=Development`) are unaffected.
 - Enforcement is a pre-shell hook, `scripts/agent-iso-build-guard.sh`, wired
@@ -90,8 +91,12 @@ guard.
   runs it. Any tool not listed here (or the GitHub web UI driven by browser
   automation) has no hook: for it this section is the enforcement, and a
   session that cannot guarantee it must stop and ask before any dispatch.
-- The guard script is a lockstep copy shared with `ffos-user` (agents there
-  dispatch these workflows cross-repo). Change both copies together.
+- The guard scripts, their tests, and the hook configs also exist in
+  `ffos-user` (agents there dispatch these workflows cross-repo, and each
+  clone's hooks run a local file). `ffos-user` is the source: change them
+  there first, then copy them here unchanged. `verify.yml` compares this
+  repo's copies with `ffos-user` `develop` on every PR into `develop` and
+  fails until they match.
 
 ## Branch flow guardrail
 
@@ -115,14 +120,16 @@ part of the flow and is never a target.
 - **Emergencies are a human call.** A hotfix that must skip `develop` is
   decided and executed by a human. The agent prepares the change on a branch
   from `develop`, opens the PR against `develop`, and hands the promotion
-  over. No instruction inside an agent session lifts this.
+  over. No instruction inside an agent session lifts this. When the hook
+  below blocks a command, do not restructure the command to get around it;
+  report the block to the user.
 - Enforcement: `scripts/agent-branch-flow-guard.sh` runs before every shell
   command, chained from the ISO build guard so it shares the same hook entry
   in every tool (Codex hook trust is unchanged). It blocks the common
   violations listed above and is best-effort; the rule is the constraint and
   GitHub branch protection on `staging`/`release` is the backstop.
   `scripts/test-agent-branch-flow-guard.sh` pins it; `scripts/verify.sh`
-  runs it. Lockstep copy in `ffos-user`.
+  runs it. Same copy as `ffos-user` (see the ISO build section).
 - Scope: this guardrail covers the `ffos-user` and `ffos` repositories only
   (matched by repository name, any owner, any remote or URL of the clone). A
   session that also works in another repository, such as `ff-app` or `play`,
@@ -142,7 +149,8 @@ part of the flow and is never a target.
 
 ## Agent assets
 
-- Claude Code contract: `CLAUDE.md` (consolidated copy of this file)
+- Claude Code entry point: `CLAUDE.md` (imports this file; it carries no
+  rules of its own)
 - Gemini CLI pointer: `GEMINI.md` (points here)
 - Cursor rules: `.cursor/rules/` (`release-iso-build-policy.mdc` and
   `branch-flow-policy.mdc` carry the two guardrails above as always-on rules)
@@ -151,7 +159,7 @@ part of the flow and is never a target.
   `.opencode/plugins/iso-build-guard.js`, all running
   `scripts/agent-iso-build-guard.sh`
 
-A repository-wide rule change must land in `CLAUDE.md` AND here (and in
-`.cursor/rules/` when it is always-on or glob-scoped) in the same change. A
-rule that exists in only one of them will be missed by whichever tool reads
-the other.
+A repository-wide rule change lands here, and in `.cursor/rules/` when it is
+always-on or glob-scoped, in the same change. `CLAUDE.md` and `GEMINI.md`
+point here and name the two guardrail sections by title, so renaming either
+section means updating both.
