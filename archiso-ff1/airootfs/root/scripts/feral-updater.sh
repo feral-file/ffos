@@ -56,9 +56,9 @@ fi
 # Cross-repo contract (ffos#124): ffos-user's feral-watchdog reads this lock
 # from /proc/locks and defers its reboots and Chromium escalation while it is
 # held, so an update is not killed by recovery actions it provokes itself.
-# That relies on this path and on the lock staying held across both children
-# below, until each has requested its reboot (they get 9>&- only so they do
-# not inherit the fd; this shell keeps it). Moving the lock or releasing it
+# That relies on this path and on the lock staying held across the image
+# update below until it has requested its reboot (it gets 9>&- only so it
+# does not inherit the fd; this shell keeps it). Moving the lock or releasing it
 # early silently turns the watchdog's gate off. The watchdog caps one hold at
 # 8 h, so a wedged update cannot disable recovery indefinitely.
 exec 9>"$LOCKFILE"
@@ -145,7 +145,10 @@ if [[ "$ENV_MODE" == "live" ]]; then
   else
     # Nothing else to do: daemons and the player reach a device only inside
     # a full image, so units, session scripts and binaries always match.
-    log_info "✅ Image already up-to-date."
+    # The progress=100 line is the completion signal: feral-controld's OTA
+    # gate (ffos-user otagate/runner.go) ends a run only on that or on an
+    # [ERROR] line, and reports a run that exits without one as failed.
+    echo "$(date '+%Y-%m-%dT%H:%M:%S%z') [PROGRESS] id=$UNIQUE_ID progress=100 message=\"Image already up-to-date.\""
   fi
 else
   log_info "Aborting update in test mode. No updates will be applied."
