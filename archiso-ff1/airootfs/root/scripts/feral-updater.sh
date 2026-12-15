@@ -143,8 +143,9 @@ if [[ "$ENV_MODE" == "live" ]]; then
     log_info "📦 New Image version detected. Running full OTA update..."
     /root/scripts/feral-system-update.sh "$image_url" "$UNIQUE_ID" 9>&-
   else
-    log_info "✅ Image already up-to-date. Checking for package updates..."
-    /root/scripts/feral-service-update.sh "$UNIQUE_ID" 9>&-
+    # Nothing else to do: daemons and the player reach a device only inside
+    # a full image, so units, session scripts and binaries always match.
+    log_info "✅ Image already up-to-date."
   fi
 else
   log_info "Aborting update in test mode. No updates will be applied."

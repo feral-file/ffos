@@ -73,7 +73,7 @@ OTA is implemented in `feral-system-update.sh`. High-level sequence:
 11. Run **`bootctl set-oneshot arch-candidate.conf`** (with TERM/INT/HUP ignored) so the next boot uses the candidate entry once.
 12. Reboot.
 
-While the update runs, `feral-updater.sh` (the caller of this script and of the pacman path, `feral-service-update.sh`) holds `/run/feral-updater.lock`. feral-watchdog (ffos-user) reads that lock from `/proc/locks` and defers its reboots and Chromium escalation until it is released, because the update's IO and disk use can trip them and the update ends in its own reboot. It caps one hold at 8 h, so a wedged update cannot disable recovery indefinitely. Keep the lock path, and keep it held across both children until each has requested its reboot. controld's boot OTA gate no longer stops the watchdog around the update.
+While the update runs, `feral-updater.sh` (the caller of this script) holds `/run/feral-updater.lock`. feral-watchdog (ffos-user) reads that lock from `/proc/locks` and defers its reboots and Chromium escalation until it is released, because the update's IO and disk use can trip them and the update ends in its own reboot. It caps one hold at 8 h, so a wedged update cannot disable recovery indefinitely. Keep the lock path, and keep it held across both children until each has requested its reboot. controld's boot OTA gate no longer stops the watchdog around the update.
 
 The btrfs default subvolume remains `@snapshots/@` throughout. Only after a successful boot from `@ota_new` does the subvolume manager promote it (see Post-boot promotion).
 
@@ -264,17 +264,20 @@ which branch they took; a missing ffos-user checkout fails the build.
 `scripts/verify.sh` pins that gate in all three. In
 `pure-build-image-to-cf.yml` controld comes from the branch's package
 repository, not from that checkout, so there the ffos-user check only
-reflects the ref; the device-side marker check below covers it. An old image that only
-gets a newer controld through the package rail (`feral-service-update.sh`)
-never creates control state, because `controld.json` is written only at
-image build. That argument does not cover a *downgrade*: a device that
-already holds control state and moves to an older image keeps that state
-and can then run a current controld via the package rail, with the old
-updater deciding its next OTA. That is why the downgrade guard above
-refuses such an update. The package rail itself holds `feral-controld`
-back when control state exists live and the repository build does not
-provide `feral-controld-control-v1` (or cannot be read), or when a control
-path cannot be classified (stat error: counts as present, §8.1); the other
+reflects the ref; the device-side marker check below covers it.
+
+Images up to 3.2.5 also update packages between images
+(`feral-service-update.sh`, removed after 3.2.5; later images install full
+images only). On those images an old image that only gets a newer controld
+that way never creates control state, because `controld.json` is written
+only at image build. That argument does not cover a *downgrade*: a device
+that already holds control state and moves to an older image keeps that
+state and can then run a current controld from the package repo, with the
+old updater deciding its next OTA. That is why the downgrade guard above
+refuses such an update. Their package updater holds `feral-controld` back
+when control state exists live and the repository build does not provide
+`feral-controld-control-v1` (or cannot be read), or when a control path
+cannot be classified (stat error: counts as present, §8.1); the other
 packages still update.
 
 **Reset images and legacy retirement (feral-file#3551).** A
@@ -305,28 +308,20 @@ that the image carries `control/`, and a controller registered without a
 topic would be stranded off the LAN on older firmware.
 
 <a id="controld-capability-marker"></a>**Controld capability marker.** The
-component builds (`build-components.yaml`, `manual-build-components.yaml`,
-`build-image-from-tags.yml`) add `provides=('feral-controld-control-v1')` to
+component builds (`build-components.yaml`, `build-image-from-tags.yml`) add `provides=('feral-controld-control-v1')` to
 the feral-controld package exactly when the ffos-user checkout contains
 `components/feral-controld/control/`; `scripts/verify.sh` pins it. On a
-device that holds control state, both the OTA guard and the package rail
-require that marker and ignore the version: `pkgver` is the operator-typed
+device that holds control state, the OTA guard (and, on images up to 3.2.5,
+the package updater) requires that marker and ignore the version: `pkgver` is the operator-typed
 `version` input and says nothing about the protocol, so a pre-protocol ref
 built with a higher number would otherwise pass. Runbook consequences:
 
 - A pre-protocol controld can never reach a device that holds control state,
-  through an image or the package rail, whatever its version.
-- Rolling controld back on the package rail is allowed only to a build that
-  carries the marker (any protocol-capable ref). Such a rollback still needs
-  a version `pacman` sees as different, since `pacman -S --needed` skips an
-  equal one and installs a lower one with a warning.
+  through an image or a package, whatever its version.
 - Once a device has run a control-enabled release, it cannot OTA to an image
   without the carry step or the marker except through a factory reset.
-- Packages and images built before the marker existed carry the protocol
-  but not the marker. Before any control-enabled image ships on a channel,
-  rebuild and push `feral-controld` on that channel from a marker-emitting
-  workflow; otherwise devices that already hold control state (lab and
-  staging) hold controld on the package rail and refuse those images.
+- Images built before the marker existed carry the protocol but not the
+  marker; devices that already hold control state refuse them.
 - The same builds refuse a feral-controld checkout that has the device-ID
   relay client (`components/feral-controld/relaywire/`) but no `control/`:
   such a daemon would dial the open v2 relay with no authority behind it and

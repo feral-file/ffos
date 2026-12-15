@@ -350,13 +350,13 @@ done
 }
 
 log "Checking feral-controld protocol capability marker"
-# feral-file#3551: the device's package rail and OTA guard install a
+# feral-file#3551: the device's OTA guard installs a
 # feral-controld where control state exists only when it provides
 # feral-controld-control-v1. Every workflow that generates the Go component
 # PKGBUILD must add that marker exactly when the ffos-user checkout carries
 # components/feral-controld/control/, or the first protocol release could
 # never be installed (and a pre-protocol build could slip through).
-for workflow in .github/workflows/build-components.yaml .github/workflows/manual-build-components.yaml .github/workflows/build-image-from-tags.yml; do
+for workflow in .github/workflows/build-components.yaml .github/workflows/build-image-from-tags.yml; do
   # The $COMP/$WORKDIR below are workflow text matched literally.
   # shellcheck disable=SC2016
   if ! grep -Fq "CONTROL_PROVIDES=\"provides=('feral-controld-control-v1')\"" "$workflow" \
