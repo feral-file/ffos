@@ -30,15 +30,21 @@ dispatch runs on is not a build detail: it selects the R2 upload prefix
 the image, and `environment=Production` selects the production domain and
 secrets. An ISO dispatched on `release` (or with `environment=Production`) is
 published where fielded devices update from. **Dispatching it is a production
-deployment, not a build.** The same holds for the other three
-`workflow_dispatch` workflows: `manual-build-components.yaml` and
-`manual-build-feral-player.yaml` upload packages to `{branch}/os/x86_64/`,
-and `manual-push-pacman-repo.yaml` regenerates, re-signs, and prunes that
-package repo, which is where fielded devices pull package updates from. Every
-dispatchable workflow in this repo except `verify.yml` publishes, so every one
-of them is guarded exactly like the image builds below, and `scripts/verify.sh`
-fails if a new dispatchable workflow is added without being listed in the
-guard.
+deployment, not a build.** Every dispatchable workflow in this repo except
+`verify.yml` publishes, so every one of them is guarded exactly like the image
+builds below, and `scripts/verify.sh` fails if a new dispatchable workflow is
+added without being listed in the guard.
+
+Daemons and the player reach a device only inside a full image: the device
+updater installs images and nothing else, and the standalone package workflows
+(`manual-build-components.yaml`, `manual-build-feral-player.yaml`,
+`manual-push-pacman-repo.yaml`) are deleted. The guard still refuses those
+three names, because the files remain on older branches until the deletion is
+promoted. Images 3.2.0 through 3.2.5 carry the old updater, which installs
+packages from `{branch}/native/os/x86_64/` whenever its image is current, and
+every image build republishes that repo before it publishes the image; those
+devices can therefore run a new build's binaries under their old units until
+they take the image.
 
 - **Never (hard prohibition).** No agent may dispatch, re-run, retry, or
   otherwise trigger any of these publishing workflows on the `release` branch, or with

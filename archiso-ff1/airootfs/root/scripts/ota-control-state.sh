@@ -167,7 +167,7 @@ control_state_any_live() {
 # protocol (components/feral-controld/control/). A controld without it may
 # predate the protocol and ignore .state/control, which reopens a device
 # holding control state (and resurrects its grants on a later upgrade), so
-# neither the package rail nor an OTA installs one there. The marker, not
+# an OTA never installs one there. The marker, not
 # pkgver: pkgver is the operator-typed version input and proves nothing.
 FF1_CONTROLD_MARKER="feral-controld-control-v1"
 

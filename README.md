@@ -149,8 +149,7 @@ ffos-user/users/feralfile/.config/ → ISO /home/feralfile/.config/
 
 ### Dispatch Policy (agents)
 Every `workflow_dispatch` workflow here except `verify.yml` publishes under the
-dispatch branch's R2 prefix (the image builds upload the ISO; the manual
-component, player, and pacman-repo workflows write the package repo), so a
+dispatch branch's R2 prefix (the ISO and the package repo), so a
 dispatch on `release` (or with `environment=Production`) deploys straight to
 fielded devices. Coding agents must never trigger that dispatch, and may
 dispatch a `staging` build only after explicit user confirmation of the exact
@@ -231,14 +230,6 @@ This workflow is intended for fast repository configuration validation. Release/
 | `build-image-to-cf.yml` | `workflow_dispatch` | Full FFOS image pipeline: build component packages, update the pacman repo DB, build/sign/upload the ISO, and update version metadata. |
 | `pure-build-image-to-cf.yml` | `workflow_dispatch` | Build the selected `feral-display` package and assemble the image with the existing daemon packages. |
 | `build-image-from-tags.yml` | `workflow_dispatch` | Build an image from explicit `ffos` and `ffos-user` refs. Historical web-player profiles also accept an `ff-player` ref. Component/player packages are built locally for the image path instead of uploaded first. |
-
-### Manual package and repository operations
-
-| Workflow | Trigger | Purpose |
-| --- | --- | --- |
-| `manual-build-components.yaml` | `workflow_dispatch` | Build and upload one selected `ffos-user` component package. |
-| `manual-build-feral-player.yaml` | `workflow_dispatch` | Build and upload `feral-display` from the selected `ffos-user` revision. |
-| `manual-push-pacman-repo.yaml` | `workflow_dispatch` | Rebuild and upload the remote pacman repository database from packages already in R2. |
 
 ### Reusable workflows
 

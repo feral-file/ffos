@@ -25,7 +25,6 @@ file_permissions=(
   ["/root/scripts/install-to-disk.sh"]="0:0:755"
   ["/root/scripts/auto-install.sh"]="0:0:755"
   ["/root/scripts/feral-updater.sh"]="0:0:755"
-  ["/root/scripts/feral-service-update.sh"]="0:0:755"
   ["/root/scripts/feral-system-update.sh"]="0:0:755"
   ["/root/scripts/feral-recovery-update.sh"]="0:0:755"
   ["/root/scripts/ota-download.sh"]="0:0:755"
