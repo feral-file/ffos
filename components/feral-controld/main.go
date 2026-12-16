@@ -20,6 +20,7 @@ import (
 	"github.com/gorilla/websocket"
 	"go.uber.org/zap"
 
+	"github.com/feral-file/ffos-user/components/feral-controld/arweave"
 	"github.com/feral-file/ffos-user/components/feral-controld/autoupdate"
 	"github.com/feral-file/ffos-user/components/feral-controld/commandrouter"
 	"github.com/feral-file/ffos-user/components/feral-controld/commands"
@@ -1033,6 +1034,7 @@ func initializeApp(
 	var setLiveSoftwareObserver func(offlinecache.LiveSoftwareObserver)
 	onchfsConfig := config.Get().OnchfsTuning(logger)
 	web3Config := config.Get().Web3Tuning(logger)
+	arweaveConfig := config.Get().ArweaveTuning(logger)
 	if offlineCacheConfig != nil && offlineCacheConfig.Enabled {
 		ocOpts := offlinecache.OptionsFromConfig(offlineCacheConfig)
 		ocRuntime := offlinecache.Bootstrap(
@@ -1085,6 +1087,9 @@ func initializeApp(
 	if web3Config.Disabled {
 		logger.Info("web3 reader disabled by config; web3 works stay unplayable")
 	}
+	if arweaveConfig.Disabled {
+		logger.Info("arweave reader disabled by config; ar:// works stay unplayable")
+	}
 	{
 		if offlineCacheStore == nil {
 			ocOpts := offlinecache.OptionsFromConfig(offlineCacheConfig)
@@ -1123,6 +1128,16 @@ func initializeApp(
 			web3Resolver = web3.NewResolver(web3.MergeEndpoints(overrides, logger), web3.NewHTTPClient(timeout), logger)
 			logger.Info("web3 reader ready", zap.Uint64s("chains", web3Resolver.Chains()))
 		}
+		var arweaveResolver *arweave.Resolver
+		if !arweaveConfig.Disabled {
+			timeout := arweave.DefaultRequestTimeout
+			if arweaveConfig.RequestTimeoutSeconds > 0 {
+				timeout = time.Duration(arweaveConfig.RequestTimeoutSeconds) * time.Second
+			}
+			endpoints := arweave.MergeEndpoints(arweaveConfig.Nodes, logger)
+			arweaveResolver = arweave.NewResolver(endpoints, arweave.NewHTTPClient(timeout), logger)
+			logger.Info("arweave reader ready", zap.Strings("nodes", endpoints))
+		}
 		cfg := offlinecache.DeviceLocalMaterializerConfig{
 			Store: offlineCacheStore, Logger: logger, Base: context,
 			Standalone: offlineCache == nil,
@@ -1156,6 +1171,9 @@ func initializeApp(
 		// Beside the store, so it is on the same volume and not in its count.
 		cfg.StagingDir = offlinecache.OptionsFromConfig(offlineCacheConfig).RootDir + "-incoming"
 		status.RegisterMetrics(offlinecache.IPFSMetrics()...)
+		if arweaveResolver != nil {
+			cfg.Arweave = arweaveResolver
+		}
 		deviceLocalMaterializer = offlinecache.NewDeviceLocalMaterializer(cfg)
 		nativeCommands.LocalSource = deviceLocalMaterializer.LocalSource
 		playbackObservers = append(playbackObservers, func(st *status.PlayerStatus) {
@@ -1166,7 +1184,7 @@ func initializeApp(
 			}
 		})
 		logger.Info("device-local materializer ready",
-			zap.Bool("onchfs", onchfsResolver != nil), zap.Bool("web3", web3Resolver != nil), zap.Bool("ipfs", true),
+			zap.Bool("onchfs", onchfsResolver != nil), zap.Bool("web3", web3Resolver != nil), zap.Bool("ipfs", true), zap.Bool("arweave", arweaveResolver != nil),
 			zap.Bool("offline_cache_feature", offlineCache != nil))
 	}
 
