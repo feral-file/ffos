@@ -55,7 +55,7 @@
     "resourceGate": {
       "disabled": false,
       "softwareMaxMemoryPercent": 80,
-      "softwareMaxCpuTempC": 75,
+      "softwareMaxCpuTempC": 85,
       "mediaMaxMemoryPercent": 90,
       "mediaMaxCpuTempC": 85,
       "memorySafetyCeilingPercent": 90,

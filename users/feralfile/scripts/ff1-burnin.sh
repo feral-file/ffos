@@ -7,7 +7,7 @@
 # never start.
 #
 # One flow, shown by the page (burnin/index.html): the device QR, ten minutes
-# of aging, then a menu of nine tests. An older saved boot set (restored by a
+# of aging, then a menu of eleven tests. An older saved boot set (restored by a
 # factory reset) still has three entries with an ff1.factory= word; nothing
 # here reads the word, so all three open the same menu.
 #
