@@ -31,6 +31,11 @@ for component in "$@"; do
   test -d "$root/var/lib/pacman/local/$component-$component_version-1"
 done
 test -L "$root/usr/bin/$display"
+# feral-controld reads IPFS works through this node and has no other source for
+# them, so an image that starts it must carry it.
+if test -e "$root/home/feralfile/systemd-services/feral-ipfs.service"; then
+  compgen -G "$root/var/lib/pacman/local/kubo-*" >/dev/null || { echo "feral-ipfs.service ships without kubo" >&2; exit 1; }
+fi
 test -f "$runtime/media/libff_decode.so"
 test -d "$root/var/lib/pacman/local/$display-$player_version-1"
 ! compgen -G "$root/var/lib/pacman/local/$other-*" || exit 1
