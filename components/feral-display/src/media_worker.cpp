@@ -2,6 +2,7 @@
 #include "ff/raster_filter.hpp"
 #include "ff/media_ipc.hpp"
 #include "ff/media_kind.hpp"
+#include "ff/media_load.hpp"
 #include "ff/presentation_feedback.hpp"
 #include <mpv/client.h>
 #include <mpv/render_gl.h>
@@ -98,8 +99,7 @@ class Worker {
       ff::require(value,"media_backend","Cannot read the configured video scaler");
       default_scalers_.emplace_back(value);mpv_free(value);
     }
-    // Only verbose lines name the reply's media type (web_page_reply).
-    mpv_request_log_messages(player_,"v");
+    mpv_request_log_messages(player_,ff::media_log_level);
     for(auto name:{"time-pos","duration","seekable","hwdec-current","video-codec","frame-drop-count","decoder-frame-drop-count","eof-reached",
                    "video-params/w","video-params/h","video-out-params/w","video-out-params/h","video-params/dw","video-params/dh","video-params/rotate","video-params/pixelformat","current-ao","audio-params/samplerate","audio-params/channel-count","pause","volume","mute"})
       check(mpv_observe_property(player_,0,name,MPV_FORMAT_NODE),"observe media");
@@ -176,36 +176,17 @@ class Worker {
         else throw ff::Error("media_protocol","Unknown host command");
       }
       for(int i=0;player_ && i<64;++i){
-        auto event=mpv_wait_event(player_,0);if(event->event_id==MPV_EVENT_NONE)break;
+        auto event=mpv_wait_event(player_,0);
+        // A failure waits here for its log lines, over more than one pass when
+        // this one ends at its limit.
+        if(auto outcome=load_.take(player_,*event))ff::send_media(channel,*outcome);
+        if(event->event_id==MPV_EVENT_NONE)break;
         if(event->event_id==MPV_EVENT_HOOK){
           auto* hook=static_cast<mpv_event_hook*>(event->data);
           inspect_raster_header(hook->id);
         }
-        auto log=event->event_id==MPV_EVENT_LOG_MESSAGE?static_cast<mpv_event_log_message*>(event->data):nullptr;
-        if(log&&ff::web_page_reply(log->text))web_page_=true;
-        if(log&&log->log_level<=MPV_LOG_LEVEL_WARN){
-          std::string text=log->text;
-          for(size_t at=text.find("http");at!=std::string::npos;at=text.find("http",at+4)){auto query=text.find('?',at),end=text.find_first_of(" \t\r\n",at);if(query!=std::string::npos&&(end==std::string::npos||query<end))text.replace(query,(end==std::string::npos?text.size():end)-query,"?<redacted>");}
-          if(std::string(log->level)=="error")last_error_=text.substr(0,384);
-          if(auto status=ff::refused_status(text);!status.empty())refused_status_=status;
-          if(std::string(log->prefix)=="curl")transfer_trouble_=true;
-          std::cerr<<"media "<<log->prefix<<": "<<text.substr(0,512);
-        }
-        if(event->event_id==MPV_EVENT_PLAYBACK_RESTART)ff::send_media(channel,{{"event","loaded"}});
-        if(event->event_id==MPV_EVENT_END_FILE){auto end=static_cast<mpv_event_end_file*>(event->data);
-          if(end->reason==MPV_END_FILE_REASON_EOF)ff::send_media(channel,{{"event","ended"}});
-          if(end->reason==MPV_END_FILE_REASON_ERROR){
-            ff::Json failure={{"event","error"},{"message",std::string(mpv_error_string(end->error))+(last_error_.empty()?"":": "+last_error_)}};
-            // Only these two are the source's doing. A decoder that does not
-            // start can be this device's memory or hardware, a load that got
-            // no refusal can be its network, and so can bytes that stopped
-            // before the format was recognized. A web page in place of the
-            // media may be a captive portal's.
-            if(end->error==MPV_ERROR_UNKNOWN_FORMAT&&!transfer_trouble_&&!web_page_)failure["stage"]="decode";
-            if(end->error==MPV_ERROR_LOADING_FAILED&&!refused_status_.empty()){failure["stage"]="detect";failure["code"]=refused_status_;}
-            ff::send_media(channel,failure);
-          }
-        }
+        if(event->event_id==MPV_EVENT_END_FILE&&static_cast<mpv_event_end_file*>(event->data)->reason==MPV_END_FILE_REASON_EOF)
+          ff::send_media(channel,{{"event","ended"}});
         if(event->event_id==MPV_EVENT_PROPERTY_CHANGE){auto value=static_cast<mpv_event_property*>(event->data);
           if(value->format==MPV_FORMAT_NODE&&value->data){auto node=static_cast<mpv_node*>(value->data);ff::Json v=nullptr;
             if(node->format==MPV_FORMAT_STRING)v=node->u.string;
@@ -430,9 +411,8 @@ class Worker {
   bool leaving_direct_=false;uint64_t leave_sequence_=0;
   std::chrono::steady_clock::time_point leave_started_;
   bool direct() const { return feedback_ && !leaving_direct_; }
-  std::string last_error_, refused_status_;
-  bool transfer_trouble_=false;
-  bool web_page_=false;
+  // One worker loads one source, once, so nothing here is reset.
+  ff::MediaLoad load_;
   int cached_fd_=-1;
   int width_=0,height_=0;GLuint texture_=0,fbo_=0;
   int pending_width_=0,pending_height_=0;

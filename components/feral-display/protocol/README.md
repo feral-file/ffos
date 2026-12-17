@@ -468,8 +468,8 @@ retried, or that was left before either, has none.
   served as a web page, which may be a captive portal's. `other` is
   every other failure, because it may be this device's doing or pass on its own:
   a server error, no HTTP answer, a crash, the GPU, memory, storage, a timeout,
-  a kept copy, or an unknown cause. One such attempt, or one made
-  offline, before connectivity was reported or during a service hold, makes the
+  a file of which nothing could be decoded, a kept copy, or an unknown cause.
+  One such attempt, or one made offline, before connectivity was reported or during a service hold, makes the
   whole play `other`.
 - The list is in memory. A restarted host starts empty and numbers from one, so
   `seq` identifies an entry only together with `atMs`.
