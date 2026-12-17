@@ -1,0 +1,27 @@
+# Maintainer: Feral File <dev@feralfile.com>
+#
+# The upstream Kubo release binary at /usr/bin/ipfs, pinned by the sha512 the
+# release publishes. See README.md before bumping.
+
+pkgname=kubo-bin
+pkgver=0.43.2
+pkgrel=1
+pkgdesc="Kubo IPFS node, pinned upstream release binary (feral-file#3661)"
+arch=(x86_64)
+url="https://github.com/ipfs/kubo"
+license=(MIT Apache-2.0)
+provides=("kubo=${pkgver}")
+conflicts=(kubo)
+depends=(glibc)
+# build-pkgbuild.yaml requires a non-empty list; bsdtar unpacks the tarball.
+makedepends=(libarchive)
+# Ship the released bytes unchanged.
+options=(!strip !debug)
+source=("${url}/releases/download/v${pkgver}/kubo_v${pkgver}_linux-amd64.tar.gz")
+sha512sums=('ff9c6ad1220d1eab0eb77b891c02ef986199a730f4ee0b801fc71713c47a799fa98f25d591f628d79427abc26cf7391d78e38ac5424df031b58833436c7eae94')
+
+package() {
+  install -Dm755 kubo/ipfs "${pkgdir}/usr/bin/ipfs"
+  install -Dm644 -t "${pkgdir}/usr/share/licenses/${pkgname}" \
+    kubo/LICENSE kubo/LICENSE-APACHE kubo/LICENSE-MIT
+}

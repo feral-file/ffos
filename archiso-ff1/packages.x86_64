@@ -109,6 +109,8 @@ feral-controld
 feral-sys-monitord
 feral-watchdog
 feral-display
+# Pinned upstream Kubo release, /usr/bin/ipfs (packages/kubo-bin/README.md).
+kubo-bin
 
 # Optional, individually enrolled owner access. Never enroll an image.
 tailscale

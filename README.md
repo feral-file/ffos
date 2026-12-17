@@ -43,7 +43,8 @@ ffos/
 │   ├── packages.x86_64         # Package list
 │   └── profiledef.sh           # Profile definition
 ├── packages/                   # Hand-written PKGBUILDs built by build-pkgbuild.yaml
-│   └── amdgpu-vcn-h264-cap/    # Rebuilt amdgpu.ko, VCN 3.1.1 H.264 cap (ffos-user#302)
+│   ├── amdgpu-vcn-h264-cap/    # Rebuilt amdgpu.ko, VCN 3.1.1 H.264 cap (ffos-user#302)
+│   └── kubo-bin/               # Pinned Kubo release at /usr/bin/ipfs (feral-file#3661)
 └── README.md                   # This file
 ```
 

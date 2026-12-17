@@ -487,6 +487,28 @@ jobs:
           cd /build/local-repo/x86_64
           repo-add feralfile-local.db.tar.gz ./amdgpu-vcn-h264-cap-*.pkg.tar.zst
 
+      # Same PKGBUILD the R2 rail builds via build-pkgbuild.yaml; here it joins
+      # the local repo. Tags older than the package do not list it.
+      - name: Build local Kubo package (no R2 upload)
+        run: |
+          set -euo pipefail
+          grep -qx kubo-bin archiso-ff1/packages.x86_64 || exit 0
+          PKGDIR="$GITHUB_WORKSPACE/packages/kubo-bin"
+          useradd -m builder || true
+          chown -R builder:builder "$PKGDIR"
+          # Inline retry, as above: no scripts/ at older tags.
+          for attempt in 1 2 3; do
+            pacman -S --noconfirm --needed base-devel && break
+            (( attempt < 3 )) || exit 1
+            find "$(pacman-conf CacheDir | head -n1)" -maxdepth 1 -name '*.part' -delete
+            sleep $((attempt * 30))
+          done
+          su builder -c "cd \"$PKGDIR\" && makepkg -f -d --noconfirm"
+          cp "$PKGDIR"/kubo-bin-*.pkg.tar.zst /build/local-repo/x86_64/
+          rm -rf "$PKGDIR/src" "$PKGDIR/pkg"
+          cd /build/local-repo/x86_64
+          repo-add feralfile-local.db.tar.gz ./kubo-bin-*.pkg.tar.zst
+
       - name: Apply version-specific patches
         run: |
           if [ "${{ inputs.pacman_snapshot || github.event.inputs.pacman_snapshot }}" = "2025/05/31" ]; then
