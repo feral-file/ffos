@@ -375,7 +375,7 @@ func TestHeadGet_AWithdrawnVerdictRestoresTheRenderVerdict(t *testing.T) {
 	assert.Equal(t, broken.RecheckAfter, rec.RecheckAfter, "with its window")
 	assert.Equal(t, broken.ConsecutiveBroken, rec.ConsecutiveBroken, "and its backoff")
 	assert.Empty(t, rec.Issue)
-	hints, err := svc.Store().Hints([]string{src}, clock.Now())
+	skipped, err := svc.Store().Broken(clock.Now())
 	require.NoError(t, err)
-	assert.Contains(t, hints, src, "still skipped")
+	assert.Contains(t, skipped, src, "still skipped")
 }

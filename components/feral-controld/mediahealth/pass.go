@@ -34,9 +34,9 @@ import (
 // Items sources in play order with a small pool, paced per host by the
 // shared HostLimiter, and leaves the rest to the lookahead, which walks
 // the whole wall at one request every Gap. Items beyond the pass are
-// unknown at display (no hint — fail-open) and get their hint on the next
-// push. The all-dead rejection keeps its reach: while every source seen so
-// far is dead the pass continues, batch by batch, up to the budget, so a
+// unknown at display (not skipped — fail-open) and are skipped once the
+// lookahead concludes. The all-dead rejection keeps its reach: while every
+// source seen so far is dead the pass continues, batch by batch, up to the budget, so a
 // display of 200 dead items is still refused and a display request of 24 dead items in
 // front of a live one still plays.
 type Prober struct {

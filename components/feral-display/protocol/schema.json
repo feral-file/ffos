@@ -199,6 +199,7 @@
             "settings.set",
             "policy.set",
             "display.rejected",
+            "brokenSources.set",
             "health.set",
             "connectivity.set",
             "overlay.set",
@@ -860,6 +861,33 @@
             }
           },
           "required": []
+        },
+        {
+          "properties": {
+            "method": {
+              "const": "brokenSources.set"
+            },
+            "params": {
+              "type": "object",
+              "properties": {
+                "sources": {
+                  "type": "array",
+                  "items": {
+                    "type": "string",
+                    "maxLength": 16384,
+                    "description": "Wire limit is 16384 UTF-8 bytes, additionally enforced by peers."
+                  }
+                }
+              },
+              "required": [
+                "sources"
+              ],
+              "additionalProperties": false
+            }
+          },
+          "required": [
+            "params"
+          ]
         },
         {
           "properties": {
@@ -1798,6 +1826,14 @@
           "type": "boolean"
         },
         "order": {
+          "type": "array",
+          "maxItems": 10000,
+          "items": {
+            "type": "integer",
+            "minimum": 0
+          }
+        },
+        "skippedIndices": {
           "type": "array",
           "maxItems": 10000,
           "items": {

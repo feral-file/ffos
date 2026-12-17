@@ -66,7 +66,7 @@ type SourceProbeConfig struct {
 // typo must never crash-loop this recovery-critical daemon.
 type MediaHealthConfig struct {
 	// Disabled turns the whole feature off: no store, no accept-time pass (display requests
-	// are forwarded unprobed, the pre-#304 behavior), no hints, no lookahead,
+	// are forwarded unprobed, the pre-#304 behavior), no skipping, no lookahead,
 	// no per-item status. The remedy if a verdict rule ever systematically
 	// misjudges an origin class on the fleet — a config edit, not a rollback.
 	Disabled bool `json:"disabled"`

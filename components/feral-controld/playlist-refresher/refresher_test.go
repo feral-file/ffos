@@ -3478,5 +3478,3 @@ func waitForReplaySync(t *testing.T, synced <-chan struct{}) {
 		t.Fatal("refresher never re-pointed offline replay to the displayed playlist")
 	}
 }
-
-func (*fakePlaylistScheduler) SetHintSource(playlistschedule.HintSource) {}

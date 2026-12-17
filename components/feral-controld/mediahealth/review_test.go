@@ -8,7 +8,6 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
-	"os"
 	"path/filepath"
 	"testing"
 	"time"
@@ -41,7 +40,7 @@ func TestDrainer_CursorSurvivesCastsAndResetsOnRollback(t *testing.T) {
 
 func TestService_SameRingAcrossCastsDoesNotCorroborate(t *testing.T) {
 	clock := &testClock{t: time.Now()}
-	s := newTestService(t, newTableFetcher(), clock, manifestWithContract)
+	s := newTestService(t, newTableFetcher(), clock)
 	defer func() { _ = s.Close() }()
 	list := items("https://o/a")
 	ring := []Outcome{{Seq: 1, Source: "https://o/a", Kind: OutcomeFail, Stage: StageLoad, Attempt: 1}}
@@ -56,7 +55,7 @@ func TestService_SameRingAcrossCastsDoesNotCorroborate(t *testing.T) {
 // F3: several stages of ONE attempt are one failure; a new play counts again.
 func TestService_OnePlayCountsOnce(t *testing.T) {
 	clock := &testClock{t: time.Now()}
-	s := newTestService(t, newTableFetcher(), clock, manifestWithContract)
+	s := newTestService(t, newTableFetcher(), clock)
 	defer func() { _ = s.Close() }()
 	list := items("https://o/a", "https://o/b")
 	s.ObservePlayback(list, 0, nil, &Outcomes{CastSeq: 1, Entries: []Outcome{
@@ -113,13 +112,11 @@ func TestProbeOne_BodyReadDeadlineIsTransient(t *testing.T) {
 	assert.Equal(t, ReasonTruncated, res.Reason)
 }
 
-// F5: a source the offline cache can replay is never hinted.
-func TestService_HintsExcludeReplayableSources(t *testing.T) {
+// F5: a source the offline cache can replay is never skipped.
+func TestService_BrokenSourcesExcludeReplayableSources(t *testing.T) {
 	clock := &testClock{t: time.Now()}
 	p := newPassProber(t, newTableFetcher(), clock)
-	path := filepath.Join(t.TempDir(), "m.json")
-	require.NoError(t, writeManifest(path))
-	s := New(Config{Store: p.Store, Prober: p, Contract: &PlayerContract{Path: path}, Now: clock.Now,
+	s := New(Config{Store: p.Store, Prober: p, Now: clock.Now,
 		Online:     func() bool { return true },
 		Replayable: func(src string) bool { return src == "https://o/cached" }})
 	defer func() { _ = s.Close() }()
@@ -127,10 +124,7 @@ func TestService_HintsExcludeReplayableSources(t *testing.T) {
 		_, err := p.Store.ApplyProbe(src, ProbeResult{Verdict: VerdictDead, Status: 404, Reason: ReasonHTTPStatus})
 		require.NoError(t, err)
 	}
-	hints := s.HintArgument(items("https://o/cached", "https://o/dead")).(map[string]Hint)
-	assert.Len(t, hints, 1)
-	assert.Contains(t, hints, "https://o/dead")
-	assert.NotContains(t, hints, "https://o/cached", "replay would have served it")
+	assert.Equal(t, []string{"https://o/dead"}, s.BrokenSources(), "replay would have served the cached one")
 }
 
 // F6: a transient answer after an expired verdict holds the next attempt
@@ -150,9 +144,9 @@ func TestStore_TransientRetryHoldDoesNotExtendAnExpiredVerdict(t *testing.T) {
 	due, err := s.Due(clock.t, 10, nil)
 	require.NoError(t, err)
 	assert.Empty(t, due, "the index follows the retry hold")
-	hints, err := s.Hints([]string{src}, clock.t)
+	skipped, err := s.Broken(clock.t)
 	require.NoError(t, err)
-	assert.Empty(t, hints)
+	assert.Empty(t, skipped)
 
 	// The accept-time pass respects the hold too: no request, inconclusive.
 	f := newTableFetcher()
@@ -216,10 +210,6 @@ func TestLookahead_SweepSkipsOnWallRowsInsideTheQuery(t *testing.T) {
 	assert.Equal(t, 1, f.count(off), "the off-wall row is reached despite ten due window rows ahead of it")
 }
 
-func writeManifest(path string) error {
-	return os.WriteFile(path, []byte(manifestWithContract), 0o600)
-}
-
 // Regressions from the PR #438 review (feralfile-bot, round 2).
 
 // F1 (round 2): a generation bump that is a CDP reconnect to the SAME page
@@ -278,7 +268,7 @@ func TestDrainer_SeenMemoryIsBounded(t *testing.T) {
 // play must not turn that play into two.
 func TestService_ReconnectDoesNotCorroborate(t *testing.T) {
 	clock := &testClock{t: time.Now()}
-	s := newTestService(t, newTableFetcher(), clock, manifestWithContract)
+	s := newTestService(t, newTableFetcher(), clock)
 	defer func() { _ = s.Close() }()
 	list := items("https://o/a")
 	ring := []Outcome{{Seq: 1, Source: "https://o/a", Kind: OutcomeFail, Stage: StageLoad, Attempt: 1, At: "t1"}}
@@ -489,10 +479,10 @@ func TestPreflight_RecordsMalformedDataURIs(t *testing.T) {
 	assert.Equal(t, LayerL0, rec.Layer)
 	assert.Empty(t, rec.WireURL, "nothing was dialed")
 
-	hints, err := p.Store.Hints([]string{"data:image/png;base64", "https://o/alive", "data:,fine"}, clock.Now())
+	skipped, err := p.Store.Broken(clock.Now())
 	require.NoError(t, err)
-	assert.Contains(t, hints, "data:image/png;base64")
-	assert.Len(t, hints, 1)
+	assert.Contains(t, skipped, "data:image/png;base64")
+	assert.Len(t, skipped, 1)
 
 	// Off the wall and due, the sweep re-settles it: no request, the
 	// broken count advances, and it never shadows the rows behind it.
@@ -559,12 +549,10 @@ func TestService_RestartDoesNotCorroborate(t *testing.T) {
 	clock := &testClock{t: time.Now()}
 	dir := t.TempDir()
 	dbPath := filepath.Join(dir, "store.db")
-	manifest := filepath.Join(dir, "ffos-player-contract.json")
-	require.NoError(t, os.WriteFile(manifest, []byte(manifestWithContract), 0o600))
 	open := func() *Service {
 		store, err := Open(dbPath, Options{Now: clock.Now})
 		require.NoError(t, err)
-		return New(Config{Store: store, Contract: &PlayerContract{Path: manifest}, Now: clock.Now, Online: func() bool { return true }})
+		return New(Config{Store: store, Now: clock.Now, Online: func() bool { return true }})
 	}
 	list := items("https://o/a")
 	ring := []Outcome{{Seq: 1, Source: "https://o/a", Kind: OutcomeFail, Stage: StageLoad, Attempt: 1, At: "t1"}}
@@ -581,7 +569,7 @@ func TestService_RestartDoesNotCorroborate(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, 1, rec.Plays.Fail, "the play consumed before the restart is not a second play")
 	assert.Empty(t, rec.State)
-	assert.Nil(t, s.HintArgument(list), "no hint was manufactured")
+	assert.Empty(t, s.BrokenSources(), "no verdict was manufactured")
 
 	// A genuinely new play after the restart still corroborates.
 	ring = append(ring,
@@ -619,9 +607,9 @@ func TestStore_StaleOutcomesNeverSupersedeANewerVerdict(t *testing.T) {
 	assert.Equal(t, 0, rec.Plays.ConsecutiveFail, "and supply no corroboration")
 	assert.Equal(t, base, rec.CheckedAt)
 	assert.Equal(t, time.Date(2026, 11, 4, 11, 1, 0, 0, time.UTC), *rec.Plays.LastFailAt)
-	hints, err := store.Hints([]string{"https://o/a"}, clock.Now())
+	skipped, err := store.Broken(clock.Now())
 	require.NoError(t, err)
-	assert.Empty(t, hints)
+	assert.Empty(t, skipped)
 
 	// The reverse: a 404 at 12:05, then an old `ready` from 11:30.
 	_, err = store.ApplyProbe("https://o/b", ProbeResult{Verdict: VerdictDead, Status: 404, Reason: ReasonHTTPStatus})
@@ -670,13 +658,7 @@ func TestService_ItemHealths_SkippedAndUnskipped(t *testing.T) {
 	clock := &testClock{t: time.Now()}
 	replayable := map[string]bool{}
 	store := openTestStore(t, clock)
-	// The contract check caches its answer for a while, so the no-contract
-	// and with-contract cases get a service each over the same store.
-	noContract := New(Config{Store: store, Contract: &PlayerContract{Path: filepath.Join(t.TempDir(), "none")}, Now: clock.Now, Online: func() bool { return true },
-		Replayable: func(src string) bool { return replayable[src] }})
-	manifest := filepath.Join(t.TempDir(), "ffos-player-contract.json")
-	require.NoError(t, os.WriteFile(manifest, []byte(manifestWithContract), 0o600))
-	svc := New(Config{Store: store, Contract: &PlayerContract{Path: manifest}, Now: clock.Now, Online: func() bool { return true },
+	svc := New(Config{Store: store, Now: clock.Now, Online: func() bool { return true },
 		Replayable: func(src string) bool { return replayable[src] }})
 	defer func() { _ = svc.Close() }()
 	list := items("https://o/broken", "https://o/replay", "https://o/expired", "https://o/ok")
@@ -687,9 +669,9 @@ func TestService_ItemHealths_SkippedAndUnskipped(t *testing.T) {
 	_, err := store.ApplyProbe("https://o/ok", ProbeResult{Verdict: VerdictAlive, Status: 200})
 	require.NoError(t, err)
 
-	// Case 3: no contract declared — nothing is hinted, every broken row
-	// says so, and nothing is skipped whatever the state.
-	h := noContract.ItemHealths(list, nil)
+	// Case 3: a player that cannot skip reports no list at all — every
+	// broken row says so.
+	h := svc.ItemHealths(list, nil)
 	require.Len(t, h, 4)
 	for i := 0; i < 3; i++ {
 		assert.Equal(t, StateBroken, h[i].State)
@@ -699,7 +681,7 @@ func TestService_ItemHealths_SkippedAndUnskipped(t *testing.T) {
 	assert.False(t, h[3].Skipped)
 	assert.Empty(t, h[3].Unskipped, "an ok row never carries a reason")
 
-	// With the contract: the player reports what it skips.
+	// A player that can skip reports what it skips.
 	replayable["https://o/replay"] = true
 	// Expire the third verdict only: it was written at the same time as the
 	// others, so re-write it with a recheck in the past.
@@ -715,17 +697,18 @@ func TestService_ItemHealths_SkippedAndUnskipped(t *testing.T) {
 	assert.True(t, h[0].Skipped, "the player says it skips index 0")
 	assert.Empty(t, h[0].Unskipped)
 	assert.False(t, h[1].Skipped)
-	assert.Equal(t, UnskippedReplayable, h[1].Unskipped, "case 2: the cache can serve it, so the hint left it out")
+	assert.Equal(t, UnskippedReplayable, h[1].Unskipped, "case 2: the cache can serve it, so the set leaves it out")
 	assert.False(t, h[2].Skipped)
 	assert.Equal(t, StateBroken, h[2].State, "still the last observation")
-	assert.Equal(t, UnskippedExpired, h[2].Unskipped, "case 1: past its window, not conclusive, not hinted")
+	assert.Equal(t, UnskippedExpired, h[2].Unskipped, "case 1: past its window, not conclusive, not in the set")
 
 	// Case 4, both ways: a conclusive broken item the player is not yet
 	// skipping is pending; an ok item the player still skips is skipped.
 	h = svc.ItemHealths(list, []int{3})
 	assert.False(t, h[0].Skipped)
-	assert.Equal(t, UnskippedPending, h[0].Unskipped, "hinted now, the push has not reached the player")
-	assert.True(t, h[3].Skipped, "healed to ok, but the player keeps the old hint until the next push")
+	assert.Equal(t, UnskippedPending, h[0].Unskipped, "in the set now, the player does not hold it yet")
+	assert.Equal(t, UnskippedPending, svc.ItemHealths(list, []int{})[0].Unskipped, "an empty report is still a player that can skip")
+	assert.True(t, h[3].Skipped, "healed to ok, but the player keeps the old set until the next one")
 	assert.Equal(t, StateOK, h[3].State)
 
 	// Out-of-range or negative indices are ignored.

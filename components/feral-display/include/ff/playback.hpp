@@ -4,6 +4,7 @@
 #include <functional>
 #include <optional>
 #include <set>
+#include <unordered_set>
 
 namespace ff {
 struct Occurrence {
@@ -202,6 +203,10 @@ class Playback {
   // Retry budget belongs to one selection, not one renderer. Short-lived
   // successful frames cannot hide a crash loop by replenishing it.
   std::set<int> exhausted_items_;
+  // Sources controld has concluded broken (brokenSources.set), keyed by item
+  // source so the set holds for whatever list is selected next. Never saved:
+  // a restarted player passes over nothing until controld sends it again.
+  std::unordered_set<std::string> broken_sources_;
   unsigned recovery_attempt_ = 0;
   int64_t recovery_at_ = 0;
   std::string recovery_error_, recovery_occurrence_;
@@ -230,6 +235,15 @@ class Playback {
   void finish_offline_capture(bool restore_selection);
   void persist(Json next);
   void select(bool recovering = false, bool skipping_failure = false);
+  bool broken(const Json& item) const;
+  // Whether playback passes over the broken items of `items`: not in repeat
+  // one, and not when no other item could play instead.
+  bool passes_broken(const Json& items, const Json& state) const;
+  std::vector<int> play_order(const Json& state) const;
+  // Where a selection of `index` lands: the next item in play order that is
+  // not broken, or `index` itself when there is none to move to.
+  int landing(int index, const Json& state) const;
+  Json skipped_indices() const;
   bool showing(int index) const;
   static bool same_publisher_item(const Json& a, const Json& b);
   bool adopt_presented();

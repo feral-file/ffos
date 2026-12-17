@@ -89,12 +89,10 @@ type PlayerStatus struct {
 	// digested per-item verdicts (MediaHealth below) are what controllers
 	// get.
 	Outcomes *mediahealth.Outcomes `json:"outcomes,omitempty"`
-	// SkippedIndices is the player's own report, under the same contract,
-	// of the item indices it is currently resolving past because of a
-	// hint — the one fact only the player knows (which hint map it
-	// holds). Absent on a player without the contract. Stripped from the
-	// notification like Outcomes; it reaches controllers digested, as
-	// MediaHealth[i].skipped.
+	// SkippedIndices is the player's own report of the Items indices it is
+	// passing over because their source is in the broken set it holds. nil on
+	// a player that cannot skip. Stripped from the notification like
+	// Outcomes; it reaches controllers digested, as MediaHealth[i].skipped.
 	SkippedIndices []int `json:"skippedIndices,omitempty"`
 	// MediaHealth is controld-owned, same contract as SignatureStatus and
 	// Overlay (the player never sends it; whatever arrived is dropped): one

@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -28,7 +29,7 @@ import (
 // Why bbolt: the store is PERMANENT (it survives reboot and, through the
 // best-effort OTA carry, full-image updates; only a factory reset clears it)
 // and UNBOUNDED by count — a collector wall can hold hundreds of
-// thousands of works over the years. The hint path needs one point read per
+// thousands of works over the years. The display path needs one point read per
 // playlist item on every display request, and the status path the same on every poll,
 // which a B+tree over an mmap answers in microseconds without loading
 // anything at startup. Per-record JSON files (the offline cache's shape) or
@@ -77,6 +78,12 @@ type Store struct {
 	// sources that need a fallback, not by every content-addressed source.
 	servedByMu sync.RWMutex
 	servedBy   map[string]map[string]string
+
+	// brokenMu guards brokenSources, the sources whose record says broken,
+	// so the set the player skips (Broken) never scans the records. Memory is
+	// bounded by the broken sources, not by the store.
+	brokenMu      sync.Mutex
+	brokenSources map[string]struct{}
 
 	// learnedMu guards learned: the promoted known-bad fingerprints
 	// (fingerprints.go), mirrored from bucketFingerprints.
@@ -158,6 +165,7 @@ func openStore(path string, opts Options) (*Store, error) {
 		gateways:         opts.Gateways,
 		renderConclusive: opts.RenderConclusive,
 		servedBy:         map[string]map[string]string{},
+		brokenSources:    map[string]struct{}{},
 	}
 	if s.gateways == nil {
 		s.gateways = defaultGateways
@@ -189,6 +197,9 @@ func openStore(path string, opts Options) (*Store, error) {
 	})
 	if err == nil {
 		err = s.loadServedBy()
+	}
+	if err == nil {
+		err = s.loadBroken()
 	}
 	if err == nil {
 		err = s.loadLearned()
@@ -245,7 +256,7 @@ func (s *Store) GetMany(sources []string) (map[string]*Record, error) {
 			rec, derr := s.decode(items.Get([]byte(Key(src))))
 			if derr != nil {
 				// One unreadable record must not blank a whole playlist's
-				// hints; it reads as unknown and is logged once here.
+				// verdicts; it reads as unknown and is logged once here.
 				s.logger.Warn("media health: unreadable record skipped", zap.Error(derr))
 				continue
 			}
@@ -323,7 +334,48 @@ func (s *Store) put(tx *bolt.Tx, prev, rec *Record) error {
 	if err := recheck.Put(recheckKey(rec.dueAt(), key), []byte{}); err != nil {
 		return err
 	}
+	// Like the servedBy mirror, updated inside the transaction. A rolled-back
+	// write can only drop a source early; Broken re-reads the ones it lists.
+	s.brokenMu.Lock()
+	if rec.State == StateBroken {
+		s.brokenSources[rec.Source] = struct{}{}
+	} else {
+		delete(s.brokenSources, rec.Source)
+	}
+	s.brokenMu.Unlock()
 	return s.indexServedBy(tx, prev, rec)
+}
+
+// loadBroken fills brokenSources at Open. Most records are not broken, so
+// only those that spell the state are decoded.
+func (s *Store) loadBroken() error {
+	spelled := []byte(`"state":"` + string(StateBroken) + `"`)
+	s.brokenMu.Lock()
+	defer s.brokenMu.Unlock()
+	return s.db.View(func(tx *bolt.Tx) error {
+		return tx.Bucket(bucketItems).ForEach(func(_, v []byte) error {
+			if !bytes.Contains(v, spelled) {
+				return nil
+			}
+			if rec, err := s.decode(v); err == nil && rec.State == StateBroken {
+				s.brokenSources[rec.Source] = struct{}{}
+			}
+			return nil
+		})
+	})
+}
+
+// Broken returns, sorted, every source whose broken verdict is conclusive at
+// now (Record.Conclusive).
+func (s *Store) Broken(now time.Time) ([]string, error) {
+	s.brokenMu.Lock()
+	sources := slices.Sorted(maps.Keys(s.brokenSources))
+	s.brokenMu.Unlock()
+	records, err := s.GetMany(sources)
+	if err != nil {
+		return nil, err
+	}
+	return slices.DeleteFunc(sources, func(source string) bool { return !records[source].Conclusive(now) }), nil
 }
 
 // servedBySep separates a route from the source that needs it in a

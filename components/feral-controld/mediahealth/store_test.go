@@ -100,9 +100,9 @@ func TestStore_TransientOnlyRecordSchedulesRetryButHasNoVerdict(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, StateUnknown, health[0].State)
 	assert.Equal(t, StateUnknown, health[1].State)
-	hints, err := s.Hints([]string{"https://o/a"}, clock.t)
+	skipped, err := s.Broken(clock.t)
 	require.NoError(t, err)
-	assert.Empty(t, hints)
+	assert.Empty(t, skipped)
 }
 
 func TestStore_ApplyOutcome_Corroboration(t *testing.T) {
@@ -247,7 +247,7 @@ func TestStore_ApplyOutcome_DetectFailThenReadyInOnePlayIsOK(t *testing.T) {
 	assert.Equal(t, 0, rec.Plays.ConsecutiveFail)
 }
 
-func TestStore_HintsAndItemHealths(t *testing.T) {
+func TestStore_BrokenAndItemHealths(t *testing.T) {
 	clock := &testClock{t: time.Date(2026, 11, 4, 10, 0, 0, 0, time.UTC)}
 	s := openTestStore(t, clock)
 	_, _ = s.ApplyProbe("https://o/ok", ProbeResult{Verdict: VerdictAlive, Status: 200})
@@ -255,14 +255,13 @@ func TestStore_HintsAndItemHealths(t *testing.T) {
 	_, _ = s.ApplyProbe("https://o/old", ProbeResult{Verdict: VerdictDead, Status: 404, Reason: ReasonHTTPStatus})
 
 	later := clock.t.Add(RecheckBroken + time.Minute)
-	hints, err := s.Hints([]string{"https://o/ok", "https://o/dead", "https://o/old", "https://o/none"}, clock.t)
+	skipped, err := s.Broken(clock.t)
 	require.NoError(t, err)
-	assert.Len(t, hints, 2)
-	assert.Equal(t, Hint{State: StateBroken, Category: CategorySourceMissing, Reason: ReasonHTTPStatus}, hints["https://o/dead"])
+	assert.Equal(t, []string{"https://o/dead", "https://o/old"}, skipped)
 
-	hints, err = s.Hints([]string{"https://o/dead"}, later)
+	skipped, err = s.Broken(later)
 	require.NoError(t, err)
-	assert.Empty(t, hints, "a broken verdict past its recheck window stops hinting")
+	assert.Empty(t, skipped, "a broken verdict past its recheck window skips nothing")
 
 	health, err := s.ItemHealths([]string{"https://o/ok", "https://o/old", "https://o/none"})
 	require.NoError(t, err)

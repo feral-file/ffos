@@ -186,7 +186,7 @@ func TestIssue_CastTimeoutWritesNothing(t *testing.T) {
 
 func TestIssue_Surfaces(t *testing.T) {
 	clock := &testClock{t: time.Date(2026, 11, 6, 14, 0, 0, 0, time.UTC)}
-	s := newTestService(t, newTableFetcher(), clock, manifestWithContract)
+	s := newTestService(t, newTableFetcher(), clock)
 	defer func() { _ = s.Close() }()
 	st := s.Store()
 	_, err := st.ApplyProbe("https://o/flaky", transient(0, UnreachableNoAnswer, true))

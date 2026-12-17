@@ -17,7 +17,7 @@ import (
 // issue "started 14 minutes ago".
 func TestReport_LastObservedAtIsTheLatestLook(t *testing.T) {
 	clock := &testClock{t: time.Date(2026, 11, 10, 3, 12, 0, 0, time.UTC)}
-	s := newTestService(t, newTableFetcher(), clock, manifestWithContract)
+	s := newTestService(t, newTableFetcher(), clock)
 	defer func() { _ = s.Close() }()
 	st := s.Store()
 
@@ -121,7 +121,7 @@ func TestStore_ALegacyRecordKeepsItsFreshness(t *testing.T) {
 // reports no lastObservedAt at all (PR #451 review, F2).
 func TestReport_ANewRecordWithOnlyNonLooksHasNoFreshness(t *testing.T) {
 	clock := &testClock{t: time.Date(2026, 11, 10, 4, 0, 0, 0, time.UTC)}
-	s := newTestService(t, newTableFetcher(), clock, manifestWithContract)
+	s := newTestService(t, newTableFetcher(), clock)
 	defer func() { _ = s.Close() }()
 	st := s.Store()
 	outage, webgl, offline := "https://o/outage", "https://o/webgl", "https://o/offline"
@@ -144,7 +144,7 @@ func TestReport_ANewRecordWithOnlyNonLooksHasNoFreshness(t *testing.T) {
 // 11:00 (PR #451 review, F1).
 func TestReport_ALookThatKeepsTheVerdictStillCounts(t *testing.T) {
 	clock := &testClock{t: time.Date(2026, 11, 10, 2, 0, 0, 0, time.UTC)}
-	s := newTestService(t, newTableFetcher(), clock, manifestWithContract)
+	s := newTestService(t, newTableFetcher(), clock)
 	defer func() { _ = s.Close() }()
 	st := s.Store()
 	src := "https://o/suspect"

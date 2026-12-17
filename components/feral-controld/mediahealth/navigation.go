@@ -145,13 +145,7 @@ func (s *Service) matchWallSource(rawURL string) (string, bool) {
 	if want == "" {
 		return "", false
 	}
-	// The wall first, from the item on screen; then the playlist last
-	// pushed (Service.pushed): a display request's first item loads before the next
-	// poll reports the new wall.
-	if src, ok := matchSource(s.wall, s.wallIndex, want, rawURL, s.store.gateways); ok {
-		return src, true
-	}
-	return matchSource(s.pushed, 0, want, rawURL, s.store.gateways)
+	return matchSource(s.wall, s.wallIndex, want, rawURL, s.store.gateways)
 }
 
 // matchSource finds the source in list that rawURL is a navigation of,

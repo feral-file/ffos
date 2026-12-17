@@ -79,7 +79,11 @@ type Snapshot struct {
 	Shuffle              bool            `json:"shuffle"`
 	// Order lists the current playlist's document indices in play order. It
 	// differs from document order only while shuffled.
-	Order               []int                `json:"order,omitempty"`
+	Order []int `json:"order,omitempty"`
+	// SkippedIndices lists the current playlist's document indices the player
+	// passes over because their source is broken. nil: a player without
+	// brokenSources.v1.
+	SkippedIndices      []int                `json:"skippedIndices,omitempty"`
 	Online              bool                 `json:"online"`
 	ConnectivityKnown   bool                 `json:"connectivityKnown"`
 	Protection          *ProtectionStatus    `json:"protection,omitempty"`

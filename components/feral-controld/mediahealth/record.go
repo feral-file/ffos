@@ -4,8 +4,8 @@
 // player reports, and later by the L1 nightly render. The record decides
 // two things and reports a third:
 //
-//   - the per-item HINT handed to the player on every displayPlaylist
-//     push, so a conclusively broken item is skipped without being mounted;
+//   - the set of broken sources the player passes over, so a conclusively
+//     broken item is skipped without being mounted;
 //   - the admission verdict of a display request (every item dead ⇒ sourceUnreachable),
 //     derived from the same probe pass that used to be the standalone
 //     preflight (#304);
@@ -19,12 +19,12 @@
 //
 // Two invariants every writer must keep:
 //
-//  1. No observation hides a work. A hint is produced only by this device's
+//  1. No observation hides a work. A skip is produced only by this device's
 //     own CONCLUSIVE verdict (a broken record inside its recheck window); a
 //     transient failure (429, 5xx, timeout, guard refusal) is never persisted
 //     as a verdict. Nothing central is ever consumed as a block list.
-//  2. Source URLs stay on the device. The record holds the source so hints
-//     can be keyed by it over loopback CDP; every log line goes through the
+//  2. Source URLs stay on the device. The record holds the source so the
+//     player can be told it over the local socket; every log line goes through the
 //     Fetcher's redacted label, and the status surfaces (ItemHealth, Report)
 //     carry no URL at all.
 package mediahealth
@@ -52,13 +52,13 @@ type State string
 const (
 	// StateOK: the last conclusive observation rendered or passed L0.
 	StateOK State = "ok"
-	// StateBroken: a conclusive failure. Hints and the admission verdict
+	// StateBroken: a conclusive failure. Skipping and the admission verdict
 	// read it only while the record is inside its recheck window
 	// (Record.Conclusive); the status surfaces show it regardless, since it
 	// is still the last thing this device saw.
 	StateBroken State = "broken"
 	// StateSuspect: an L1 (nightly render) verdict. Reported to the app,
-	// never hinted and never counted toward rejection — L1 is an experiment
+	// never skipped and never counted toward rejection — L1 is an experiment
 	// (its gate is behind config) and a blank frame is weaker evidence than
 	// a byte-level failure.
 	StateSuspect State = "suspect"
@@ -242,7 +242,7 @@ const recordVersion = 1
 // (bbolt value) contract: add fields, never rename.
 type Record struct {
 	V int `json:"v"`
-	// Source is item.source exactly as pushed to the player: the hint key.
+	// Source is item.source exactly as pushed to the player, which skips by it.
 	// Device-only — see the package doc.
 	Source string `json:"source"`
 	// WireURL is the URL the L0 probe actually dialed (after the kiosk
@@ -491,7 +491,7 @@ func (r *Record) legacyObservedAt() time.Time {
 }
 
 // Conclusive reports whether the record's broken verdict is current enough
-// to act on: hints and the admission verdict read ONLY this. A broken
+// to act on: skipping and the admission verdict read ONLY this. A broken
 // record past its recheck window is still shown to the app as broken (it
 // is the last thing observed) but no longer skips the work — "no
 // observation hides a work" means a stale one must not either.

@@ -61,9 +61,9 @@ func TestRenderConclusive_TwoBlankPlaysAreBroken(t *testing.T) {
 	assert.Equal(t, LayerPlay, rec.Layer)
 	assert.Equal(t, ReasonRenderBlank, rec.Reason)
 	assert.Equal(t, CategoryRenderBlank, rec.Category)
-	hints, err := svc.Store().Hints([]string{src}, clock.Now())
+	skipped, err := svc.Store().Broken(clock.Now())
 	require.NoError(t, err)
-	assert.Contains(t, hints, src, "a conclusive render verdict is skipped like any broken")
+	assert.Contains(t, skipped, src, "a conclusive render verdict is skipped like any broken")
 }
 
 func TestRenderConclusive_KnownBadIsNotMedia(t *testing.T) {
@@ -248,9 +248,9 @@ func TestRenderEvidence_FetchBrokenStandsOverAWallBlank(t *testing.T) {
 			assert.Equal(t, ReasonHTTPStatus, rec.Reason)
 			assert.Equal(t, 404, rec.HTTPStatus)
 			require.NotNil(t, rec.Wall, "the frame is still recorded")
-			hints, err := store.Hints([]string{src}, clock.Now())
+			skipped, err := store.Broken(clock.Now())
 			require.NoError(t, err)
-			assert.Contains(t, hints, src, "the dead work stays skipped")
+			assert.Contains(t, skipped, src, "the dead work stays skipped")
 		})
 	}
 }

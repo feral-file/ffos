@@ -7,7 +7,7 @@ package mediahealth
 // fingerprint (an error page that paints fine), a blank frame (confirmed by a
 // second, longer render), or a real render. Its verdicts are stored under the
 // record's `l1` sub-record and shown to the app as `suspect`; unless
-// mediaHealth.renderConclusive is set, they are NEVER a hint and NEVER count
+// mediaHealth.renderConclusive is set, they are NEVER a skip and NEVER count
 // toward display rejection — a blank frame is weaker evidence than a
 // byte-level failure, and a false blank hides real art, the worst outcome
 // here.

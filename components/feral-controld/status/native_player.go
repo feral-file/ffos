@@ -66,6 +66,18 @@ type RuntimeStatus struct {
 	MetadataError       string                          `json:"metadataError,omitempty"`
 }
 
+// ItemRenderStatus is the render status of the work at Items[Index].
+// RenderStatus differs while a requested work has failed for good behind the
+// frame of the work before it: it then reports that failure, and the work at
+// Index is the healthy one still on screen.
+func (s *PlayerStatus) ItemRenderStatus() *int {
+	if r := s.Runtime; r != nil && r.Selected != nil && r.Presented != nil && r.Selected.ID != r.Presented.ID {
+		presented := 2
+		return &presented
+	}
+	return s.RenderStatus
+}
+
 type OccurrenceStatus struct {
 	ID         string `json:"id"`
 	Generation uint64 `json:"generation"`
@@ -127,6 +139,21 @@ func (p *NativePlayer) decodePlaylist(document json.RawMessage, ref *playerlink.
 	shared := *p.decoded
 	shared.Items = slices.Clone(p.decoded.Items)
 	return &shared, nil
+}
+
+// playPositions maps document indices to their positions in order, ascending.
+func playPositions(indices, order []int) []int {
+	if len(indices) == 0 {
+		return indices
+	}
+	positions := make([]int, 0, len(indices))
+	for position, index := range order {
+		// The player lists them in ascending order.
+		if _, listed := slices.BinarySearch(indices, index); listed {
+			positions = append(positions, position)
+		}
+	}
+	return positions
 }
 
 // NativePlayerStatus preserves existing numeric render codes, but code 2 now
@@ -197,6 +224,12 @@ func nativePlayerStatus(s playerlink.Snapshot, decode func(json.RawMessage, *pla
 			// belongs to the current cast, so an outgoing work from an older
 			// cast keeps document order.
 			currentCast := occurrence == nil || s.Presented == nil || (s.PresentedOwnsCast != nil && *s.PresentedOwnsCast)
+			if s.SkippedIndices != nil {
+				out.SkippedIndices = []int{}
+				if currentCast {
+					out.SkippedIndices = append(out.SkippedIndices, s.SkippedIndices...)
+				}
+			}
 			if order := s.PlayOrder(len(playlist.Items)); order != nil && currentCast {
 				played := slices.Clone(playlist.Items)
 				for position, index := range order {
@@ -206,6 +239,7 @@ func nativePlayerStatus(s playerlink.Snapshot, decode func(json.RawMessage, *pla
 						playPosition = &at
 					}
 				}
+				out.SkippedIndices = playPositions(out.SkippedIndices, order)
 				out.Items = &played
 			}
 		}
