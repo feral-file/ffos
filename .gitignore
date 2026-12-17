@@ -5,7 +5,7 @@
 .omc/
 .omx/
 
-# makepkg output under packages/*/ (see build-pkgbuild.yaml)
+# makepkg output under packages/*/ (see build-packages.yaml)
 packages/*/src/
 packages/*/pkg/
 packages/*/*.pkg.tar.zst

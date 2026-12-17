@@ -8,7 +8,7 @@
 # the download, and its rsync then excludes /home/feralfile/.state, so the
 # candidate's .state is the copy taken when the OTA began. For most of .state
 # that is fine. For /home/feralfile/.state/control (controller grants and
-# replay counters, ffos-user docs/ff1-control-v1.md section 8) it is not: a
+# replay counters, docs/ff1-control-v1.md section 8) it is not: a
 # revocation made during the download would be undone on promotion (the
 # revoked controller comes back), and a replay counter advanced during it
 # would roll back (an accepted request becomes replayable).
@@ -41,7 +41,7 @@
 # on it ever refuses or aborts the update, and none of the guards above
 # (downgrade, pre-download stop check) consider it.
 #
-# Cross-repo contract with feral-watchdog (ffos-user): while this script has
+# Contract with feral-watchdog (components/feral-watchdog): while this script has
 # controld stopped it holds the marker FF1_CONTROLD_OTA_STOP_MARKER
 # (/run/feral-controld-ota-stop, root-owned, 0644, empty). The watchdog
 # suppresses its "controld inactive" report only while that marker exists AND
@@ -162,8 +162,8 @@ control_state_any_live() {
   return "$any"
 }
 
-# FF1_CONTROLD_MARKER: the capability the ffos component builds add to
-# feral-controld's provides=() only when the ffos-user checkout carries the
+# FF1_CONTROLD_MARKER: the capability packages/go-service/build.sh adds to
+# feral-controld's provides=() only when the checkout carries the
 # protocol (components/feral-controld/control/). A controld without it may
 # predate the protocol and ignore .state/control, which reopens a device
 # holding control state (and resurrects its grants on a later upgrade), so
@@ -193,7 +193,7 @@ controld_marker_in() {
 # carry_control_state, so controld has not been stopped and no restart is
 # owed.
 #
-# Wording is load-bearing: feral-controld's otagate/classify.go (ffos-user)
+# Wording is load-bearing: feral-controld's otagate/classify.go
 # matches the prefix "Refusing update: target image cannot carry controller
 # state" and treats it as permanent. No double quotes in it: the runner's
 # message= regex stops at one.
@@ -460,7 +460,7 @@ set_controld_stop_marker() {
     return 0
   fi
   [[ -n "${tmp:-}" ]] && rm -f -- "$tmp"
-  # log_info, not log_error: otagate (ffos-user) fails the run on the first
+  # log_info, not log_error: feral-controld's otagate fails the run on the first
   # [ERROR] line, and this one does not stop the update.
   log_info "Warning: failed to create $FF1_CONTROLD_OTA_STOP_MARKER; feral-watchdog may report controld inactive during the update."
   return 0
@@ -472,7 +472,7 @@ restore_controld_if_stopped() {
   [[ "${CONTROLD_RESTART_PENDING:-0}" == 1 ]] || return 0
   CONTROLD_RESTART_PENDING=0
   log_info "Update did not arm the candidate; restarting feral-controld"
-  # --no-block, as ffos-user's .start-services.sh does: controld is
+  # --no-block, as users/feralfile/.start-services.sh does: controld is
   # Type=notify and can fail before READY; this exit path must not hang on it.
   if controld_systemctl start --no-block feral-controld.service; then
     rm -f -- "$FF1_CONTROLD_OTA_STOP_MARKER"

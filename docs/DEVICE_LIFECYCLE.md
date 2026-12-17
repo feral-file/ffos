@@ -40,8 +40,7 @@ flowchart TD
 
 ### AP session policy and network escape cadence
 
-Since the network-recovery work (canonical rules in ffos-user
-`docs/setup-flow.md`; API surface in its `docs/api-design.md`), a raised
+Since the network-recovery work (API surface in `docs/api-design.md`), a raised
 setup AP carries a session policy latched from its raise reason, and
 "link alive but useless" states have their own escape:
 

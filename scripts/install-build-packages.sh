@@ -11,9 +11,6 @@
 # failing file to it. This script adds whole attempts on top, for when both
 # servers drop the same download.
 #
-# Do NOT call this from build-image-from-tags.yml: that workflow checks ffos out
-# at an older tag, where this file does not exist (scripts/verify.sh pins it).
-#
 # Invariants:
 # - Never pass --disable-download-timeout. It turns off pacman's stall check,
 #   and with it the failover to the second server for "Operation too slow".

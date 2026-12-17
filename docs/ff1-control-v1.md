@@ -951,7 +951,7 @@ included, refuses any other source with `403 {"error":{"code":"lan_only"}}`
 (§4.4) before the request is handled. A source is local when, after an
 IPv4-mapped IPv6 address is unmapped, it is loopback; RFC 1918, IPv4
 link-local `169.254/16`, IPv6 link-local `fe80::/10` or ULA `fc00::/7`;
-CGNAT `100.64/10`, where Tailscale addresses live (ffos's `feral_owner`
+CGNAT `100.64/10`, where Tailscale addresses live (the image's `feral_owner`
 filter limits `tailscale0` to the owner's tailnet address); or on-link,
 inside the prefix of an address on one of the device's interfaces, read per
 request (a `/0` prefix is ignored). An unparseable source is not local. So a
@@ -1431,7 +1431,7 @@ claims or headers changes; a JWE `zip` header is still `bad_envelope`.
   command then runs, and is forwarded to the player, exactly as the same
   request with `dp1_call` would.
 - The inflated document is capped at `control.limits.inlineBytes` (§11): the
-  byte cap of the device's player, at most 16 MiB (ffos-user
+  byte cap of the device's player, at most 16 MiB (feral-controld
   `dp1.MaxInflatedInlineBytes`, also the URL fetch and signature-check
   limit). It is 16,777,216 on firmware with feral-file#3597 step 3 and
   1,048,576 on the firmware before it, whose player took no more; firmware
@@ -1497,7 +1497,7 @@ paired Play site) can still join the keyed channel (§13).
 
 "v2 connected" with two sockets: notifications (§9), the hub status flag
 and the `relay_v2_connected` gauge mean either socket is up; the claim
-flow's remote-route wait (ffos-user `setup-flow.md`) means the keyed socket,
+flow's remote-route wait means the keyed socket,
 the one the scanning phone enrolls on; the offline→online wake below
 reaches both.
 
@@ -2274,11 +2274,11 @@ release operator applies them.
   `control/`, `control.new/` and `control.retired`, §8.1) is on that
   channel's OTA path. An image without it drops `.state/control` on update
   (owners lose their grants) or, after a downgrade and re-upgrade,
-  resurrects stale grants. The ffos image workflows force `del(.control)`
-  when the ffos or ffos-user ref lacks the carry step or the `control`
-  package; a workflow file from a ref that predates that check does not, so
-  dispatching one with `.control.enabled=true` in the environment secret
-  ships an image that creates state and loses it on its next OTA.
+  resurrects stale grants. An image is built from one commit, which carries
+  the carry step and the `control` package together. A ref that predates the
+  carry step does not, so dispatching a build there with
+  `.control.enabled=true` in the environment secret ships an image that
+  creates state and loses it on its next OTA.
 - Raise the app force-update floor before setting `control.enabled=true` in
   production, and again before the LAN-open image (§7.2) reaches a
   channel: the app ships before the OS. An older app sends owner actions
@@ -2376,9 +2376,8 @@ release operator applies them.
   v2 emits), or under the ff-cli exception in §15.4: a v2 send to a device that is not on v2 can be
   receipted by another peer and become ambiguous instead of falling back.
   Every G3 device with a control authority and a stable device ID (§7.2)
-  lists `relayV2`: the ffos image workflows refuse a `controld.json` without
-  `relayV2.endpoint` for an ffos-user ref that carries the v2 relay client
-  (`relaywire/`), and the release operator sets `control.enabled=true`
+  lists `relayV2`: the image workflow refuses a `controld.json` without
+  `relayV2.endpoint`, and the release operator sets `control.enabled=true`
   (§15.4). The app refreshes the record
   from any status it receives; ff-cli only from a sealed status read on the
   LAN or a verified v2 reply, so a CLI used only off the LAN learns
@@ -2423,7 +2422,7 @@ running would be a second host to keep.
 
 - **Device (G3).** Any permanent legacy dial error (404/410 handshake,
   NXDOMAIN, bad URL), an empty endpoint or a missing `relayer` block latches the legacy relayer
-  retired; v2 and the LAN hub keep running (ffos-user `architecture.md`,
+  retired; v2 and the LAN hub keep running (`docs/architecture.md`,
   "External transport").
 - **Controllers.** A 410 body (`legacy_*_retired`), or an HTTP 404 from the
   legacy origin on `/api/cast`, `/api/notification` or `/api/connection`.
@@ -2452,7 +2451,7 @@ because they are measured differently.
 | Gate | What it covers | Condition |
 |---|---|---|
 | A (controllers) | `/api/cast`, `/api/notification`, `/api/ephemeral-sessions` | app floor raised past the G3 app release (device identity by `deviceId`, LAN bind by QR pins without a topic, retirement read as above) AND past the release that sets up a claimed `legacy` device from its own invitation code over the LAN (ff-app#1199: bind by QR pins for a claimed device, ask a discovered one to show its code); before it, a released or unsecured claimed device cannot be set up by a phone without the topic once legacy is gone (G3 bench 2026-11-03, F1/F4); the G3 ff-cli release published (v2 default, retirement read as above, the no-working-topic v2 exception); Play integrators on 0.5 or later (`@feralfile/display` 0.6 serves both generations); `tv-ws-usage` `/api/cast` traffic ~0 |
-| B (devices) | `/api/connection` (topic issuance) | from the device gauges (ffos-user `api-design.md`, `/metrics`), for nearly all claimed devices: running a G3 controld (it exports `relay_v2_connected`; a pre-G3 one has no such gauge, so presence, not the `version` label, decides — development builds carry 2.0.x numbers) AND `reset_target_version_info{target_version}` ≥ G3 (`unknown` or no sample counts as below; pre-release 3.0.0 staging builds export the label as `version`, which vmagent overwrites with the running version, so they count as below too); no G3 device reads `relayer_legacy_retired` 0 (a 3.0.0 staging image from before the LAN-open change, still dialing the legacy host: claimed and `legacy`, it loses off-LAN control with the worker), each one re-imaged or listed for re-imaging before the worker is deleted, since afterwards it latches retired and reads 1 like any other; known remote installs contacted; shelf stock reflashed. A claimed pre-G3 device is the legacy-dependent population: it has no other remote route. A G3 device in `control_state=legacy` with a stored topic is not: from the LAN-open build on its image has no `relayer` block, the topic is inert, and it already has no remote route until it is secured (below, "No legacy relayer on new images"). Every build that exports `target_version` also contains the v2 online-edge redial (ffos-user#432, G3 bench F2), so the G3 and `target_version` conditions cover it |
+| B (devices) | `/api/connection` (topic issuance) | from the device gauges (`docs/api-design.md`, `/metrics`), for nearly all claimed devices: running a G3 controld (it exports `relay_v2_connected`; a pre-G3 one has no such gauge, so presence, not the `version` label, decides — development builds carry 2.0.x numbers) AND `reset_target_version_info{target_version}` ≥ G3 (`unknown` or no sample counts as below; pre-release 3.0.0 staging builds export the label as `version`, which vmagent overwrites with the running version, so they count as below too); no G3 device reads `relayer_legacy_retired` 0 (a 3.0.0 staging image from before the LAN-open change, still dialing the legacy host: claimed and `legacy`, it loses off-LAN control with the worker), each one re-imaged or listed for re-imaging before the worker is deleted, since afterwards it latches retired and reads 1 like any other; known remote installs contacted; shelf stock reflashed. A claimed pre-G3 device is the legacy-dependent population: it has no other remote route. A G3 device in `control_state=legacy` with a stored topic is not: from the LAN-open build on its image has no `relayer` block, the topic is inert, and it already has no remote route until it is secured (below, "No legacy relayer on new images"). Every build that exports `target_version` also contains the v2 online-edge redial (ffos-user#432, G3 bench F2), so the G3 and `target_version` conditions cover it |
 
 `tv-ws-usage` (one sampled row per legacy request that reached a topic)
 shows controller traffic falling. It cannot measure devices: a device that
@@ -2546,7 +2545,7 @@ controld reads a missing block as "no legacy relayer": it never dials the
 legacy host, `control.transports` omits `"relayer"` (§11), and a topic the
 device stored before that OTA is inert, since nothing routes on it. A
 pre-G3 controld dereferences the missing block without a nil check and
-crash-loops, so from then on no image is built from an ffos-user ref older
+crash-loops, so from then on no image is built from a ref older
 than the LAN-open change. This replaces the empty-endpoint release planned
 earlier (a `relayer` block with `endpoint:""`), and it is what stops
 devices using the old hostname. A G3 device whose image still has the

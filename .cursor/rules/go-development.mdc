@@ -1,5 +1,5 @@
 ---
-description: Go coding, testing, and readability rules for ffos-user services
+description: Go coding, testing, and readability rules for ffos services
 globs:
   - "components/**/*.go"
   - ".golangci.yml"

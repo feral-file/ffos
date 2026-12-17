@@ -6,10 +6,12 @@ alwaysApply: true
 
 # Release guardrail: ISO image builds
 
-The image workflows (`build-image-to-cf.yml`, `pure-build-image-to-cf.yml`,
-`build-image-from-tags.yml`) publish the ISO and the package repo under the
-dispatch branch's R2 prefix.
-Every dispatchable workflow here except `verify.yml` publishes. A dispatch of
+The image workflow, `build-image-to-cf.yml`, is the only one. It publishes the
+ISO under the dispatch branch's R2 prefix. Its inputs are `version`,
+`environment`, `pacman_snapshot`, `dev_iso`, `update_min_version`,
+`update_required_version` and `update_recovery_version`.
+Every dispatchable workflow here except `verify.yml` is treated as publishing
+(`build-packages.yaml` has no `workflow_dispatch` on purpose). A dispatch of
 any of them on `release`, or with `environment=Production`, is a production
 deployment to fielded devices.
 
