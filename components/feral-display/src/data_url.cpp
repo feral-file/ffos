@@ -30,17 +30,17 @@ bool take_base64(std::string& mime) {
 }
 // A parameter that could not be sent in a header is ignored, as a browser
 // ignores one it cannot read; the type and the other parameters stand.
+// Built in one pass: the type part can be megabytes of separators.
 void drop_unsendable_parameters(std::string& mime) {
-  for (auto at = mime.find(';'); at != std::string::npos;) {
-    const auto next = mime.find(';', at + 1);
-    const auto end = next == std::string::npos ? mime.size() : next;
-    if (std::all_of(mime.begin() + at, mime.begin() + end, [](unsigned char c) { return c >= 0x20 && c < 0x7f; })) {
-      at = next;
-    } else {
-      mime.erase(at, end - at);
-      at = mime.find(';', at);
-    }
+  auto end = std::min(mime.find(';'), mime.size());
+  auto kept = mime.substr(0, end);
+  while (end < mime.size()) {
+    const auto at = end;
+    end = std::min(mime.find(';', at + 1), mime.size());
+    if (std::all_of(mime.begin() + at, mime.begin() + end, [](unsigned char c) { return c >= 0x20 && c < 0x7f; }))
+      kept.append(mime, at, end - at);
   }
+  mime = std::move(kept);
 }
 // Anything that is not `type/subtype` is read as US-ASCII text.
 bool valid_mime(const std::string& mime) {

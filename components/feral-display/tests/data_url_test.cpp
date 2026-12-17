@@ -1,5 +1,6 @@
 #include "ff/data_url.hpp"
 
+#include <chrono>
 #include <iostream>
 
 #include "ff/json.hpp"
@@ -44,6 +45,17 @@ int main() {
     for (const auto& source : {"data:text/html", "data:text/html;base64,A", "data:text/html;base64,a=k=", "data:text/html;base64,aG*k",
                                "data:text/html#,x", "https://example.org/,x", ""})
       ff::require(!ff::parse_data_url(source), "test", std::string("Must be refused: ") + source);
+    // The parser runs on the frame loop, on whatever was cast: its time must
+    // grow with the source and no faster. These take milliseconds.
+    for (const std::string unit : {";\x01", ";a", " ;", ";", "%3b", "\n;"}) {
+      std::string type;
+      while (type.size() < 3000000) type += unit;
+      const auto started = std::chrono::steady_clock::now();
+      const auto parsed = ff::parse_data_url("data:text/html" + type + ";base64,aGk=");
+      ff::require(parsed && parsed->body == "hi", "test", "A long media type must still parse");
+      ff::require(std::chrono::steady_clock::now() - started < std::chrono::seconds(2), "test",
+                  "Parsing a long media type must take linear time");
+    }
     // HTML written with raw `#` colors: the work opens at its first part, and
     // neither the URL nor the status carries megabytes.
     const std::string origin = "http://a.localhost/";
