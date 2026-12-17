@@ -27,6 +27,11 @@ package() {
   test -f "$root/media/libff_decode.so"
   test -f "$root/libff_browser.so"
   chmod 4755 "$root/chrome-sandbox"
+  # CEF ships a locale pack per language (52 MB). The browser process starts
+  # under bwrap --clearenv with LANG=C.UTF-8 and sets no locale of its own
+  # (components/feral-display/src/sandbox.cpp), so only en-US is ever loaded.
+  test -f "$root/locales/en-US.pak"
+  find "$root/locales" -type f ! -name 'en-US*' -delete
   install -dm755 "$pkgdir/usr/bin"
   ln -s /usr/lib/feral-display/feral-display "$pkgdir/usr/bin/feral-display"
 }

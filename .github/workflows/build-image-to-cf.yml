@@ -152,6 +152,13 @@ jobs:
           base-devel
           EOF
 
+          # A development ISO carries compilers, so it keeps the headers,
+          # static libraries and pkg-config files a normal image leaves out
+          # (archiso-ff1/pacman.conf). Done on the profile copy: the image's
+          # own pacman.conf is taken from it later.
+          grep -q '^# build files$' /build/archiso-ff1/pacman.conf
+          sed -i '/^# build files$/{n;d}' /build/archiso-ff1/pacman.conf
+
           # Configure pacman to not ask for input
           sed -i 's/#NoConfirm/NoConfirm/' /etc/pacman.conf 2>/dev/null || echo "NoConfirm" >> /etc/pacman.conf
 
@@ -505,7 +512,7 @@ jobs:
             mv "$ISO_FILE" "/build/out/$NEW_NAME"
             echo "ISO created: /build/out/$NEW_NAME"
 
-            bash "$GITHUB_WORKSPACE/scripts/verify-native-iso.sh" "/build/out/$NEW_NAME" /build/native-repo/manifest.json
+            DEV_ISO="${{ inputs.dev_iso }}" bash "$GITHUB_WORKSPACE/scripts/verify-native-iso.sh" "/build/out/$NEW_NAME" /build/native-repo/manifest.json
             cd /build/out
             sha256sum "$NEW_NAME" | tee "$NEW_NAME.sha256"
 

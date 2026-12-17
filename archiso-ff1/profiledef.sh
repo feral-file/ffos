@@ -12,7 +12,12 @@ bootmodes=('uefi.systemd-boot')
 arch="x86_64"
 pacman_conf="pacman.conf"
 airootfs_image_type="squashfs"
-airootfs_image_tool_options=('-comp' 'xz' '-Xbcj' 'x86' '-b' '1M' '-Xdict-size' '1M')
+# xz without the x86 BCJ filter. With the filter mksquashfs compresses every
+# block twice and keeps the smaller result, which doubled the compression
+# time (446 s of an 11 minute job) for 0.9 % of size. Still xz, not zstd: a
+# device mounts a new image with its old kernel, and zstd costs 12 % more
+# download on every update (feral-file/feral-file#3652).
+airootfs_image_tool_options=('-comp' 'xz' '-b' '1M' '-Xdict-size' '1M')
 file_permissions=(
   ["/usr/local/bin/feral-tailscale"]="0:0:755"
   ["/etc/shadow"]="0:0:400"
