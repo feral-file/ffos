@@ -78,6 +78,11 @@ int main() {
     requests.add({"page", "missing", false}, false);
     ff::require(requests.next(0)->id == "reload" && !requests.next(0)->document && !requests.next(0), "test",
                 "A navigation of the main frame drops what the page before it asked for");
+    size_t waiting = 0;
+    try {
+      for (; waiting < 10000; ++waiting) requests.add({"page", "aborted", true}, false);
+    } catch (const ff::Error&) {}
+    ff::require(waiting == 256, "test", "A work that keeps asking for itself is stopped, not queued without end");
     std::cout << "data: URL media type, base64, escape, fragment and refusal checks passed\n";
   } catch (const std::exception& e) {
     std::cerr << e.what() << '\n';

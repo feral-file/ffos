@@ -4,6 +4,8 @@
 #include <string>
 #include <utility>
 
+#include "ff/json.hpp"
+
 namespace ff {
 // Requests a work carried in a data: URL makes to its own origin, waiting for
 // an answer. One answer decodes and encodes the whole work, up to 16 MiB, on
@@ -19,6 +21,9 @@ class WorkRequests {
   // requests, an unanswered navigation included.
   void add(Request request, bool main_frame_navigation) {
     if (main_frame_navigation) waiting_.clear();
+    // Requests the page aborts still wait here, so an abort loop would grow
+    // this without end.
+    require(waiting_.size() < 256, "browser_backpressure", "The work asks for itself faster than it can be answered");
     waiting_.push_back(std::move(request));
   }
   std::optional<Request> next(size_t queued_output_bytes) {
