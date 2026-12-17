@@ -31,8 +31,9 @@ bool take_base64(std::string& mime) {
 }
 // The type and its charset, the only parameter a page is affected by. Read as
 // Chromium reads a data: URL: split at every `;`, quotes included, and the first
-// charset that has a value counts. One with a space in it names no encoding to
-// Chromium there, but could in a header, so it is not sent.
+// charset that has a value counts, except one whose value starts with a space,
+// quoted or not, which Chromium passes over. Any other with a space in it names
+// no encoding to Chromium there, but could in a header, so it is not sent.
 std::string type_and_charset(const std::string& mime) {
   constexpr std::string_view name = "charset=";
   auto end = std::min(mime.find(';'), mime.size());
@@ -46,7 +47,7 @@ std::string type_and_charset(const std::string& mime) {
       continue;
     auto charset = mime.substr(at + name.size(), end - at - name.size());
     charset.erase(charset.find_last_not_of(' ') + 1);
-    if (charset.empty()) continue;
+    if (charset.empty() || charset.starts_with(' ') || charset.starts_with("\" ")) continue;
     if (std::all_of(charset.begin(), charset.end(), [](unsigned char c) { return c > 0x20 && c < 0x7f; }))
       type += ";charset=" + charset;
     break;

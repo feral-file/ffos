@@ -44,6 +44,11 @@ int main() {
       expect("data:text/html;charset=" + charset + ",x", "text/html", "x");
     // Only spaces may stand around a parameter.
     expect("data:text/html;  charset=utf-8 ,x", "text/html;charset=utf-8", "x");
+    // One starting with a space is passed over; any other ends the search.
+    expect("data:text/html;charset= utf-8;charset=big5,x", "text/html;charset=big5", "x");
+    expect("data:text/html;charset=\" utf-8\";charset=big5,x", "text/html;charset=big5", "x");
+    expect("data:text/html;charset=nonsense;charset=utf-8,x", "text/html;charset=nonsense", "x");
+    expect("data:text/html;charset=\tutf-8;charset=big5,x", "text/html", "x");
     expect("data:text/html;\tcharset=utf-8,x", "text/html", "x");
     expect("data:text/h\xc3\xa9,x", "text/plain;charset=US-ASCII", "x");
     // `base64` counts only as the last parameter.
