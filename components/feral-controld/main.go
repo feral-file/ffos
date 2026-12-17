@@ -1284,7 +1284,7 @@ func initializeApp(
 	// replaces the former source preflight — a displayPlaylist whose every
 	// item source definitively answers dead is still rejected at accept time
 	// — and additionally records every verdict in the device's observation
-	// store, hints the player past conclusively broken items, probes ahead
+	// store, has the player skip conclusively broken items, probes ahead
 	// during play, and annotates player_status per item. Wired against the
 	// raw handler before NewGate wraps it (SetMediaHealth's contract), and
 	// independently of whether the offline cache is enabled (the fetcher
@@ -1300,7 +1300,7 @@ func initializeApp(
 	// mediator's single observer seam.
 	var mediaHealthOnline atomic.Bool
 	internetObservers = append(internetObservers, func(connected bool) { mediaHealthOnline.Store(connected) })
-	// A source the offline cache can replay is never hinted (the hint would
+	// A source the offline cache can replay is never skipped (skipping would
 	// hide what replay interception could show); the check is the same one
 	// the display request rescue uses, and only counts when kiosk replay is wired.
 	var mediaHealthReplayable func(string) bool
@@ -1311,20 +1311,21 @@ func initializeApp(
 	// The probe sends the kiosk's own User-Agent (kiosk_useragent.go), read
 	// from the kiosk's DevTools endpoint for the app's lifetime.
 	kioskUA := newNativeKioskUserAgent(nativePlayer, logger)
-	mediaHealthSvc, mediaHealthLookahead, mediaHealthPusher := wireMediaHealth(mediaHealthCfg, uaPolicy, uaPolicy != nil, kioskUA.Get, mediaHealthOnline.Load, mediaHealthReplayable, nil, logger)
+	mediaHealthSvc, mediaHealthLookahead := wireMediaHealth(mediaHealthCfg, uaPolicy, uaPolicy != nil, kioskUA.Get, mediaHealthOnline.Load, mediaHealthReplayable, logger)
+	// Wired with media health off too: BrokenSources.Current says why.
+	brokenSources := &playercontrol.BrokenSources{Player: nativePlayer, Logger: logger}
+	if mediaHealthSvc != nil {
+		brokenSources.Current = mediaHealthSvc.BrokenSources
+	}
+	nativeCommands.Broken = brokenSources
+	session.RegisterReconciler("broken-sources", brokenSources.Refresh)
+	go brokenSources.Run(context)
 	if mediaHealthSvc != nil {
 		nativeCommands.GatewayOverride = mediaHealthSvc.GatewayOverride
 		commandrouter.SetMediaHealth(rawCmdHandler, mediaHealthSvc, logger)
-		playlistScheduler.SetHintSource(mediaHealthSvc.HintArgument)
 		status.SetItemHealthSource(poller, mediaHealthSvc.ItemHealths)
 		executor.SetMediaHealthResetter(mediaHealthSvc.Reset)
-		playbackObservers = append(playbackObservers, func(st *status.PlayerStatus) {
-			if st == nil || (st.Command != string(commands.CMD_DISPLAY_PLAYLIST) && st.Command != string(commands.CMD_DISPLAY_DEFAULT_PLAYLIST)) || st.Items == nil || st.Index == nil {
-				mediaHealthSvc.ObservePlayback(nil, 0, nil, nil)
-				return
-			}
-			mediaHealthSvc.ObservePlayback(*st.Items, *st.Index, st.RenderStatus, st.Outcomes)
-		})
+		playbackObservers = append(playbackObservers, observeMediaHealth(mediaHealthSvc))
 		if mediaHealthLookahead != nil {
 			go mediaHealthLookahead.Run(context)
 		}
@@ -1359,9 +1360,6 @@ func initializeApp(
 			func() bool { _, asleep := devicectl.PlayerAsleepSince(executor); return asleep }, logger); wc != nil {
 			mediaHealthSvc.SetWallCapture(wc)
 			go wc.Run(context)
-		}
-		if mediaHealthPusher != nil {
-			go mediaHealthPusher.Run(context)
 		}
 	}
 	// Player status without the full item list (feral-file#3597 step 2): the
@@ -1426,9 +1424,6 @@ func initializeApp(
 
 	// Playlist refresher
 	playlistRefresher := playlist_refresher.New(context, dp1, poller, nativeCommands, kioskReplay, offlineCache, json, playlistScheduler, clock, logger)
-	if mediaHealthSvc != nil {
-		playlist_refresher.SetMediaHealthHints(playlistRefresher, mediaHealthSvc.HintArgument, logger)
-	}
 	if offlineCacheChanged != nil {
 		offlineCacheChanged(playlistRefresher.ForceRefresh)
 	}
@@ -1641,8 +1636,8 @@ func initializeApp(
 		devicectl.SetVerdictInvalidator(executor, activeVerdict.ClearCurrent, logger)
 	}
 	if mediaHealthSvc != nil {
-		// A new player page restarts the outcome ring's numbering; forget
-		// the cursor so nothing in the fresh ring is mistaken for seen.
+		// A restarted player numbers its plays from one again; forget the
+		// cursor so nothing in the fresh list is mistaken for seen.
 		session.RegisterReconciler("media-health-cursor", mediaHealthCursorReconciler(mediaHealthSvc))
 	}
 	session.RegisterReconciler("status-force-refresh", statusForceRefreshReconciler(poller))

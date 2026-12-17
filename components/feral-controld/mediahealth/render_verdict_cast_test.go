@@ -19,9 +19,9 @@ func TestPreflight_RenderVerdictDoesNotRejectACast(t *testing.T) {
 		category Category
 		want     Verdict
 	}{
-		{"render failure", infuraPlay, CategoryRenderFailed, VerdictInconclusive},
+		{"render failure", func() []Outcome { return []Outcome{sourceFailure("503")} }, CategoryRenderFailed, VerdictInconclusive},
 		{"content-type refusal", func() []Outcome {
-			return []Outcome{{Kind: OutcomeFail, Stage: StageDetect, Code: "404", Attempt: 1}, iframeReady}
+			return []Outcome{sourceFailure("404")}
 		}, CategorySourceMissing, VerdictDead},
 	}
 	for _, tc := range cases {

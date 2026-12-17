@@ -241,6 +241,16 @@
       "error": "invalid_params"
     },
     {
+      "name": "broken sources must be a list",
+      "overrides": {
+        "method": "brokenSources.set",
+        "params": {
+          "sources": "https://example.org/"
+        }
+      },
+      "error": "invalid_params"
+    },
+    {
       "name": "stale input target",
       "overrides": {
         "method": "input.dispatch",

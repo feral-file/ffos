@@ -4,8 +4,8 @@
 // player reports, and later by the L1 nightly render. The record decides
 // two things and reports a third:
 //
-//   - the per-item HINT handed to the player on every displayPlaylist
-//     push, so a conclusively broken item is skipped without being mounted;
+//   - the set of broken sources the player passes over, so a conclusively
+//     broken item is skipped without being mounted;
 //   - the admission verdict of a display request (every item dead ⇒ sourceUnreachable),
 //     derived from the same probe pass that used to be the standalone
 //     preflight (#304);
@@ -19,12 +19,12 @@
 //
 // Two invariants every writer must keep:
 //
-//  1. No observation hides a work. A hint is produced only by this device's
+//  1. No observation hides a work. A skip is produced only by this device's
 //     own CONCLUSIVE verdict (a broken record inside its recheck window); a
 //     transient failure (429, 5xx, timeout, guard refusal) is never persisted
 //     as a verdict. Nothing central is ever consumed as a block list.
-//  2. Source URLs stay on the device. The record holds the source so hints
-//     can be keyed by it over loopback CDP; every log line goes through the
+//  2. Source URLs stay on the device. The record holds the source so the
+//     player can be told it over the local socket; every log line goes through the
 //     Fetcher's redacted label, and the status surfaces (ItemHealth, Report)
 //     carry no URL at all.
 package mediahealth
@@ -52,13 +52,13 @@ type State string
 const (
 	// StateOK: the last conclusive observation rendered or passed L0.
 	StateOK State = "ok"
-	// StateBroken: a conclusive failure. Hints and the admission verdict
+	// StateBroken: a conclusive failure. Skipping and the admission verdict
 	// read it only while the record is inside its recheck window
 	// (Record.Conclusive); the status surfaces show it regardless, since it
 	// is still the last thing this device saw.
 	StateBroken State = "broken"
 	// StateSuspect: an L1 (nightly render) verdict. Reported to the app,
-	// never hinted and never counted toward rejection — L1 is an experiment
+	// never skipped and never counted toward rejection — L1 is an experiment
 	// (its gate is behind config) and a blank frame is weaker evidence than
 	// a byte-level failure.
 	StateSuspect State = "suspect"
@@ -171,8 +171,8 @@ func CategoryOf(reason Reason, httpStatus int) Category {
 	case ReasonHTTPStatus:
 		switch httpStatus {
 		case 401, 403, 407, 429:
-			// 429 only reaches a verdict from the PLAY layer (L0 keeps it
-			// transient): the kiosk itself refused, play after play.
+			// 429 is never a verdict (invariant 1); it is named for the
+			// records of earlier releases.
 			return CategorySourceBlocked
 		default:
 			return CategorySourceMissing
@@ -242,7 +242,7 @@ const recordVersion = 1
 // (bbolt value) contract: add fields, never rename.
 type Record struct {
 	V int `json:"v"`
-	// Source is item.source exactly as pushed to the player: the hint key.
+	// Source is item.source exactly as pushed to the player, which skips by it.
 	// Device-only — see the package doc.
 	Source string `json:"source"`
 	// WireURL is the URL the L0 probe actually dialed (after the kiosk
@@ -351,9 +351,8 @@ type WallObservation struct {
 
 // PlayStats is what the player reported about this source.
 type PlayStats struct {
-	OK      int `json:"ok"`
-	Fail    int `json:"fail"`
-	Skipped int `json:"skipped,omitempty"`
+	OK   int `json:"ok"`
+	Fail int `json:"fail"`
 	// ConsecutiveFail counts failures since the last success; the
 	// corroboration rule (Store.ApplyOutcome) concludes at 2.
 	ConsecutiveFail int          `json:"consecutiveFail,omitempty"`
@@ -362,12 +361,9 @@ type PlayStats struct {
 	LastFail        *PlayFailure `json:"lastFail,omitempty"`
 	// RunFail is the open run's last COUNTED failure (the one that advanced
 	// ConsecutiveFail), meaningful only while ConsecutiveFail > 0. It
-	// classifies the run — fetchRunOpen, frameRunOpen — and is what
-	// revertHeadRefusal may undo. Kept apart from LastFail, which is the
-	// most recent failure for the app and takes a play's uncounted stages
-	// too (its terminal stage is the diagnostic): an uncounted entry — the
-	// same play, an overruled HEAD, offline — must never reclassify the run
-	// or be reverted as if it had counted (PR #450 review, F5, F8).
+	// classifies the run (fetchRunOpen, frameRunOpen). Kept apart from
+	// LastFail, the most recent failure of any kind: an uncounted one
+	// (offline, the device's own) must never reclassify the run.
 	RunFail *PlayFailure `json:"runFail,omitempty"`
 }
 
@@ -377,64 +373,13 @@ type PlayFailure struct {
 	Stage     string    `json:"stage"`
 	Code      string    `json:"code,omitempty"`
 	MediaType string    `json:"mediaType,omitempty"`
-	Attempt   int       `json:"attempt,omitempty"`
 	At        time.Time `json:"at"`
-	// Superseded marks a content-type check refusal the kiosk's own GET of
-	// the same document overruled (served 2xx in the same play): its count
-	// was reverted (revertHeadRefusal) and it takes part in nothing.
-	Superseded bool `json:"superseded,omitempty"`
 	// ServedBy is the record's gateway route when the failure was counted
 	// ("" for the source's own gateway). The kiosk routes every request
-	// through that route, the player's content-type check included, so it
+	// through that route, the player's included, so it
 	// names the gateway that refused: a frame through another gateway is
 	// not that conflict (learnableErrorPage, PR #450 review F1).
 	ServedBy string `json:"servedBy,omitempty"`
-	// Prev is, on RunFail only, the run's counted failure before this one
-	// (one level; its own Prev is dropped), restored when this one is
-	// reverted so the run keeps classifying by what still counts.
-	Prev *PlayFailure `json:"prev,omitempty"`
-	// Settled marks a counted failure no GET may revert: one handed the
-	// run back after the refusal counted on top of it was overruled (an
-	// earlier play's; F9), or a content-type check refusal its own play's
-	// GET confirmed by failing too (F16) — the real fetch agreed, whatever
-	// order the two arrived in.
-	Settled bool `json:"settled,omitempty"`
-	// Replaced is, on a content-type check refusal that concluded a play
-	// verdict, the verdict it replaced: withdrawing the HEAD's verdict
-	// restores it — state, reason, window, backoff and route — instead of
-	// erasing an independently established one (PR #450 review, F17), and
-	// brings back the fallback route the conclusion dropped (F15).
-	Replaced *VerdictSnapshot `json:"replaced,omitempty"`
-}
-
-// VerdictSnapshot is a record's verdict as it stood before a content-type
-// check refusal replaced it (PlayFailure.Replaced).
-type VerdictSnapshot struct {
-	State             State      `json:"state,omitempty"`
-	Layer             Layer      `json:"layer,omitempty"`
-	Category          Category   `json:"category,omitempty"`
-	Reason            Reason     `json:"reason,omitempty"`
-	HTTPStatus        int        `json:"httpStatus,omitempty"`
-	CheckedAt         time.Time  `json:"checkedAt"`
-	RecheckAfter      time.Time  `json:"recheckAfter"`
-	ConsecutiveBroken int        `json:"consecutiveBroken,omitempty"`
-	LastError         string     `json:"lastError,omitempty"`
-	LastErrorAt       *time.Time `json:"lastErrorAt,omitempty"`
-	ServedBy          string     `json:"servedBy,omitempty"`
-}
-
-func (r *Record) snapshotVerdict() *VerdictSnapshot {
-	return &VerdictSnapshot{
-		State: r.State, Layer: r.Layer, Category: r.Category, Reason: r.Reason, HTTPStatus: r.HTTPStatus,
-		CheckedAt: r.CheckedAt, RecheckAfter: r.RecheckAfter, ConsecutiveBroken: r.ConsecutiveBroken,
-		LastError: r.LastError, LastErrorAt: r.LastErrorAt, ServedBy: r.ServedBy,
-	}
-}
-
-func (r *Record) restoreVerdict(v *VerdictSnapshot) {
-	r.State, r.Layer, r.Category, r.Reason, r.HTTPStatus = v.State, v.Layer, v.Category, v.Reason, v.HTTPStatus
-	r.CheckedAt, r.RecheckAfter, r.ConsecutiveBroken = v.CheckedAt, v.RecheckAfter, v.ConsecutiveBroken
-	r.LastError, r.LastErrorAt, r.ServedBy = v.LastError, v.LastErrorAt, v.ServedBy
 }
 
 // Build records which software produced the current verdict.
@@ -491,7 +436,7 @@ func (r *Record) legacyObservedAt() time.Time {
 }
 
 // Conclusive reports whether the record's broken verdict is current enough
-// to act on: hints and the admission verdict read ONLY this. A broken
+// to act on: skipping and the admission verdict read ONLY this. A broken
 // record past its recheck window is still shown to the app as broken (it
 // is the last thing observed) but no longer skips the work — "no
 // observation hides a work" means a stale one must not either.

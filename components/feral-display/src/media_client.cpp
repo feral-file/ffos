@@ -253,9 +253,15 @@ void MediaClient::poll(bool hold, const Json* stage,bool allow_direct) {
         break;
       } else if (event == "ended")
         playback_.ended(id);
-      else if (event == "error")
-        throw Error("media_backend", string_field(p, "message", 1024));
-      else if(event=="pointer"){
+      else if (event == "error") {
+        // A kept copy (cache_) that does not decode says nothing about the
+        // source. fail() retries a warmed copy (local_media_key_) live.
+        SourceFault fault;
+        if (!cache_ && p.contains("stage"))
+          fault = {string_field(p, "stage", 16), p.contains("code") ? string_field(p, "code", 8) : ""};
+        fail(string_field(p, "message", 1024), std::move(fault));
+        return;
+      } else if(event=="pointer"){
         if(playback_.visible() && playback_.visible()->id==id) {
           pointer_motion=Json{{"kind","move"},{"x",p.at("x")},{"y",p.at("y")}};
           pointer_clicked |= p.value("clicked",false);
@@ -307,7 +313,7 @@ void MediaClient::stop_worker() {
     socket_ = -1;
   }
 }
-void MediaClient::fail(const std::string& message) {
+void MediaClient::fail(const std::string& message, SourceFault fault) {
   stop_worker();
   ready = false;
   if (!local_media_key_.empty()) {
@@ -335,7 +341,7 @@ void MediaClient::fail(const std::string& message) {
     }
   }
   failed_ = true;
-  playback_.failed(id, message);
+  playback_.failed(id, message, std::move(fault));
 }
 void MediaClient::controls(bool hold, const Json* stage,bool allow_direct) {
   if (playback_.desired() && playback_.desired()->id == id) {

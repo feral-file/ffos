@@ -10,7 +10,7 @@ func TestDrainer_SeqCursorCastResetAndGap(t *testing.T) {
 	var d Drainer
 	fresh, gap, _ := d.Drain(&Outcomes{CastSeq: 1, Entries: []Outcome{
 		{Seq: 2, Source: "b", Kind: OutcomeOK, Stage: StageReady, MediaType: "image"},
-		{Seq: 1, Source: "a", Kind: OutcomeFail, Stage: StageLoad},
+		{Seq: 1, Source: "a", Kind: OutcomeFail, Stage: StageDecode},
 	}})
 	assert.Equal(t, int64(0), gap)
 	assert.Equal(t, []string{"a", "b"}, sourcesOf(fresh), "returned in seq order")
@@ -44,9 +44,8 @@ func sourcesOf(entries []Outcome) []string {
 
 func TestReasonForStage(t *testing.T) {
 	assert.Equal(t, ReasonRenderDetect, reasonForStage(StageDetect))
-	assert.Equal(t, ReasonRenderExhausted, reasonForStage(StageInferred))
-	assert.Equal(t, ReasonWebGLLost, reasonForStage(StageWebGL))
+	assert.Equal(t, ReasonRenderDecode, reasonForStage(StageDecode))
 	assert.Empty(t, reasonForStage(StageReady))
-	assert.Empty(t, reasonForStage(StageHint))
+	assert.Empty(t, reasonForStage(StageOther))
 	assert.Empty(t, reasonForStage("made-up"))
 }

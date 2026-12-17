@@ -303,9 +303,9 @@ const (
 	// to window.handleCDPRequest. getMediaHealth returns one verdict per item
 	// of the playlist on screen, read from the device's observation store.
 	CMD_GET_MEDIA_HEALTH Type = "getMediaHealth"
-	// CMD_SET_MEDIA_HEALTH is controld → player only: the hint-only push
-	// (mediahealth.HintPusher). Internal: a controller must never install a
-	// skip map, so the router refuses it like resolveRecentlyPlayed.
+	// CMD_SET_MEDIA_HEALTH was the web player's skip-map command. Nothing
+	// sends it now; the name stays so the router can refuse it: a controller
+	// must never choose what the player skips.
 	CMD_SET_MEDIA_HEALTH Type = "setMediaHealth"
 
 	// Player status without the full item list (feral-file/feral-file#3597

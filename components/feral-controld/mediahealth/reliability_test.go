@@ -91,9 +91,9 @@ func TestStore_DNSStreakConcludesAfterADay(t *testing.T) {
 	assert.True(t, rec.Conclusive(clock.t))
 	assert.True(t, rec.RetryAfter.IsZero(), "a verdict carries no transient hold")
 
-	hints, err := s.Hints([]string{src}, clock.t)
+	skipped, err := s.Broken(clock.t)
 	require.NoError(t, err)
-	assert.Contains(t, hints, src, "the concluded name is hinted")
+	assert.Contains(t, skipped, src, "the concluded name is hinted")
 
 	clock.Advance(RecheckBroken + time.Second)
 	rec, err = s.ApplyProbe(src, ProbeResult{Verdict: VerdictAlive, Status: 200})

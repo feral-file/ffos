@@ -48,9 +48,9 @@ func (h *handler) nativeStatusReply(ctx context.Context, state playerlink.Snapsh
 	// These internal observation fields are absent from native snapshots today.
 	// Keep the egress boundary explicit if the mapper gains observations later.
 	reply.Outcomes = nil
-	reply.SkippedIndices = nil
 
 	status.Summarize(reply, h.currentItemHealth(reply), status.HealthRevision(h.statusPoller))
+	reply.SkippedIndices = nil // consumed by currentItemHealth
 	if h.summaryForm(ctx, reply) {
 		reply = status.SummaryForm(reply)
 	}
@@ -68,7 +68,7 @@ func (h *handler) currentItemHealth(reply *status.PlayerStatus) *mediahealth.Ite
 	if i < 0 || i >= len(*reply.Items) {
 		return nil
 	}
-	health := h.itemHealthsAt(*reply.Items, nil, i, i+1)
+	health := h.itemHealthsAt(*reply.Items, reply.SkippedIndices, i, i+1)
 	if len(health) != 1 {
 		return nil
 	}

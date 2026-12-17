@@ -39,6 +39,18 @@ type ProtectionStatus struct {
 	ServiceFailure bool `json:"serviceFailure"`
 }
 
+// PlayOutcome is one finished play: a work that presented, or one whose
+// retries ran out (feral-display protocol/README.md, Broken sources).
+type PlayOutcome struct {
+	Seq       int64  `json:"seq"`
+	AtMs      int64  `json:"atMs"`
+	Source    string `json:"source"`
+	OK        bool   `json:"ok"`
+	MediaType string `json:"mediaType,omitempty"`
+	Stage     string `json:"stage,omitempty"`
+	Code      string `json:"code,omitempty"`
+}
+
 type Snapshot struct {
 	// Only a negotiated host strips publisher-supplied private plan fields.
 	// This bit must travel with this snapshot, even across a subsequent reconnect.
@@ -79,7 +91,15 @@ type Snapshot struct {
 	Shuffle              bool            `json:"shuffle"`
 	// Order lists the current playlist's document indices in play order. It
 	// differs from document order only while shuffled.
-	Order               []int                `json:"order,omitempty"`
+	Order []int `json:"order,omitempty"`
+	// PlayOutcomes is the player's bounded, in-memory list of how its recent
+	// plays ended. nil on a player without brokenSources.v1. It carries source
+	// URLs, so it goes to the media health store and to no controller.
+	PlayOutcomes []PlayOutcome `json:"playOutcomes,omitempty"`
+	// SkippedIndices lists the current playlist's document indices the player
+	// passes over because their source is broken. nil: a player without
+	// brokenSources.v1.
+	SkippedIndices      []int                `json:"skippedIndices,omitempty"`
 	Online              bool                 `json:"online"`
 	ConnectivityKnown   bool                 `json:"connectivityKnown"`
 	Protection          *ProtectionStatus    `json:"protection,omitempty"`

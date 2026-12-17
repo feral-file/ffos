@@ -44,7 +44,7 @@ class MediaClient {
   uint64_t received_sequence_ = 0, presented_sequence_ = 0;
   uint64_t render_revision_ = 0;
   std::chrono::steady_clock::time_point received_ = std::chrono::steady_clock::now();
-  void fail(const std::string& message);
+  void fail(const std::string& message, SourceFault fault = {});
   void controls(bool hold, const Json* stage,bool allow_direct);
   void start_live();
   void start(int cached_fd = -1);

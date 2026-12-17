@@ -219,6 +219,7 @@ replay promise.
 | `schedule.set` | `{playlist,context?,atMs}` or `{clear:true}`; one durable scheduled cast, executed by host |
 | `boot.set` | Store/clear boot intent; boot execution/recovery is still being completed |
 | `connectivity.set` | `{online, sources?}`; controld's connectivity observation, offline bundle directory, and configured gateway routing; no renderer can declare device connectivity |
+| `brokenSources.set` | `{sources}`; replace the set of item sources playback passes over; requires `brokenSources.v1`. See [Broken sources](#broken-sources). |
 | `display.rejected` | Empty object. Show a temporary source-unreachable notice while preserving the current playback selection. |
 | `overlay.set` | `{owner,state,fields?}`; owner setup/pairing/recovery; only matching owner may hide an overlay; focus/input released on show |
 | `input.dispatch` | Occurrence-fenced input; one connection owns held state; disconnect releases it. The host owns pointer coordinates, buttons and physical keys. See the event forms below. |
@@ -426,6 +427,59 @@ this failure. It must never be reported as the incoming work's failure.
 
 [Playback plan contract](playback-plan.md) defines
 `playback.plan.v1`, its update semantics and mixed-version behavior.
+
+## Broken sources
+
+`brokenSources.v1` adds `brokenSources.set`, `skippedIndices` and
+`playOutcomes`. Controld owns
+the verdicts and sends every source it currently holds broken, whatever
+playlist it is in; each call replaces the set. The host applies it wherever it
+selects a work: a cast, an advance, an explicit move, a refresh, a schedule, a
+displayAt boundary. A selection that lands on a broken work moves on in play
+order to the next allowed work that is not broken. The snapshot's `index` is
+where it landed.
+
+- The set never changes the current selection. A work on screen that becomes
+  broken finishes its slot.
+- `playback.refresh` and recovery retry the work they name, broken or not.
+- With repeat one, or when no other allowed work could play, nothing is passed
+  over. With repeat off the walk does not wrap: a move onto a broken work with
+  nothing playable after it plays that work.
+- A move to the item just before the current one is Previous: it passes over
+  broken works backward, and forward only when nothing playable is behind.
+- When a work fails and nothing is on screen, the whole list is searched, with
+  repeat off too: good works first, then broken ones, each once.
+- A source longer than 16,384 bytes is refused, and the whole set with it.
+  Controld leaves such sources out.
+- The set is held in memory. A restarted host passes over nothing until it
+  receives the set again.
+
+`skippedIndices` lists, in ascending order, the document indices of the current
+playlist that are being passed over. It is always present and never contains
+the work being played.
+
+`playOutcomes` is the evidence controld decides from: the last 32 finished
+plays, oldest first, each `{seq,atMs,source,ok}`. A play is finished when the
+work presents (`ok: true`) or when its retries run out (`ok: false`), so one bad
+mount is one entry however often it was retried. A work that is still being
+retried, or that was left before either, has none.
+
+- A success has `mediaType` (`image` or `video`) when a decoded frame proves
+  the work rendered. A web page's frame proves nothing about the work and has
+  none.
+- A failure has `stage`. `detect` means the source refused the work with the HTTP
+  status in `code`: 4xx except 405, 408, 416 and 429. `decode` means its bytes,
+  received without a transfer error, are no known media format and were not
+  served as a web page, which may be a captive portal's. `other` is
+  every other failure, because it may be this device's doing or pass on its own:
+  a server error, no HTTP answer, a crash, the GPU, memory, storage, a timeout,
+  a file of which nothing could be decoded, a kept copy, or an unknown cause.
+  One such attempt, or one made offline, before connectivity was reported or during a service hold, makes the
+  whole play `other`.
+- The list is in memory. A restarted host starts empty and numbers from one, so
+  `seq` identifies an entry only together with `atMs`.
+- A source longer than 4,096 bytes is left out.
+- The entries hold source URLs. Controld keeps them from every controller.
 
 ## Setup overlay capability
 

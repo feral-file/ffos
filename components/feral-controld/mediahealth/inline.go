@@ -36,8 +36,7 @@ const dataURIMetadataBytes = 1024
 // store — an onchfs tree (ffos-user#427) or a web3 contract call
 // (feral-file#3599), both via contentpath.IsDeviceLocalSource. None has an
 // origin to probe, and a failure to show one says nothing about the network,
-// so the passes that judge origins (the kiosk observer, inferred failures,
-// the L1 render probe) skip them all. data: URIs keep their own payload
+// so the passes that judge origins (L0, the L1 render probe) skip them all. data: URIs keep their own payload
 // check (probeDataURI); an onchfs tree is verified byte for byte when it is
 // read, and a web3 call is pinned to a block and compared across nodes.
 func IsDeviceHeld(rawURL string) bool {

@@ -40,8 +40,7 @@ func errorPagePlay(t *testing.T, svc *Service, w *WallCapture, clock *testClock,
 	seedSoftware(t, svc.Store(), src)
 	svc.ObservePlayback(items(src), 0, pending(), &Outcomes{CastSeq: 1})
 	svc.ObservePlayback(items(src), 0, ready(), &Outcomes{CastSeq: 1, Entries: []Outcome{
-		{Seq: clock.Now().UnixNano(), Source: src, Kind: OutcomeFail, Stage: StageDetect, Code: "404", Attempt: 1, At: clock.Now().UTC().Format(time.RFC3339Nano)},
-		{Seq: clock.Now().UnixNano() + 1, Source: src, Kind: OutcomeOK, Stage: StageReady, MediaType: "iframe", At: clock.Now().UTC().Format(time.RFC3339Nano)},
+		{Seq: clock.Now().UnixNano(), Source: src, Kind: OutcomeFail, Stage: StageDetect, Code: "404", At: clock.Now().UTC().Format(time.RFC3339Nano)},
 	}})
 	clock.Advance(DefaultWallSettle)
 	require.True(t, w.Step(context.Background()))
@@ -108,7 +107,7 @@ func TestLearned_TheNightlyRenderNeverLearns(t *testing.T) {
 	require.NoError(t, err)
 	for i, src := range []string{"https://o/a", "https://o/b", "https://o/c"} {
 		seedSoftware(t, store, src)
-		_, err := store.ApplyOutcome(Outcome{Seq: int64(i + 1), Source: src, Kind: OutcomeFail, Stage: StageDetect, Code: "404", Attempt: 1}, true)
+		_, err := store.ApplyOutcome(Outcome{Seq: int64(i + 1), Source: src, Kind: OutcomeFail, Stage: StageDetect, Code: "404"}, true)
 		require.NoError(t, err)
 		rec, err := store.ApplyRender(src, RenderResult{Verdict: RenderOK, PHash: h, Variance: 0.05})
 		require.NoError(t, err)
@@ -135,7 +134,7 @@ func TestLearned_OnlyTheSamePlayOnTheSameGateway(t *testing.T) {
 	refuse := func(t *testing.T, store *Store, seq int64, src string) {
 		t.Helper()
 		seedSoftware(t, store, src)
-		_, err := store.ApplyOutcome(Outcome{Seq: seq, Source: src, Kind: OutcomeFail, Stage: StageDetect, Code: "404", Attempt: 1}, true)
+		_, err := store.ApplyOutcome(Outcome{Seq: seq, Source: src, Kind: OutcomeFail, Stage: StageDetect, Code: "404"}, true)
 		require.NoError(t, err)
 	}
 	srcs := []string{"https://gw.example/ipfs/a", "https://gw.example/ipfs/b", "https://gw.example/ipfs/c"}

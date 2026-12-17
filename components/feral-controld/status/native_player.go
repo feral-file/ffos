@@ -5,8 +5,10 @@ import (
 	"encoding/json"
 	"slices"
 	"sync"
+	"time"
 
 	"github.com/feral-file/ffos-user/components/feral-controld/dp1"
+	"github.com/feral-file/ffos-user/components/feral-controld/mediahealth"
 	"github.com/feral-file/ffos-user/components/feral-controld/playerlink"
 )
 
@@ -129,6 +131,21 @@ func (p *NativePlayer) decodePlaylist(document json.RawMessage, ref *playerlink.
 	return &shared, nil
 }
 
+// playPositions maps document indices to their positions in order, ascending.
+func playPositions(indices, order []int) []int {
+	if len(indices) == 0 {
+		return indices
+	}
+	positions := make([]int, 0, len(indices))
+	for position, index := range order {
+		// The player lists them in ascending order.
+		if _, listed := slices.BinarySearch(indices, index); listed {
+			positions = append(positions, position)
+		}
+	}
+	return positions
+}
+
 // NativePlayerStatus preserves existing numeric render codes, but code 2 now
 // requires a host-composed frame. It is not proof of artwork visual correctness.
 func NativePlayerStatus(s playerlink.Snapshot) (*PlayerStatus, error) {
@@ -155,6 +172,7 @@ func nativePlayerStatus(s playerlink.Snapshot, decode func(json.RawMessage, *pla
 	// Global intent remains readable when stopped/asleep, but it must not create
 	// a showing key or manufacture successful rendering after restart.
 	// reference follows document: it names the same playlist, for the decode memo.
+	out.Outcomes = playOutcomes(s)
 	document, reference, playlistURL, occurrence := s.Playlist, s.PlaylistRef, s.PlaylistURL, s.Selected
 	out.ContentContext = s.Context
 	if s.Selected == nil && s.Presented == nil && s.WaitingSource != nil {
@@ -197,6 +215,12 @@ func nativePlayerStatus(s playerlink.Snapshot, decode func(json.RawMessage, *pla
 			// belongs to the current cast, so an outgoing work from an older
 			// cast keeps document order.
 			currentCast := occurrence == nil || s.Presented == nil || (s.PresentedOwnsCast != nil && *s.PresentedOwnsCast)
+			if s.SkippedIndices != nil {
+				out.SkippedIndices = []int{}
+				if currentCast {
+					out.SkippedIndices = append(out.SkippedIndices, s.SkippedIndices...)
+				}
+			}
 			if order := s.PlayOrder(len(playlist.Items)); order != nil && currentCast {
 				played := slices.Clone(playlist.Items)
 				for position, index := range order {
@@ -206,6 +230,7 @@ func nativePlayerStatus(s playerlink.Snapshot, decode func(json.RawMessage, *pla
 						playPosition = &at
 					}
 				}
+				out.SkippedIndices = playPositions(out.SkippedIndices, order)
 				out.Items = &played
 			}
 		}
@@ -238,4 +263,22 @@ func nativePlayerStatus(s playerlink.Snapshot, decode func(json.RawMessage, *pla
 		out.Error = &s.Notice.Message
 	}
 	return out, nil
+}
+
+// playOutcomes hands the player's finished plays to the media health store.
+// nil stays nil: a player that reports none.
+func playOutcomes(s playerlink.Snapshot) *mediahealth.Outcomes {
+	if s.PlayOutcomes == nil {
+		return nil
+	}
+	out := &mediahealth.Outcomes{CastSeq: int64(s.Generation), Entries: make([]mediahealth.Outcome, 0, len(s.PlayOutcomes))} //nolint:gosec // a selection counter
+	for _, p := range s.PlayOutcomes {
+		o := mediahealth.Outcome{Seq: p.Seq, Source: p.Source, Kind: mediahealth.OutcomeFail, Stage: p.Stage, Code: p.Code,
+			At: time.UnixMilli(p.AtMs).UTC().Format(time.RFC3339Nano)}
+		if p.OK {
+			o.Kind, o.Stage, o.MediaType = mediahealth.OutcomeOK, mediahealth.StageReady, p.MediaType
+		}
+		out.Entries = append(out.Entries, o)
+	}
+	return out
 }

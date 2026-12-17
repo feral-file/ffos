@@ -3,7 +3,6 @@ package mediahealth
 import (
 	"context"
 	"encoding/json"
-	"image/color"
 	"path/filepath"
 	"testing"
 	"time"
@@ -61,9 +60,9 @@ func TestRenderConclusive_TwoBlankPlaysAreBroken(t *testing.T) {
 	assert.Equal(t, LayerPlay, rec.Layer)
 	assert.Equal(t, ReasonRenderBlank, rec.Reason)
 	assert.Equal(t, CategoryRenderBlank, rec.Category)
-	hints, err := svc.Store().Hints([]string{src}, clock.Now())
+	skipped, err := svc.Store().Broken(clock.Now())
 	require.NoError(t, err)
-	assert.Contains(t, hints, src, "a conclusive render verdict is skipped like any broken")
+	assert.Contains(t, skipped, src, "a conclusive render verdict is skipped like any broken")
 }
 
 func TestRenderConclusive_KnownBadIsNotMedia(t *testing.T) {
@@ -159,24 +158,6 @@ func TestRenderConclusive_BothLayersReportTheFetchReason(t *testing.T) {
 	assert.Equal(t, 404, rec.HTTPStatus)
 }
 
-// One play is one failure: a HEAD 404, its error page's ready, and a
-// failing frame of that error page count once.
-func TestRenderConclusive_OnePlayCountsOnce(t *testing.T) {
-	clock := &testClock{t: time.Now()}
-	page := &WallFrame{Image: uniform(color.White), Clipped: true}
-	cap := &fakeWall{frames: []*WallFrame{page}}
-	svc, w := newConclusiveWallRig(t, clock, cap)
-	src := "https://o/gone"
-	seedSoftware(t, svc.Store(), src)
-	playOnce(t, svc, w, clock, src, 2, Outcome{Seq: 1, Source: src, Kind: OutcomeFail, Stage: StageDetect, Code: "404", Attempt: 1, At: "t"})
-	rec, err := svc.Store().Get(src)
-	require.NoError(t, err)
-	assert.Equal(t, 1, rec.Plays.ConsecutiveFail, "the frame of the error page is the same play")
-	assert.NotEqual(t, StateBroken, rec.State)
-	require.NotNil(t, rec.Wall)
-	assert.Equal(t, RenderBlank, rec.Wall.Verdict, "what the wall showed is recorded")
-}
-
 // A render verdict keeps the gateway route: the work is retried through the
 // gateway that serves its bytes.
 func TestRenderConclusive_RenderBrokenKeepsItsRoute(t *testing.T) {
@@ -248,9 +229,9 @@ func TestRenderEvidence_FetchBrokenStandsOverAWallBlank(t *testing.T) {
 			assert.Equal(t, ReasonHTTPStatus, rec.Reason)
 			assert.Equal(t, 404, rec.HTTPStatus)
 			require.NotNil(t, rec.Wall, "the frame is still recorded")
-			hints, err := store.Hints([]string{src}, clock.Now())
+			skipped, err := store.Broken(clock.Now())
 			require.NoError(t, err)
-			assert.Contains(t, hints, src, "the dead work stays skipped")
+			assert.Contains(t, skipped, src, "the dead work stays skipped")
 		})
 	}
 }
@@ -360,7 +341,7 @@ func TestRenderEvidence_ALegacyRunKeepsItsFetchFailure(t *testing.T) {
 	require.NoError(t, err)
 	at := clock.Now().Add(-time.Hour)
 	rec.Plays.Fail, rec.Plays.ConsecutiveFail = 1, 1
-	rec.Plays.LastFail = &PlayFailure{Stage: StageDetect, Code: "404", Attempt: 1, At: at}
+	rec.Plays.LastFail = &PlayFailure{Stage: StageDetect, Code: "404", At: at}
 	rec.Plays.LastFailAt = &at
 	raw, err := json.Marshal(rec)
 	require.NoError(t, err)

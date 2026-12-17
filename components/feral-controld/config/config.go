@@ -66,7 +66,7 @@ type SourceProbeConfig struct {
 // typo must never crash-loop this recovery-critical daemon.
 type MediaHealthConfig struct {
 	// Disabled turns the whole feature off: no store, no accept-time pass (display requests
-	// are forwarded unprobed, the pre-#304 behavior), no hints, no lookahead,
+	// are forwarded unprobed, the pre-#304 behavior), no skipping, no lookahead,
 	// no per-item status. The remedy if a verdict rule ever systematically
 	// misjudges an origin class on the fleet — a config edit, not a rollback.
 	Disabled bool `json:"disabled"`
@@ -89,11 +89,6 @@ type MediaHealthConfig struct {
 	// rate-limits the defaults; the per-host cap (2 in flight) is fixed.
 	CastItems       int `json:"castItems,omitempty"`
 	CastConcurrency int `json:"castConcurrency,omitempty"`
-	// KioskObserverDisabled turns off the passive kiosk navigation
-	// observer (the daemon's own CDP session reporting each artwork
-	// frame's HTTP status to the store). The kill switch for the one
-	// media-health piece that holds a socket to the kiosk.
-	KioskObserverDisabled bool `json:"kioskObserverDisabled,omitempty"`
 	// IPFSGateways / ArweaveGateways are the ordered fallback gateways for
 	// content-addressed sources (defaults mediahealth.DefaultIPFSGateways /
 	// DefaultArweaveGateways): after the source's own gateway answers

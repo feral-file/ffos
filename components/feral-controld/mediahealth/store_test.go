@@ -100,9 +100,9 @@ func TestStore_TransientOnlyRecordSchedulesRetryButHasNoVerdict(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, StateUnknown, health[0].State)
 	assert.Equal(t, StateUnknown, health[1].State)
-	hints, err := s.Hints([]string{"https://o/a"}, clock.t)
+	skipped, err := s.Broken(clock.t)
 	require.NoError(t, err)
-	assert.Empty(t, hints)
+	assert.Empty(t, skipped)
 }
 
 func TestStore_ApplyOutcome_Corroboration(t *testing.T) {
@@ -138,11 +138,11 @@ func TestStore_ApplyOutcome_SingleFailCorroboratedByL0(t *testing.T) {
 	const src = "https://origin.example/a"
 	_, err := s.ApplyProbe(src, ProbeResult{Verdict: VerdictDead, Status: 404, Reason: ReasonHTTPStatus})
 	require.NoError(t, err)
-	rec, err := s.ApplyOutcome(Outcome{Source: src, Kind: OutcomeFail, Stage: StageExhausted, Attempt: 3}, true)
+	rec, err := s.ApplyOutcome(Outcome{Source: src, Kind: OutcomeFail, Stage: StageDecode}, true)
 	require.NoError(t, err)
 	assert.Equal(t, StateBroken, rec.State)
 	assert.Equal(t, LayerPlay, rec.Layer, "one play failure plus a standing L0 verdict is corroborated")
-	assert.Equal(t, ReasonRenderExhausted, rec.Reason)
+	assert.Equal(t, ReasonRenderDecode, rec.Reason)
 }
 
 func TestStore_ApplyOutcome_DetectStatusCategories(t *testing.T) {
@@ -160,68 +160,95 @@ func TestStore_ApplyOutcome_DetectStatusCategories(t *testing.T) {
 	}
 }
 
-// A gateway's 404 to the player for a content-addressed source is that
-// gateway's answer, not proof the content is gone: the play verdict stands
-// (the work does not play here) but reads source_unreachable. A 403 is the
-// kiosk refused either way.
-func TestStore_ApplyOutcome_GatewayDetect404IsUnreachable(t *testing.T) {
+// Earlier releases counted plays that name no fault of the work, and a record
+// does not say which. None of their play evidence survives an upgrade; a probe's
+// verdict and this release's own plays do.
+func TestStore_OpenForgetsThePlaysOfEarlierReleases(t *testing.T) {
 	clock := &testClock{t: time.Date(2026, 11, 4, 10, 0, 0, 0, time.UTC)}
-	s := openTestStore(t, clock)
-	for _, tc := range []struct {
-		src, code string
-		want      Category
-	}{
-		{"https://arweave.net/vhHpN5FzIu8b5svpQaYxlTtoKPFSw2nGfuKdA-4qyTY", "404", CategorySourceUnreachable},
-		{"https://ipfs.io/ipfs/QmQHxZCdW5Gq9YCrcGbvrvYx5LZ6reL9Aev5td8GNAuatC/17.png", "410", CategorySourceUnreachable},
-		{"https://ipfs.io/ipfs/QmQHxZCdW5Gq9YCrcGbvrvYx5LZ6reL9Aev5td8GNAuatC/18.png", "403", CategorySourceBlocked},
-		{"https://origin.example/plain", "404", CategorySourceMissing},
-	} {
-		_, _ = s.ApplyOutcome(Outcome{Source: tc.src, Kind: OutcomeFail, Stage: StageDetect, Code: tc.code}, true)
-		rec, err := s.ApplyOutcome(Outcome{Source: tc.src, Kind: OutcomeFail, Stage: StageDetect, Code: tc.code}, true)
+	path := filepath.Join(t.TempDir(), "mh", "store.db")
+	open := func() *Store {
+		s, err := Open(path, Options{Now: clock.Now, Logger: zap.NewNop()})
 		require.NoError(t, err)
-		assert.Equal(t, StateBroken, rec.State, tc.src)
-		assert.Equal(t, ReasonRenderDetect, rec.Reason, tc.src)
-		assert.Equal(t, tc.want, rec.Category, tc.src)
+		return s
 	}
+	fail := func(s *Store, src string) *Record {
+		rec, err := s.ApplyOutcome(Outcome{Source: src, Kind: OutcomeFail, Stage: StageDetect, Code: "403"}, true)
+		require.NoError(t, err)
+		return rec
+	}
+	const played, rendered, once, dead = "https://o/played", "https://o/rendered", "https://o/once", "https://o/dead"
+	s := open()
+	for _, src := range []string{played, played, rendered, rendered, once, dead, dead} {
+		fail(s, src)
+	}
+	for src, layer := range map[string]Layer{rendered: LayerL1, dead: LayerL0} {
+		_, err := s.update(src, func(rec *Record, _ bool) bool { rec.Layer = layer; return true })
+		require.NoError(t, err)
+	}
+	broken, err := s.Broken(clock.Now())
+	require.NoError(t, err)
+	require.ElementsMatch(t, []string{played, rendered, dead}, broken)
+	require.NoError(t, s.db.Update(func(tx *bolt.Tx) error { return tx.Bucket(bucketMeta).Delete(metaPlaysKey) }))
+	require.NoError(t, s.Close())
+
+	clock.Advance(time.Minute)
+	s = open()
+	broken, err = s.Broken(clock.Now())
+	require.NoError(t, err)
+	assert.Equal(t, []string{dead}, broken, "a probe's verdict stands")
+	due, err := s.Due(clock.Now(), 10, func(src string) bool { return src == once })
+	require.NoError(t, err)
+	assert.ElementsMatch(t, []string{played, rendered}, due)
+	rec, err := s.Get(played)
+	require.NoError(t, err)
+	assert.Empty(t, rec.State, "the app shows it as not yet known")
+	assert.Empty(t, rec.Category)
+	assert.Empty(t, fail(s, once).State, "one old failure corroborates nothing")
+
+	// The next probe settles one, and leaves one index entry behind.
+	_, err = s.ApplyProbe(rendered, ProbeResult{Verdict: VerdictAlive, Status: 200})
+	require.NoError(t, err)
+	due, err = s.Due(clock.Now().Add(RecheckOK-time.Minute), 10, func(src string) bool { return src != rendered })
+	require.NoError(t, err)
+	assert.Empty(t, due)
+
+	// It happens once: what this release counts survives a restart.
+	fail(s, played)
+	assert.Equal(t, StateBroken, fail(s, played).State)
+	require.NoError(t, s.Close())
+	s = open()
+	defer func() { _ = s.Close() }()
+	broken, err = s.Broken(clock.Now())
+	require.NoError(t, err)
+	assert.ElementsMatch(t, []string{dead, played}, broken)
+	assert.Equal(t, StateBroken, fail(s, once).State)
 }
 
-func TestStore_ApplyOutcome_DeviceLocalAndSkipNeverConclude(t *testing.T) {
+func TestStore_ApplyOutcome_DeviceFailuresNeverConclude(t *testing.T) {
 	clock := &testClock{t: time.Date(2026, 11, 4, 10, 0, 0, 0, time.UTC)}
 	s := openTestStore(t, clock)
 	const src = "https://origin.example/a"
 	for i := 0; i < 5; i++ {
-		rec, err := s.ApplyOutcome(Outcome{Source: src, Kind: OutcomeFail, Stage: StageWebGL}, true)
+		rec, err := s.ApplyOutcome(Outcome{Source: src, Kind: OutcomeFail, Stage: StageOther}, true)
 		require.NoError(t, err)
 		assert.Empty(t, rec.State)
-		assert.Equal(t, 0, rec.Plays.Fail, "webgl is recorded on lastFail only")
-		assert.Equal(t, StageWebGL, rec.Plays.LastFail.Stage)
+		assert.Equal(t, 0, rec.Plays.Fail, "recorded on lastFail only")
+		assert.Equal(t, StageOther, rec.Plays.LastFail.Stage)
 	}
-	rec, err := s.ApplyOutcome(Outcome{Source: src, Kind: OutcomeSkip, Stage: StageHint}, true)
-	require.NoError(t, err)
-	assert.Equal(t, 1, rec.Plays.Skipped)
-	assert.Empty(t, rec.State)
 }
 
-func TestStore_ApplyOutcome_OfflineAndDetectNetworkNeverConclude(t *testing.T) {
+func TestStore_ApplyOutcome_OfflineNeverConcludes(t *testing.T) {
 	clock := &testClock{t: time.Date(2026, 11, 4, 10, 0, 0, 0, time.UTC)}
 	s := openTestStore(t, clock)
 	const src = "https://origin.example/a"
 
-	// detect/network is the device's own outage, whatever online says.
-	for i := 0; i < 3; i++ {
-		rec, err := s.ApplyOutcome(Outcome{Source: src, Kind: OutcomeFail, Stage: StageDetect, Code: CodeNetwork}, true)
-		require.NoError(t, err)
-		assert.Empty(t, rec.State)
-		assert.Equal(t, 0, rec.Plays.Fail)
-		assert.Equal(t, CodeNetwork, rec.Plays.LastFail.Code)
-	}
 	// Any failure observed offline is recorded, never counted.
 	for i := 0; i < 3; i++ {
-		rec, err := s.ApplyOutcome(Outcome{Source: src, Kind: OutcomeFail, Stage: StageLoad, Code: "image"}, false)
+		rec, err := s.ApplyOutcome(Outcome{Source: src, Kind: OutcomeFail, Stage: StageDecode, Code: "image"}, false)
 		require.NoError(t, err)
 		assert.Empty(t, rec.State)
 		assert.Equal(t, 0, rec.Plays.Fail)
-		assert.Equal(t, StageLoad, rec.Plays.LastFail.Stage)
+		assert.Equal(t, StageDecode, rec.Plays.LastFail.Stage)
 	}
 	// A success while offline (cache, LAN origin) is still a success.
 	rec, err := s.ApplyOutcome(Outcome{Source: src, Kind: OutcomeOK, Stage: StageReady, MediaType: "image"}, false)
@@ -230,7 +257,7 @@ func TestStore_ApplyOutcome_OfflineAndDetectNetworkNeverConclude(t *testing.T) {
 	// A standing L0 verdict is not corroborated by an offline failure either.
 	_, err = s.ApplyProbe(src, ProbeResult{Verdict: VerdictDead, Status: 404, Reason: ReasonHTTPStatus})
 	require.NoError(t, err)
-	rec, err = s.ApplyOutcome(Outcome{Source: src, Kind: OutcomeFail, Stage: StageExhausted}, false)
+	rec, err = s.ApplyOutcome(Outcome{Source: src, Kind: OutcomeFail, Stage: StageDecode}, false)
 	require.NoError(t, err)
 	assert.Equal(t, LayerL0, rec.Layer, "the L0 verdict stands on its own; the offline failure adds nothing")
 }
@@ -247,7 +274,7 @@ func TestStore_ApplyOutcome_DetectFailThenReadyInOnePlayIsOK(t *testing.T) {
 	assert.Equal(t, 0, rec.Plays.ConsecutiveFail)
 }
 
-func TestStore_HintsAndItemHealths(t *testing.T) {
+func TestStore_BrokenAndItemHealths(t *testing.T) {
 	clock := &testClock{t: time.Date(2026, 11, 4, 10, 0, 0, 0, time.UTC)}
 	s := openTestStore(t, clock)
 	_, _ = s.ApplyProbe("https://o/ok", ProbeResult{Verdict: VerdictAlive, Status: 200})
@@ -255,14 +282,13 @@ func TestStore_HintsAndItemHealths(t *testing.T) {
 	_, _ = s.ApplyProbe("https://o/old", ProbeResult{Verdict: VerdictDead, Status: 404, Reason: ReasonHTTPStatus})
 
 	later := clock.t.Add(RecheckBroken + time.Minute)
-	hints, err := s.Hints([]string{"https://o/ok", "https://o/dead", "https://o/old", "https://o/none"}, clock.t)
+	skipped, err := s.Broken(clock.t)
 	require.NoError(t, err)
-	assert.Len(t, hints, 2)
-	assert.Equal(t, Hint{State: StateBroken, Category: CategorySourceMissing, Reason: ReasonHTTPStatus}, hints["https://o/dead"])
+	assert.Equal(t, []string{"https://o/dead", "https://o/old"}, skipped)
 
-	hints, err = s.Hints([]string{"https://o/dead"}, later)
+	skipped, err = s.Broken(later)
 	require.NoError(t, err)
-	assert.Empty(t, hints, "a broken verdict past its recheck window stops hinting")
+	assert.Empty(t, skipped, "a broken verdict past its recheck window skips nothing")
 
 	health, err := s.ItemHealths([]string{"https://o/ok", "https://o/old", "https://o/none"})
 	require.NoError(t, err)

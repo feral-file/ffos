@@ -199,6 +199,7 @@
             "settings.set",
             "policy.set",
             "display.rejected",
+            "brokenSources.set",
             "health.set",
             "connectivity.set",
             "overlay.set",
@@ -860,6 +861,33 @@
             }
           },
           "required": []
+        },
+        {
+          "properties": {
+            "method": {
+              "const": "brokenSources.set"
+            },
+            "params": {
+              "type": "object",
+              "properties": {
+                "sources": {
+                  "type": "array",
+                  "items": {
+                    "type": "string",
+                    "maxLength": 16384,
+                    "description": "Wire limit is 16384 UTF-8 bytes, additionally enforced by peers."
+                  }
+                }
+              },
+              "required": [
+                "sources"
+              ],
+              "additionalProperties": false
+            }
+          },
+          "required": [
+            "params"
+          ]
         },
         {
           "properties": {
@@ -1798,6 +1826,63 @@
           "type": "boolean"
         },
         "order": {
+          "type": "array",
+          "maxItems": 10000,
+          "items": {
+            "type": "integer",
+            "minimum": 0
+          }
+        },
+        "playOutcomes": {
+          "type": "array",
+          "maxItems": 32,
+          "items": {
+            "type": "object",
+            "properties": {
+              "seq": {
+                "type": "integer",
+                "minimum": 1
+              },
+              "atMs": {
+                "type": "integer"
+              },
+              "source": {
+                "type": "string",
+                "maxLength": 4096,
+                "description": "Wire limit is 4096 UTF-8 bytes, additionally enforced by peers."
+              },
+              "ok": {
+                "type": "boolean"
+              },
+              "mediaType": {
+                "enum": [
+                  "image",
+                  "video"
+                ]
+              },
+              "stage": {
+                "enum": [
+                  "detect",
+                  "decode",
+                  "other"
+                ]
+              },
+              "code": {
+                "type": "string",
+                "maxLength": 8,
+                "description": "Wire limit is 8 UTF-8 bytes, additionally enforced by peers."
+              }
+            },
+            "required": [
+              "seq",
+              "atMs",
+              "source",
+              "ok"
+            ],
+            "additionalProperties": false
+          }
+        },
+        "skippedIndices": {
           "type": "array",
           "maxItems": 10000,
           "items": {

@@ -3605,11 +3605,11 @@ over. Typical use is one request: `{"filter":"attention"}`.
 }
 ```
 
-`skipped` is whether the player is resolving past the row right now, from
-the player's own report of the hint map it holds — the only input for a
-"Skip" label; `state` is the last observation and the two differ (an
-expired verdict, a replayable source, a player without the contract, a push
-not yet received). `unskipped` (`expired` | `replayable` | `player` |
+`skipped` is whether the player is passing over the row right now, from
+the player's own report — the only input for a "Skip" label; `state` is the
+last observation and the two differ (an expired verdict, a replayable source,
+a player that cannot skip, a verdict the player has not received yet or plays
+anyway: on screen already, repeat-one, or nothing else to play). `unskipped` (`expired` | `replayable` | `player` |
 `pending`) says which, and is present only when `state` is `broken` and
 `skipped` is false.
 
@@ -3618,8 +3618,8 @@ acted on) or `unknown` (never observed). `category` is the closed app-facing
 set — `source_missing`, `source_unreachable`, `source_blocked`, `not_media`, `corrupt_file`,
 `unsupported`, `render_failed`, `render_blank`, `device_limit` — and `reason`
 the detail code beneath it; `layer` says which probe set the state (`l0`,
-`play`, `l1`). `castSeq` echoes the player's outcome-ring display sequence when
-the player declares the `mediaHealth` contract.
+`play`, `l1`). `castSeq` is the player's selection counter, present when
+the player reports how its plays ended.
 
 `issue` is the latest real attempt's problem when there is no verdict to say
 so — `no_answer`, `dns`, `server_error`, `rate_limited`, `access_denied`,
@@ -3654,10 +3654,9 @@ when the feature is disabled by config or its store could not be opened.
 
 The same verdicts ride every `player_status` notification as the index-aligned
 `mediaHealth` array (state, category, reason, layer, skipped, unskipped and
-`issue` — the time fields stay here), and every
-`displayPlaylist` push carries a controld-owned `mediaHealth` request field
-naming the conclusively broken items for the player to skip — a controller
-cannot set that field; any value sent is dropped.
+`issue` — the time fields stay here), and the
+device tells its player which sources to skip. A controller cannot: a
+`mediaHealth` field on a `displayPlaylist` request is dropped.
 
 ### Content policy effect on playlists
 
@@ -3837,7 +3836,7 @@ Rules:
   them:
   - **`checkStatus` (reply).** A direct `checkStatus` is answered with the
     player's own status: the full `playlist` and every `items[].source`.
-    controld sanitizes only the showing key and the outcome ring. This is the
+    controld removes only the showing key and the player's list of recent plays. This is the
     widest surface: everything on screen.
   - **`getOfflineCacheStatus` (reply).** The source of each work someone asked
     to keep.

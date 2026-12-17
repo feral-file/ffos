@@ -33,6 +33,9 @@ type Native struct {
 	Player          Player
 	Logger          *zap.Logger
 	Default         func(context.Context, bool) (interface{}, error)
+	// Broken, when set, is brought up to date before every playlist push, so
+	// a broken first work is never mounted.
+	Broken *BrokenSources
 }
 
 type fenceKey struct{}
@@ -133,6 +136,9 @@ func (h *Native) Send(ctx context.Context, command commands.Command) (interface{
 	// so the router restores instead of committing.
 	if only, _ := params["onlyIfNoPlaylist"].(bool); only && method == "playback.replace" && state.HoldsPlayback() {
 		return controlFailure("playlist_present", "A playlist is already selected; fallback playback skipped")
+	}
+	if command.Type == commands.CMD_DISPLAY_PLAYLIST {
+		h.Broken.Sync(ctx, state)
 	}
 	fence := state.Preconditions()
 	if prior, ok := ctx.Value(fenceKey{}).(*playerlink.Preconditions); ok && prior != nil {
