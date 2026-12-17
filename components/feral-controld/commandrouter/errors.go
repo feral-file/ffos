@@ -94,8 +94,8 @@ func (e *SourceUnreachableError) Error() string {
 			parts = append(parts, fmt.Sprintf("item %d: unusable data: URI", i))
 		case r.Reason != "" && r.Reason != mediahealth.ReasonHTTPStatus:
 			// A content-rule or DNS verdict: the status (often 200) says
-			// nothing; the reason code is the closed vocabulary of
-			// docs/media-health.md.
+			// nothing; the reason code is from the closed vocabulary of
+			// mediahealth.Reason.
 			parts = append(parts, fmt.Sprintf("item %d: %s", i, r.Reason))
 		case r.Status != 0:
 			parts = append(parts, fmt.Sprintf("item %d: HTTP %d", i, r.Status))

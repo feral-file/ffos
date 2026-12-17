@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
-# Pins the factory test (docs/plans/factory-test-menu.md; its boot isolation
-# is docs/plans/factory-burnin.md): ff1-burnin.sh's helpers and aging
-# accounting, the loopback server (ff1-burnin-server.py), the page's logic
-# (burnin.js, in node) and its assets. The boot side (entry, target, updater
-# drop-ins) is pinned in ffos scripts/verify.sh.
+# Pins the factory test (docs/BOOT_DISPLAY_AND_CONSOLE.md, "The factory test
+# boot"): ff1-burnin.sh's helpers and aging accounting, the loopback server
+# (ff1-burnin-server.py), the page's logic (burnin.js, in node) and its assets.
+# The boot side (entry, target, updater drop-ins) is pinned in ffos
+# scripts/verify.sh.
 set -euo pipefail
 
 repo_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -87,7 +87,7 @@ source "$burnin"
 
 # wifi_line: READ, the station's access point on each band, then the room.
 # The level is the factory app's to judge against its admin page's floors
-# (docs/plans/factory-hw-floors.md): no floor is in the image.
+# (ff-factory-qc docs/spec.md §5.2): no floor is in the image.
 grep -Eq '^WIFI_STATION_SSID="FF-QC"$' "$burnin" || fail "the station access point must be FF-QC"
 grep -q 'WIFI_FLOOR' "$burnin" && fail "a Wi-Fi floor is back in the image"
 cat >"$tmp_dir/ok.json" <<'JSON'
@@ -948,7 +948,7 @@ assert.ok(indexHtml.includes('机器在产线上原位测试，不用搬动。�
 assert.ok(!indexHtml.includes('marked position') && !indexHtml.includes('标记位置'), 'the hardware card must not send the unit to one marked position');
 // The hardware result: the QR ff1-burnin.sh made (hardware.qr), drawn only for
 // this run; never a green card, since the verdict is the phone's
-// (docs/plans/factory-hw-floors.md); the app version it needs is named.
+// (ff-factory-qc docs/spec.md §5.2); the app version it needs is named.
 assert.ok(inline.includes("const qr = mine && h.qr ? `<div id=\"qr\">${qrSvg(h.qr)}</div>` : '';"), 'the result card must draw hardware.qr for this run only');
 assert.ok(inline.includes("bad ? 'bad' : 'wait');"), 'the hardware result card must not be green');
 assert.ok(!/hwPayload|FFT1\|hw/.test(inline), 'the page must not build the hardware QR itself');
@@ -990,7 +990,7 @@ assert.strictEqual(B.uptimeAt(uc, 6), 1010, 'a newer sample moves it forward');
 assert.strictEqual(B.uptimeAt(null, 9), null);
 assert.strictEqual(B.advanceUptime(uc, undefined, 7), uc, 'no uptime in the sample: unchanged');
 
-// --- the flow (docs/plans/factory-test-menu.md §4.1, §4.2) ---------------------
+// --- the flow ------------------------------------------------------------------
 const key = (k, repeat = false) => ({ type: 'key', key: k, repeat });
 const run = (st, ...evs) => evs.reduce((acc, ev) => B.step(acc, ev), st);
 // The eleven items, numbered 1-11 in order: the phone app carries the same list.

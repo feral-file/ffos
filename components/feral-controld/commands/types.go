@@ -266,16 +266,18 @@ const (
 
 	// CMD_RUN_NETWORK_DIAGNOSTICS runs the netlog diagnosis ladder once on
 	// demand and replies with the classification + per-rung evidence
-	// (docs/wan-outage-observability.md stage 2c). The reply is synchronous
-	// and can take ~16 s of probe time worst case (bounded at 25 s in the
-	// executor) — callers should budget for it; it stays inside the hub's
-	// 30 s write deadline by construction.
+	// (netlog's stage 2c). The reply is synchronous and can take ~16 s of
+	// probe time worst case (bounded at 25 s in the executor) — callers should
+	// budget for it; it stays inside the hub's 30 s write deadline by
+	// construction.
 	CMD_RUN_NETWORK_DIAGNOSTICS Type = "runNetworkDiagnostics"
 
 	// Offline artwork caching commands (see components/feral-controld/offlinecache
-	// and offline-artwork-capture.md). Routed as a pre-CDP special case in
-	// commandrouter, same precedent as the mint-pairing commands above: these
-	// are controld-owned and never forwarded to window.handleCDPRequest.
+	// and "Offline Artwork Caching Inbound Messages" in
+	// docs/controld-inbound-controller-messages.md). Routed as a pre-CDP
+	// special case in commandrouter, same precedent as the mint-pairing
+	// commands above: these are controld-owned and never forwarded to
+	// window.handleCDPRequest.
 	CMD_DOWNLOAD_PLAYLIST_ITEM    Type = "downloadPlaylistItem"
 	CMD_DOWNLOAD_PLAYLIST         Type = "downloadPlaylist"
 	CMD_CLEAR_PLAYLIST_ITEM_CACHE Type = "clearPlaylistItemCache"

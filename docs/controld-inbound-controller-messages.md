@@ -450,7 +450,7 @@ control-plane contact is holding a pending setup-mode raise down, so it should
 surface the pairing/`startWifiSetup` action instead of waiting.
 
 The reply also carries the additive `lastOutage` object when the netlog
-flight recorder (docs/wan-outage-observability.md stage 2b) has closed at
+flight recorder (`components/feral-controld/netlog`) has closed at
 least one outage episode since process start:
 
 ```json
@@ -532,7 +532,8 @@ Rejections are normal replies, not transport errors:
 Acceptance queues the raise on the provisioning loop: the standard entry
 sequence runs there, and the session is bounded by the `user-requested` row of
 the AP session policy (30 minutes, portal-activity deferral, 2h cap — see
-`setup-flow.md`). Everything after the raise is the unchanged out-of-box flow.
+`DEVICE_LIFECYCLE.md`, "AP session policy and network escape cadence").
+Everything after the raise is the unchanged out-of-box flow.
 
 ### deviceMetrics
 
@@ -821,15 +822,14 @@ verified", never as unsigned. `ok` alone still decides success.
 If offline caching is enabled and `playlistUrl` was previously used with
 `downloadPlaylist` for this exact URL, a live DP1 fetch/processing
 failure (e.g. no network) falls back to that downloaded copy instead of
-failing the command — see `offline-artwork-capture.md` §6. This is a
+failing the command. This is a
 "last known good" copy: it will not reflect anything republished at that
 URL since it was downloaded.
 
 If offline caching is enabled, this command also switches the kiosk's
 live offline-replay `Fetch`-interception scope to the newly-requested
 playlist's cached items *before* the CDP send below (so replay is ready
-before the player starts requesting the new playlist's resources — see
-`offline-artwork-capture.md` §6). If the CDP send then fails, or the
+before the player starts requesting the new playlist's resources). If the CDP send then fails, or the
 player rejects the command (`ok:false`), that scope switch is reverted:
 the command re-queries whatever the player actually reports as currently
 displayed and re-syncs replay scope to that, since the kiosk never
@@ -1479,7 +1479,7 @@ Security note: `apiKey` is currently part of the inbound payload. Logs should
 continue to truncate command payloads and should avoid exposing full secrets.
 
 The uploaded bundle includes the netlog flight-recorder ring
-(`~/.logs/netlog/*.jsonl`, docs/wan-outage-observability.md) — the uploader
+(`~/.logs/netlog/*.jsonl`) — the uploader
 walks the log directory recursively, so no dedicated flag exists or is needed.
 The device can also trigger this same upload path itself after an outage heals
 (stage 2a), but only when an operator has provisioned the support-logs API key
@@ -1491,8 +1491,7 @@ controller-initiated `uploadLogs` commands are never subject to that bound.
 ### runNetworkDiagnostics
 
 Purpose: run the netlog diagnosis ladder once, on demand, and return the
-classification with per-rung evidence (docs/wan-outage-observability.md stage
-2c). This is the remote "why does the device think it is offline" probe:
+classification with per-rung evidence. This is the remote "why does the device think it is offline" probe:
 link/carrier → lease + gateway → DNS (configured vs public) → TCP 443 (backend
 + neutral) → captive-portal 204 check.
 
@@ -2437,8 +2436,7 @@ The outcome must not include the browser session token.
 `ff-player` can play it back without internet access — a software
 (HTML/JS) item via a headless-Chromium capture, or any other single-file
 mime type (image/video/audio/SVG/`model/gltf`/PDF/unrecognized) via a
-browser-free direct HTTP download; see `docs/offline-artwork-capture.md`
-§1/§3.3. This is a `commandrouter`-owned, pre-CDP command family (same
+browser-free direct HTTP download. This is a `commandrouter`-owned, pre-CDP command family (same
 precedent as mint-pairing): these commands never reach
 Manifest-based streaming sources — HLS (`.m3u8`) and DASH (`.mpd` /
 `application/dash+xml`) alike — are the one class rejected outright; see
@@ -2595,8 +2593,7 @@ nothing coming".
 When the request was resolved via `playlistUrl` (not `dp1_call`) and the
 item is queued successfully, `feral-controld` also best-effort indexes the
 resolved playlist body under that same `playlistUrl` so a later offline
-`displayPlaylist` by that URL can fall back to it (see
-`docs/offline-artwork-capture.md`'s on-disk-format section). This indexing
+`displayPlaylist` by that URL can fall back to it. This indexing
 is best-effort and never changes this command's own response: a failure
 to index is logged, not surfaced as an error here, since the requested
 item is genuinely queued either way.
@@ -2691,7 +2688,7 @@ Success response:
 distinct sources were actually queued for offline capture — duplicate
 sources within one playlist are one cache entry and count once — every class except HLS/DASH manifest
 streaming (software via headless Chromium, media/unknown via direct HTTP
-download; see `docs/offline-artwork-capture.md` §3.3).
+download).
 
 Four kinds of item are excluded from `queuedCount` **successfully** —
 `ok: true`, no error, nothing wrong. This is the normal shape for a
@@ -2707,8 +2704,7 @@ treated by a controller as a failure to retry:
   reports this case distinctly as `status: "not_queued_inline"`;
 - an item whose `source` **exceeds the 2048-byte limit**
   (`MaxSourceURLBytes`). A source is retained as the cache key and
-  re-emitted in status and notifications, so it is bounded at admission;
-  see `docs/offline-artwork-capture.md` §9. Such an item is skipped
+  re-emitted in status and notifications, so it is bounded at admission. Such an item is skipped
   rather than counted as a classification failure, so one oversized
   source cannot make a whole playlist look like classification is down. If classification itself fails
 (e.g. a transient network error reaching the classify target) for every
@@ -2752,8 +2748,7 @@ mutation) so a later `clearPlaylistCache` can operate on it. When the
 request carried `playlistUrl` (as opposed to `dp1_call`), that URL is
 additionally indexed so `displayPlaylist` with the same `playlistUrl` can
 still find and display this exact cached playlist offline if live DP1
-resolution later fails — see `displayPlaylist`'s section above and
-`offline-artwork-capture.md` §6. Both the playlist body and its `playlistUrl`
+resolution later fails — see `displayPlaylist`'s section above. Both the playlist body and its `playlistUrl`
 index are written only after classification/queuing finishes, never
 before — a request that ends up returning `offline_cache_error` above
 (every eligible item failed classification) persists neither, so a
@@ -2767,8 +2762,7 @@ every signed field survives — and this copy does not qualify: dynamic
 hydration has rewritten `items`, and the typed struct drops any field the
 pinned `dp1-go` does not model. The cached copy therefore carries no
 signature verdict and is never re-verified; a `displayPlaylist` served
-from it omits `signatureStatus` (see that section and
-`docs/offline-artwork-capture.md` §6/§7.1).
+from it omits `signatureStatus` (see that section).
 
 Error cases: `resolve_failed`, `offline_cache_error`.
 
@@ -2896,7 +2890,7 @@ playback captures (below). That whole-store listing carries no
 
 **Automatic playback captures are not reported.** Media the FF1 captured
 on its own while playing (see
-[automatic playback cache](automatic-playback-cache.md)) is kept for its
+"Cache size and eviction" below) is kept for its
 own playback and offline replay, not because anyone asked, so the app's
 Downloads lists only the works someone downloaded. A whole-store request
 leaves these captures out of `items` and `totals`; a request that names
@@ -3053,7 +3047,7 @@ requires at least an hour of explicit remaining HTTP freshness, and serves expir
 network. Software, streams, ambiguous types and redirect-followed responses stay
 on their normal live path. Explicit downloads retain snapshot semantics and
 playlist-URL offline recovery. Automatic warming alone does not persist a full
-playlist for offline recovery. See [automatic playback cache](automatic-playback-cache.md).
+playlist for offline recovery.
 
 To keep a live gauge current, re-poll with `totalsOnly: true` — the
 `offline_cache_status` notifications below carry per-item state only, never
@@ -3076,8 +3070,7 @@ enum — it is a semicolon-joined list of per-resource capture outcomes,
 each one of:
 - `csp_blocked` embedded inside `loading_failed(csp_blocked):<url>` — the
   resource's own request failed even with live network, because the
-  origin's Content-Security-Policy blocked it (see
-  `offline-artwork-capture.md` §4.5). Clients should treat this as
+  origin's Content-Security-Policy blocked it. Clients should treat this as
   permanently degraded, not a transient capture failure.
 - `loading_failed(<errorText>):<url>` — the browser's own
   `Network.loadingFailed` event for that URL, with `errorText` as CDP
@@ -3093,8 +3086,7 @@ each one of:
   been evicted (or after the budget is raised) can succeed.
 - `gltf_external_dependency:<uri>` — the item is a JSON `.gltf` manifest
   whose spec-defined `buffers[].uri`/`images[].uri` entries reference
-  separate external files the direct-download path does not capture
-  (see `offline-artwork-capture.md` §3.3). Like `csp_blocked`, treat
+  separate external files the direct-download path does not capture. Like `csp_blocked`, treat
   this as permanently degraded for this source, not a transient capture
   failure — re-downloading the same manifest can never capture the
   missing files.
@@ -3565,7 +3557,7 @@ parent directory sync failed).
 ### getMediaHealth
 
 Purpose: read this device's media verdict for every item of the playlist on
-screen (feral-file/ffos-user#392, `docs/media-health.md`), so a controller can
+screen (feral-file/ffos-user#392), so a controller can
 show which works play and why one does not. The rows are built from the
 player's own item list, so they line up with what the app already displays.
 
@@ -3658,7 +3650,7 @@ gateway the device loads the work through when the source's own gateway
 could not serve it (e.g. `"gateway.pinata.cloud"`), never a URL; absent when the
 source's own gateway serves it. An outage writes no issue: the
 device only reports a source's problem while it can reach other hosts. See
-`docs/media-health.md` for what sets and clears each value. Rows are capped at 2048
+`components/feral-controld/mediahealth/issue.go` for what sets each value. Rows are capped at 2048
 (`truncated: true` past that); `total` is the full item count. No source URL
 ever appears in a row.
 

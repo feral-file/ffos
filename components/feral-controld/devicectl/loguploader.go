@@ -173,14 +173,13 @@ func (u *logUploader) zipLogs() ([]byte, error) {
 
 	files := map[string][]byte{}
 	// The netlog ring is the outage artifact this bundle exists to carry
-	// (docs/wan-outage-observability.md stage 2a), and it needs its budget
-	// exactly when the rest of ~/.logs is at its worst: a flapping device
-	// balloons controld.log and its rotated backups, and "backup" sorts
-	// before "netlog" in the walk, so a shared budget consumed in directory
-	// order could evict the ring from the very bundle raised to diagnose the
-	// outage. Collect the ring FIRST — its own 8 MiB cap bounds the claim —
-	// then walk the rest with the ring skipped so it is neither re-read nor
-	// double-charged.
+	// (netlog's stage 2a), and it needs its budget exactly when the rest of
+	// ~/.logs is at its worst: a flapping device balloons controld.log and its
+	// rotated backups, and "backup" sorts before "netlog" in the walk, so a
+	// shared budget consumed in directory order could evict the ring from the
+	// very bundle raised to diagnose the outage. Collect the ring FIRST — its
+	// own 8 MiB cap bounds the claim — then walk the rest with the ring
+	// skipped so it is neither re-read nor double-charged.
 	ringDir := u.netlogDir
 	if ringDir == "" {
 		ringDir = filepath.Join(u.logsDir, netlogSubdir)

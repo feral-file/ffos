@@ -31,10 +31,9 @@ func gaugeValue(t *testing.T, name string) float64 {
 }
 
 // TestExportAbsenceContract pins which gauges are eagerly exported and which
-// stay absent until a real value lands (docs/wan-outage-observability.md
-// stage 0: absence must mean "never measured", never alias with 0). It runs
-// first in this package's test order, which is what makes absence assertable
-// against the shared registry.
+// stay absent until a real value lands (netlog's stage 0: absence must mean
+// "never measured", never alias with 0). It runs first in this package's test
+// order, which is what makes absence assertable against the shared registry.
 func TestExportAbsenceContract(t *testing.T) {
 	assert.Nil(t, gatherFamily(t, "net_link_state"),
 		"net_link_state must be absent before the first probe")

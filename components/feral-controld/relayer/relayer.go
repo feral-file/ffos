@@ -565,8 +565,8 @@ func (r *relayer) Connect(ctx context.Context) error {
 		}
 		r.v2ConnectedAt = r.clock.Now()
 	}
-	// Stage-0/1 observability (docs/wan-outage-observability.md): connection
-	// state is exported event-driven from the three lifecycle sites (here,
+	// Stage-0/1 observability (see package netlog): connection state is
+	// exported event-driven from the three lifecycle sites (here,
 	// closeConn, and the read-loop close-frame capture). Published UNDER the
 	// relayer lock, matching closeConn's already-locked publication — an
 	// unlocked publish here could interleave with a concurrent Close() so
@@ -721,7 +721,7 @@ func (r *relayer) background(ctx context.Context, done chan struct{}) {
 					// close frame — record it before any teardown path runs.
 					// Correlated server-side with net_internet_reachable it
 					// separates "middlebox killed the WSS" from WAN loss
-					// (docs/wan-outage-observability.md stage 0).
+					// (netlog's stage 0).
 					var closeErr *websocket.CloseError
 					if errors.As(err, &closeErr) {
 						if r.deviceID == "" {

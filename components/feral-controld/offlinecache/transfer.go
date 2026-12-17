@@ -26,11 +26,10 @@ var (
 	// transfer, so a byte-per-second trickle that never technically
 	// stalls still cannot run forever. Sized for what this subsystem
 	// carries: ~1 GB at roughly 5 Mbps, the slow end of a real device
-	// uplink, which covers the 1.1 GB video docs/offline-artwork-capture.md
-	// §4.4 documents as a supported case on BOTH paths (it is a <video>
-	// element inside a software artwork, fetched out-of-band by
-	// capture.go, and the same shape the direct-media path downloads
-	// whole).
+	// uplink, which covers the 1.1 GB video that is a supported case on BOTH
+	// paths (it is a <video> element inside a software artwork, fetched
+	// out-of-band by capture.go, and the same shape the direct-media path
+	// downloads whole).
 	resourceTransferTimeout = 30 * time.Minute
 )
 

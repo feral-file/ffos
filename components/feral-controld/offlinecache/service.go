@@ -511,8 +511,7 @@ type Service interface {
 	// signature fields) survive that round-trip unchanged; only byte-level
 	// details like key order and whitespace do not. DP-1 signatures verify
 	// against a JCS-canonicalized form (dp1-go's sign package), not raw
-	// bytes, so this does not affect signature validity — see
-	// docs/offline-artwork-capture.md.
+	// bytes, so this does not affect signature validity.
 	//
 	// maxQueued bounds the WORK this call does — how many of the
 	// playlist's items it classifies (one network-bound probe each) and
@@ -3660,8 +3659,7 @@ func (s *service) ClearPlaylist(playlistID string) error {
 	// classifies the offending item after reserveForClear, and saves
 	// before the final bump), so a network-bound classify loop has to
 	// fit inside this clear's delete-and-GC phase. Rare, but that phase
-	// is not microseconds, so it is not unreachable. Recorded as an
-	// accepted risk in docs/offline-artwork-capture.md §9.
+	// is not microseconds, so it is not unreachable. An accepted risk.
 	//
 	// Closing that means holding
 	// playlistRecordMu across the item deletes and GC below — which puts
@@ -4122,10 +4120,10 @@ func (s *service) recordBytes(rec *ItemRecord) int64 {
 // StateQueued with StateNotCached and broke two contracts at once:
 // enqueue's idempotency check stopped seeing the job as scheduled, so
 // the next request for that source pushed a DUPLICATE job and the same
-// artwork was captured twice (the cross-request "one capture" contract
-// in docs/offline-artwork-capture.md §5); and reserveForClear stopped
-// counting it as settled, so a ClearItem that really did cancel the
-// queued job answered a NON-retryable ErrItemNotFound.
+// artwork was captured twice (which breaks the cross-request "one
+// capture" contract); and reserveForClear stopped counting it as settled, so a
+// ClearItem that really did cancel the queued job answered a NON-retryable
+// ErrItemNotFound.
 //
 // The check and the write are ONE critical section under the same s.mu
 // enqueue commits StateQueued under, so there is no window where a

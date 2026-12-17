@@ -1,10 +1,9 @@
 #!/usr/bin/env bash
-# ff1-burnin.sh: the factory test of an installed FF1 (docs/plans/
-# factory-test-menu.md; the boot isolation is docs/plans/factory-burnin.md).
-# An engineer holds a key at power-on and picks the factory entry in the boot
-# menu. ffos boots it into ff1-burnin.target, where ff1-burnin.service runs
-# this as root on tty1. The kiosk, controld, the watchdog and the updaters
-# never start.
+# ff1-burnin.sh: the factory test of an installed FF1
+# (docs/BOOT_DISPLAY_AND_CONSOLE.md, "The factory test boot"). An engineer
+# holds a key at power-on and picks the factory entry in the boot menu. ffos
+# boots it into ff1-burnin.target, where ff1-burnin.service runs this as root
+# on tty1. The kiosk, controld, the watchdog and the updaters never start.
 #
 # One flow, shown by the page (burnin/index.html): the device QR, ten minutes
 # of aging, then a menu of nine tests. An older saved boot set (restored by a
@@ -62,7 +61,7 @@ SCANS=3              # Wi-Fi scans in the reading: enough for a median, and 10 t
 # line: 14 dB or more is lost by the far end, so the floors are set from a
 # good unit's reading there. The unit only reads the level: the factory app
 # judges it against the floors set in its admin page
-# (docs/plans/factory-hw-floors.md), so the line can move them without an
+# (ff-factory-qc docs/spec.md §5.2), so the line can move them without an
 # image. At Senda on 2026-12-04 a panel with its antenna shut in the aluminum
 # rear box read -72 dBm on both bands, 24 dB under the FF1 beside it; under
 # the access point an FF1 read -26 dBm on both (2026-12-07).
@@ -184,7 +183,7 @@ wifi_line() {
 
 # hw_qr <checks.json> <reading.json> -> the hardware QR the phone scans,
 # FFT1|hw|<deviceID>|<brightness>|<wifi 2.4GHz>|<wifi 5GHz>|<bluetooth>
-# (docs/plans/factory-hw-floors.md; the factory app parses it strictly, so
+# (ff-factory-qc docs/spec.md §4; the factory app parses it strictly, so
 # change both together). Made here from the records, never parsed from the
 # "== " lines, which are for people. Either file may be missing or empty: what
 # it would have said is "-", which the app judges not OK.

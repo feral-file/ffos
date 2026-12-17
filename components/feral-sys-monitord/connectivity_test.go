@@ -79,7 +79,7 @@ func reachabilityGaugeExported(t *testing.T) bool {
 // TestAppliedProbeResultExported: a probe result that survives the generation
 // guard and becomes watcher state must also land in the Prometheus registry —
 // that gauge is what the vmagent offline spool carries across an outage
-// (docs/wan-outage-observability.md stage 0).
+// (stage 0 in feral-controld's netlog package comment).
 func TestAppliedProbeResultExported(t *testing.T) {
 	c := NewConnectivity(context.Background(), zap.NewNop())
 

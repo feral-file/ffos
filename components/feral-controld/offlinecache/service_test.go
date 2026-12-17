@@ -260,11 +260,10 @@ func TestService_DownloadPlaylist_DuplicateSourcesCollapseToOneJob(t *testing.T)
 // a single record, even though each request classifies independently.
 //
 // The two levels are deliberately different, and this test pins both
-// honestly (see docs/offline-artwork-capture.md §5): classification runs
-// before either caller can observe the other's queued state, so BOTH may
-// probe — an accepted, bounded cost. What must never double is the
-// capture: enqueue re-checks the source's tracked state under the same
-// lock it commits the job with, so the loser returns
+// honestly: classification runs before either caller can observe the other's
+// queued state, so BOTH may probe — an accepted, bounded cost. What must never
+// double is the capture: enqueue re-checks the source's tracked state under
+// the same lock it commits the job with, so the loser returns
 // enqueueAlreadyQueued and schedules nothing. Capture.Times(1) is the
 // assertion that matters; a regression that moved dedup out of that
 // locked commit would show up here as a second, unexpected Capture call.

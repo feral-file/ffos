@@ -18,10 +18,10 @@ import (
 )
 
 // buildNetlogRecorder assembles the WAN-outage flight recorder
-// (docs/wan-outage-observability.md stages 1-2). Returns nil when disabled by
-// config or when the ring cannot be opened — the recorder is diagnostics and
-// must never take the daemon down or block its startup; every consumer of the
-// returned value nil-guards.
+// (package netlog, stages 1-2). Returns nil when disabled by config or when
+// the ring cannot be opened — the recorder is diagnostics and must never take
+// the daemon down or block its startup; every consumer of the returned value
+// nil-guards.
 //
 // ex is the devicectl executor and ds the status.DeviceStatus collector; the
 // stage-2 egress seams (lastOutage on the collector, on-demand diagnostics

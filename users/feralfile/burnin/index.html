@@ -441,8 +441,8 @@ function hardwareCard() {
       <div class="zh">机器在产线上原位测试，不用搬动。测试工位的 FF-QC 接入点必须开启（双频）且不能移动位置；操作员的手机打开蓝牙，放在机器 1 米以内：收到的信号强度才能证明天线可靠，由 App 判定。别的热点不算。</div>` + table, 'wait');
   }
   // Brightness, Wi-Fi and Bluetooth are judged on the phone, against the
-  // floors set in the factory app's admin page (docs/plans/
-  // factory-hw-floors.md): the card gives no verdict of its own, so it is
+  // floors set in the factory app's admin page (ff-factory-qc
+  // docs/spec.md §5.2): the card gives no verdict of its own, so it is
   // red only for a fault no floor can tune (a FAIL line) and neutral
   // otherwise, never green. ff1-burnin.sh makes the QR; the page only draws it.
   const bad = checks.some(c => c.status === 'FAIL');

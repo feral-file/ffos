@@ -1,7 +1,7 @@
 package devicectl
 
 // Pins the error-level posture on the automatic netlog self-upload path
-// (docs/wan-outage-observability.md): every logger.Error becomes a remotely streamed
+// (netlog's stage 2a): every logger.Error becomes a remotely streamed
 // event, and the self-upload fires on freshly-healed — often still
 // restricted — networks where a failed transfer is routine. The
 // controller-initiated command keeps Error (a support engineer explicitly

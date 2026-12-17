@@ -192,7 +192,7 @@ func (h *hub) routes() {
 	// (status) and the stage-0 network gauges (netmetrics) each stay with the
 	// package that writes them, merged only at the serving edge here. Both are
 	// cache-only — a scrape never triggers probe work (the §4.7 rule extended
-	// to metrics; see docs/wan-outage-observability.md).
+	// to metrics).
 	metrics := promhttp.HandlerFor(prometheus.Gatherers{
 		status.PlaybackMetricsGatherer(),
 		netmetrics.Gatherer(),

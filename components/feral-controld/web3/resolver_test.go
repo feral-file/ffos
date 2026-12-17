@@ -199,7 +199,7 @@ func TestResolveMovesPastAFailingNode(t *testing.T) {
 
 func TestResolveRefusesANodeOnAnotherChain(t *testing.T) {
 	// rpc.feralfile.com answers Base calls from Ethereum, so this check is
-	// load-bearing and not a formality (docs/onchfs.md §3).
+	// load-bearing and not a formality.
 	wrong := &node{chainID: 1, head: 100, answers: map[string]string{artpieceSelector: abiBytes("ethereum's answer")}}
 	r := resolverOver(t, 8453, wrong.serve(t))
 

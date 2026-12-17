@@ -4,8 +4,9 @@
 // package is built to handle (redirects, 206 partial content, blob: URLs,
 // the ~400MB CDP fulfill ceiling, CSP-broken-online artworks) were
 // validated against real DP-1 feed content before this package was
-// written; see docs/offline-artwork-capture.md for the reasoning behind
-// each one.
+// written. The reasoning behind each one is in the design document, deleted
+// since and no longer kept up to date:
+// https://github.com/feral-file/ffos/blob/47f2a405120b97478aff3e34ce27e55fa435a5d2/docs/offline-artwork-capture.md
 package offlinecache
 
 import (

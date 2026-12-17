@@ -26,7 +26,7 @@ type Endpoints map[uint64][]string
 // DefaultEndpoints are the nodes a device reads from when its config names
 // none: the same Ethereum and Base nodes the onchfs reader uses, each of
 // which was checked on 2026-11-13 by reading a whole work through it
-// (onchfs.DefaultEndpoints, docs/onchfs.md §3).
+// (onchfs.DefaultEndpoints).
 //
 // Only these two chains are listed. ERC-4804 URLs can name any chain, but a
 // chain with no node the device has read a work through is a chain it cannot
@@ -98,8 +98,8 @@ var errWrongChain = errors.New("web3: endpoint is on another chain")
 // not a failure: the work still plays on one node, and a read that needed two
 // would make every work on the device hostage to the second host being up,
 // which is the failure feral-file#3599 exists to end. So the residual risk is
-// a single node lying while the others are unreachable, and that is stated in
-// docs/web3.md rather than hidden. "Unreachable" means it: a reachable honest
+// a single node lying while the others are unreachable, and that is stated
+// here rather than hidden. "Unreachable" means it: a reachable honest
 // node cannot be silenced by a lying node's head, because the pin is not that
 // node's to choose (round 6 review, F19).
 type Resolver struct {
@@ -373,7 +373,7 @@ func shortDigest(b []byte) string {
 // is no majority: the lower head is taken, and if the two are further apart
 // than maxHeadSpread the read is refused with ErrDisagree — one of them is
 // lying, or far out of sync, and there is no telling which. With one, that
-// node's head is the pin: the residual risk docs/web3.md states.
+// node's head is the pin: the residual risk Resolver's comment states.
 //
 // A node that fails the survey is cooled like any failed read. The survey
 // has its own budget (headBudget), so a blocked node costs that, not a whole
@@ -520,7 +520,7 @@ func (c *chainReader) checkChain(ctx context.Context, caller *RPCCaller, endpoin
 	}
 	if got != c.chain {
 		// rpc.feralfile.com answers Base calls from Ethereum, so this check
-		// is necessary and not a formality (docs/onchfs.md §3).
+		// is necessary and not a formality.
 		return fmt.Errorf("%w: %s answers for eip155:%d", errWrongChain, endpoint, got)
 	}
 	return nil

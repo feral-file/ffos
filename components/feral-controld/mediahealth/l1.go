@@ -1,15 +1,15 @@
 package mediahealth
 
-// L1: the nightly render probe (feral-file/ffos-user#392, docs/media-health.md
-// §6). An experiment, off by default (mediaHealth.l1.enabled). While the
-// panel sleeps it renders software-class sources in the offline cache's
-// headless Chromium, captures the viewport after a settle, and classifies
-// the frame: a known-bad fingerprint (an error page that paints fine), a
-// blank frame (confirmed by a second, longer render), or a real render.
-// Its verdicts are stored under the record's `l1` sub-record and shown to
-// the app as `suspect`; they are NEVER a hint and NEVER count toward display
-// rejection — a blank frame is weaker evidence than a byte-level failure,
-// and a false blank hides real art, the worst outcome here.
+// L1: the nightly render probe (feral-file/ffos-user#392). An experiment, off
+// by default (mediaHealth.l1.enabled). While the panel sleeps it renders
+// software-class sources in the offline cache's headless Chromium, captures
+// the viewport after a settle, and classifies the frame: a known-bad
+// fingerprint (an error page that paints fine), a blank frame (confirmed by a
+// second, longer render), or a real render. Its verdicts are stored under the
+// record's `l1` sub-record and shown to the app as `suspect`; they are NEVER a
+// hint and NEVER count toward display rejection — a blank frame is weaker
+// evidence than a byte-level failure, and a false blank hides real art, the
+// worst outcome here.
 //
 // The port keeps ff-indexer-v2's classifier contract (internal/media/probe,
 // internal/media/phash): the same pHash algorithm (goimagehash's

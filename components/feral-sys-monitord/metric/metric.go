@@ -31,14 +31,14 @@ var (
 		Help: "Current CPU uptime in seconds",
 	})
 
-	// Connectivity gauges (WAN-outage observability stage 0,
-	// docs/wan-outage-observability.md). They mirror the Connectivity
-	// watcher's APPLIED verdict — the same value the connectivity_change
-	// D-Bus signal carries — so the vmagent offline spool captures an
-	// outage timeline the backend can read after reconnect. Declared as
-	// zero-label GaugeVecs deliberately: a plain Gauge exports 0 the moment
-	// the registry is scraped, and a fabricated "offline, 0s probe" sample
-	// before the first real probe would pollute the very timeline these
+	// Connectivity gauges (WAN-outage observability stage 0;
+	// feral-controld's netlog package comment lists the stages). They mirror
+	// the Connectivity watcher's APPLIED verdict — the same value the
+	// connectivity_change D-Bus signal carries — so the vmagent offline spool
+	// captures an outage timeline the backend can read after reconnect.
+	// Declared as zero-label GaugeVecs deliberately: a plain Gauge exports 0
+	// the moment the registry is scraped, and a fabricated "offline, 0s probe"
+	// sample before the first real probe would pollute the very timeline these
 	// exist to build. A vec exports nothing until first Set.
 	// Part temperatures, read every 4 s (docs/evidence/factory-aging-thermal-20261209 explains why the DIMM
 	// matters most). Zero-label vecs for the same reason as the connectivity

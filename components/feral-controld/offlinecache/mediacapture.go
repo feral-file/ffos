@@ -101,9 +101,8 @@ func (c *mediaCapturer) Capture(ctx context.Context, item dp1playlist.PlaylistIt
 	// MediaCapturer's doc), so Complete=true is the honest default. The
 	// one exception this path can detect without a browser: a JSON .gltf
 	// manifest whose spec-defined buffer/image URIs point at separate
-	// external files. Those dependencies are NOT captured here (see
-	// docs/offline-artwork-capture.md §7's known-limitations entry), and
-	// the fail-closed replay policy will fail them offline — so reporting
+	// external files. Those dependencies are NOT captured here, and the
+	// fail-closed replay policy will fail them offline — so reporting
 	// such an item as fully cached would tell the controller "ready"
 	// about an item that cannot actually render offline. Downgrading to
 	// partial coverage keeps status honest while still serving what WAS
@@ -254,8 +253,7 @@ func (c *mediaCapturer) fetchResource(ctx context.Context, sourceURL string, cap
 	// actually has CORS headers to capture instead of finding none and
 	// silently leaving Resource.Headers empty — which would otherwise
 	// make every offline replay of this resource fail Chromium's own
-	// CORS enforcement despite byte-correct status/body (see
-	// docs/offline-artwork-capture.md §3.3/§4.6).
+	// CORS enforcement despite byte-correct status/body.
 	req.Header.Set("Origin", strings.TrimSuffix(constant.WEBAPP_URL, "/"))
 
 	// The only bound on this path: Bootstrap hands this capturer a client
@@ -264,9 +262,8 @@ func (c *mediaCapturer) fetchResource(ctx context.Context, sourceURL string, cap
 	// origin would pin the single serial capture worker for the life of
 	// the process. Shared with the software path's per-resource fetches
 	// rather than a bespoke ceiling here — the two are downloading the
-	// same kind of asset (§4.4's 1.1 GB video is reachable either way),
-	// so they should tolerate the same slowness and give up on the same
-	// stall.
+	// same kind of asset (a 1.1 GB video is reachable either way), so they
+	// should tolerate the same slowness and give up on the same stall.
 	transfer := beginResourceTransfer(ctx)
 	defer transfer.Close()
 
@@ -341,12 +338,12 @@ func (c *mediaCapturer) fetchResource(ctx context.Context, sourceURL string, cap
 		// were recognizable — see bodySniffer.contentType and
 		// Resource.SniffedContentType.
 		SniffedContentType: sniffer.contentType(),
-		// Same allowlist-and-reason as capture.go's filterReplayableHeaders
-		// (§4.6 of docs/offline-artwork-capture.md): a cross-origin
-		// <video crossOrigin="anonymous"> element CORS-checks its
-		// response exactly like a fetch()/XHR would, so these headers
-		// must be replayed alongside the body or Chromium's own CORS
-		// enforcement can reject an otherwise byte-correct replay.
+		// Same allowlist-and-reason as capture.go's
+		// filterReplayableHeaders: a cross-origin <video
+		// crossOrigin="anonymous"> element CORS-checks its response exactly
+		// like a fetch()/XHR would, so these headers must be replayed
+		// alongside the body or Chromium's own CORS enforcement can reject an
+		// otherwise byte-correct replay.
 		Headers: filterReplayableHeaders(headerFirstValues(resp.Header)),
 	}
 	resource.captureBodyHeaders(resp)

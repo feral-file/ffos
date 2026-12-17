@@ -166,9 +166,9 @@ func (c *LinkChecker) WiredLink(ctx context.Context) (bool, error) {
 
 // LinkTelemetry reports the per-type link verdicts (ethernet ACTIVATED, wifi
 // ACTIVATED) from one nmcli read, for the netmetrics gauges
-// (docs/wan-outage-observability.md stage 0). Unlike every other probe here it
-// applies no hotspot exclusion — a radio ACTIVATED as the device's own setup
-// AP reads as wifi=true, which is honest telemetry during an outage. Errors
+// (netlog's stage 0). Unlike every other probe here it applies no hotspot
+// exclusion — a radio ACTIVATED as the device's own setup AP reads as
+// wifi=true, which is honest telemetry during an outage. Errors
 // surface so the caller can export "unknown" instead of a fabricated 0; it
 // must never feed a recovery or AP-raise decision.
 func (c *LinkChecker) LinkTelemetry(ctx context.Context) (wired, wifi bool, err error) {

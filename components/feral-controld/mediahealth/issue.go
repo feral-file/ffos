@@ -13,7 +13,8 @@ import (
 // like one the device had not reached yet.
 //
 // A CLOSED vocabulary the app renders labels for, like Category: add a
-// value only with its row in docs/media-health.md and its mapping in
+// value only with its entry under getMediaHealth in
+// docs/controld-inbound-controller-messages.md and its mapping in
 // issueForProbe / the outcome fold. Never derived from, and never carrying,
 // the raw lastError text — that holds the host and path, and every
 // surface is URL-free.

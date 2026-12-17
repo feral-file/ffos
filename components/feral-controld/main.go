@@ -399,11 +399,11 @@ func (app *app) run(ctx context.Context, conf *config.Config) error {
 			}
 		}()
 
-		// Stage-0 network telemetry (docs/wan-outage-observability.md): the
-		// poller writes the cache-only link/Wi-Fi gauges the hub's /metrics
-		// serves and vmagent spools. Keyed on the hub because the hub is the
-		// only thing that serves them; the relayer gauges are fed event-driven
-		// by the relayer itself, poller or not. The LinkChecker guard is for
+		// Stage-0 network telemetry (see package netlog): the poller writes
+		// the cache-only link/Wi-Fi gauges the hub's /metrics serves and
+		// vmagent spools. Keyed on the hub because the hub is the only thing
+		// that serves them; the relayer gauges are fed event-driven by the
+		// relayer itself, poller or not. The LinkChecker guard is for
 		// the test app (initializeTestApp leaves the seam nil and injects a
 		// bare MockExec the poller's nmcli ticks would trip); production
 		// wiring always sets it.
@@ -1280,7 +1280,7 @@ func initializeApp(
 	} else {
 		logger.Warn("Command handler does not support auto-update status wiring")
 	}
-	// Media health (#304, #392, docs/media-health.md): the accept-time L0 pass
+	// Media health (#304, #392, package mediahealth): the accept-time L0 pass
 	// replaces the former source preflight — a displayPlaylist whose every
 	// item source definitively answers dead is still rejected at accept time
 	// — and additionally records every verdict in the device's observation
@@ -1514,8 +1514,8 @@ func initializeApp(
 	// on the presence of any LAN link rather than internet reachability.
 	linkChecker := status.NewLinkChecker(exec, logger)
 
-	// WAN-outage flight recorder (docs/wan-outage-observability.md stages
-	// 1-2). nil when disabled or unavailable; every wiring below nil-guards.
+	// WAN-outage flight recorder (package netlog, stages 1-2). nil when
+	// disabled or unavailable; every wiring below nil-guards.
 	// Producers feed it through type-asserted observe-only seams (the
 	// mediator's applied internet verdicts, the relayer's connection
 	// lifecycle, the provisioning machine's transitions via the Config field

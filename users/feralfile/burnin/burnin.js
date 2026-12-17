@@ -1,6 +1,6 @@
 // burnin.js: the logic of the factory test page (index.html), kept free of
 // the DOM so scripts/test-ff1-burnin.sh can run it in node. One boot entry
-// opens the page (docs/plans/factory-test-menu.md): the device QR, ten minutes
+// opens the page (docs/BOOT_DISPLAY_AND_CONSOLE.md): the device QR, ten minutes
 // of aging, then a menu of eleven tests that all return to the menu.
 //
 // The page is served by ff1-burnin.sh's loopback HTTP server, next to

@@ -801,7 +801,7 @@ func (c *Controller) ActivateProfile(ctx context.Context, uuid string) error {
 //
 // Two properties the caller depends on, both bench-verified on FF1 (the
 // provisioning rescan-bounce suppression is the only consumer — see
-// docs/setup-flow.md, "The rescan bounce and its autoconnect suppression"):
+// applyRescan in provisioning/provisioning.go):
 //
 //   - It is RUNTIME-ONLY. NM never persists it, and an NM restart resets it to
 //     on. That is the ultimate backstop under a suppression that leaks: a

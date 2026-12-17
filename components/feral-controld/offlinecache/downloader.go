@@ -41,7 +41,7 @@ const (
 // mid-line) points to an abrupt power event and rules out the software
 // causes, but does not by itself prove the capture's draw was the
 // mechanism. Treat the power spike as the leading hypothesis, not settled
-// fact -- see docs/offline-artwork-capture.md 2.1.
+// fact.
 const (
 	// DefaultHeadlessCPUShareOfPinned is what the default CPUQuota is
 	// derived FROM rather than a fixed percentage: the quota is this

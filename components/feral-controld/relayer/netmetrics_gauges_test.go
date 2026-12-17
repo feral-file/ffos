@@ -36,7 +36,7 @@ func netGauge(t *testing.T, name string) (value float64, found bool) {
 }
 
 // TestConnectionGaugesFollowLifecycle pins the stage-0 relayer instrumentation
-// (docs/wan-outage-observability.md): relayer_connected tracks the real
+// (package netlog lists the stages): relayer_connected tracks the real
 // connection, a teardown counts exactly one disconnect, and the close code of
 // the frame that ended the session is exported. Deltas (not absolutes) because
 // sibling tests in this package also open/close connections against the same
