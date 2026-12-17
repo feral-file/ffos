@@ -1,5 +1,5 @@
 ---
-description: Architecture rules for ffos-user service work
+description: Architecture rules for ffos service work
 globs:
   - "components/**"
 alwaysApply: false

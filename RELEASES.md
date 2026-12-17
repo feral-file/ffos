@@ -1,9 +1,12 @@
 # Release ledger
 
-Every release is a full image built in the `ffos` repo; there is no
+Every release is a full image built from this repository; there is no
 package-only release (AGENTS.md "Release guardrail: one shipping path"). An
-entry names the version and the exact `ffos` image-build dispatch. Newest
-first. Entries up to 3.2.5 were written when a separate package rail existed
+entry names the version and the exact `build-image-to-cf.yml` dispatch: the
+branch and the inputs `version`, `environment`, `pacman_snapshot`, `dev_iso`,
+`update_min_version`, `update_required_version` and `update_recovery_version`.
+Newest first. Entries that list `ffos_user_ref` or `ff_player_ref` were built
+from two or three repositories. Entries up to 3.2.5 were written when a separate package rail existed
 and a CI check required an entry for a diff touching both `components/**` and
 `users/**`; their "why full-image" and "cross-rail" wording refers to that.
 
@@ -12,21 +15,25 @@ The dispatch itself is a human step. Coding agents must never dispatch a
 explicit user confirmation (AGENTS.md "Release guardrail: ISO image builds",
 enforced by `scripts/agent-iso-build-guard.sh`).
 
+From the first release built from this repository alone: the ledger entry is
+final before the Staging build is dispatched, because `RELEASES.md` is part of
+the tree a Production build compares with the Staging build. Any commit
+promoted to `staging` after the Staging build means running the Staging build
+again.
+
 Once the update is available on its release channel, follow the
 [post-release device health check](docs/post-release-health-check.md) and record
 the results in the private issue tracker.
 
 ## Next release (version to be chosen) — full-image Staging build request
 
-After `develop` is promoted to `staging` in BOTH repositories, the release
-operator dispatches `feral-file/ffos` workflow `build-image-to-cf.yml` on
-`staging`. No agent dispatches it.
+After `develop` is promoted to `staging`, the release operator dispatches
+`build-image-to-cf.yml` on `staging`. No agent dispatches it.
 
 | Input | Value |
 | --- | --- |
 | version | to be chosen by the release operator (3.2.2 is on `release`; the development qualification images used 3.2.4 and 3.2.5) |
 | environment | Staging |
-| ffos_user_ref | staging (the SHA after promotion, recorded here once known) |
 | pacman_snapshot | 2026/07/13 |
 | dev_iso | false |
 | update_min_version | true |

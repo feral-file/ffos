@@ -52,10 +52,6 @@ whole root filesystem of the new image into a fresh btrfs snapshot
   previous known-good snapshot), or shipping an image without this package.
   Deleting the file and re-running `depmod` by hand works on a bench unit,
   but the next OTA puts it straight back.
-- `pure-build-image-to-cf.yml` rebuilds the ISO from the branch's existing R2
-  repo without building packages. Because `packages.x86_64` now lists this
-  package, a pure build on a branch whose repo never carried it fails at
-  pacstrap until a full `build-image-to-cf.yml` run has published it.
 
 ## Keeping it in step with the kernel
 
@@ -81,19 +77,13 @@ wrong module.
 
 ## Build reuse in CI
 
-The module is a pure function of this directory and the pacman snapshot, so
-both CI rails cache the built package under a key made of those inputs
-(`actions/cache`, key `pkgbuild-amdgpu-vcn-h264-cap-<snapshot>-<hash>`, where
-the hash covers every file directly in this directory, `verify/` excluded).
-On a hit the R2 rail skips the compile and only signs and uploads; the tag
-rail skips the compile and copies the package into its local repo. Any edit
-to a file here (this README included), a `pkgrel` bump, or a snapshot change
-produces a new key and a fresh build, so a module cannot be reused across
-different inputs. A snapshot that moves the kernel under an unchanged key
-(only possible with `pacman_snapshot: latest`) is still caught by the
-`depends=` pre-check, which runs on every build. Caches are branch-scoped
-with fallback to `develop`, and ones unused for seven days are evicted;
-either case just rebuilds.
+`build-packages.yaml` uploads the package as a GitHub artifact named
+`pkg-amdgpu-vcn-h264-cap-<hash>`. The hash covers every file in this
+directory (this README included), the packaging workflow, the pacman snapshot
+and the build container (`scripts/package-set.py`). A run reuses the artifact
+when the name matches and builds the module otherwise, so a module is never
+reused across different inputs. A build on `pacman_snapshot: latest` is never
+reused. The `depends=` pre-check runs whenever the module is built.
 
 ## Building locally
 

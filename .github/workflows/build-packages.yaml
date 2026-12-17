@@ -1,0 +1,255 @@
+name: 🔒 Build packages
+
+# Builds the five packages of ours that an image installs, or finds builds
+# that already exist for the same inputs (feral-file/feral-file#3652).
+#
+# Each package is uploaded as a GitHub artifact named pkg-<name>-<hash>, where
+# the hash covers everything that decides its bytes (scripts/package-set.py).
+# A run looks that name up first and builds only what is missing. Nothing here
+# is signed or uploaded to R2: a package reaches a device only inside an
+# image, and the image is what gets signed.
+#
+# The image workflow calls this and takes the `image-packages` artifact. The
+# push run on develop exists only so that the long feral-display build is
+# usually done before someone asks for an image; nothing depends on it.
+#
+# No workflow_dispatch on purpose: every dispatchable workflow in this
+# repository is treated as publishing by the agent guard (scripts/verify.sh).
+#
+# This file is itself hashed into every package name, so an edit here rebuilds
+# all five once. Keep recipes in packages/<name>/ and out of this file.
+
+on:
+  push:
+    branches: [develop]
+  workflow_call:
+    inputs:
+      pacman_snapshot:
+        description: 'Arch snapshot the image is built from'
+        required: true
+        type: string
+    secrets:
+      ARCH_CACHE_TOKEN:
+        required: false
+
+permissions:
+  contents: read
+  actions: read
+
+jobs:
+  resolve-container:
+    uses: ./.github/workflows/resolve-container.yaml
+    with:
+      # The push run builds for the snapshot an image build uses by default;
+      # scripts/verify.sh keeps the two values equal.
+      pacman_snapshot: ${{ inputs.pacman_snapshot || '2026/07/13' }}
+
+  plan:
+    name: Find reusable packages
+    needs: resolve-container
+    runs-on: ubuntu-latest
+    outputs:
+      plan: ${{ steps.plan.outputs.plan }}
+      go: ${{ steps.plan.outputs.go }}
+      display: ${{ steps.plan.outputs.display }}
+      amdgpu: ${{ steps.plan.outputs.amdgpu }}
+      epoch: ${{ steps.plan.outputs.epoch }}
+    steps:
+      - uses: actions/checkout@v4
+      - id: plan
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          python3 scripts/package-set.py plan \
+            --snapshot "${{ inputs.pacman_snapshot || '2026/07/13' }}" \
+            --container "${{ needs.resolve-container.outputs.image }}"
+
+  go-service:
+    name: Build ${{ matrix.component }}
+    needs: [resolve-container, plan]
+    if: needs.plan.outputs.go != '[]'
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        component: ${{ fromJSON(needs.plan.outputs.go) }}
+    container:
+      image: ${{ needs.resolve-container.outputs.image }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ./.github/actions/setup-pacman
+        with:
+          pacman_snapshot: ${{ inputs.pacman_snapshot || '2026/07/13' }}
+          arch_cache_token: ${{ secrets.ARCH_CACHE_TOKEN }}
+      - name: Install the Go toolchain
+        run: ./scripts/install-build-packages.sh go git base-devel shadow
+      - name: Build the package
+        run: |
+          ./packages/go-service/build.sh "${{ matrix.component }}" \
+            "${{ fromJSON(needs.plan.outputs.plan)[matrix.component].version }}" "$GITHUB_WORKSPACE/out"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ fromJSON(needs.plan.outputs.plan)[matrix.component].artifact }}
+          path: out/*.pkg.tar.zst
+          if-no-files-found: error
+          overwrite: true
+
+  # The display runtime is built and tested in its own toolchain image
+  # (components/feral-display/Dockerfile), not in the Arch container.
+  display-runtime:
+    name: Build and test the feral-display runtime
+    needs: plan
+    if: needs.plan.outputs.display == 'true'
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build and test
+        run: |
+          docker build -t ff-native-build components/feral-display
+          docker run --rm -v "$PWD/components:/workspace/components" \
+            -w /workspace/components/feral-display ff-native-build sh tools/build-ff1.sh
+      - uses: actions/upload-artifact@v4
+        with:
+          name: feral-display-runtime
+          path: |
+            components/feral-display/build-ff1/feral-display-linux.tar.gz
+            components/feral-display/build-ff1/SHA256SUMS
+          if-no-files-found: error
+          overwrite: true
+          retention-days: 1
+
+  display:
+    name: Package feral-display
+    needs: [resolve-container, plan, display-runtime]
+    runs-on: ubuntu-latest
+    container:
+      image: ${{ needs.resolve-container.outputs.image }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ./.github/actions/setup-pacman
+        with:
+          pacman_snapshot: ${{ inputs.pacman_snapshot || '2026/07/13' }}
+          arch_cache_token: ${{ secrets.ARCH_CACHE_TOKEN }}
+      - name: Install build tooling
+        run: |
+          ./scripts/install-build-packages.sh python base-devel shadow
+          useradd -m builder
+      - uses: actions/download-artifact@v4
+        with:
+          name: feral-display-runtime
+          path: runtime
+      - name: Build the package
+        run: |
+          set -euo pipefail
+          python packages/feral-display/prepare.py \
+            --artifact runtime/feral-display-linux.tar.gz \
+            --sha256 "$(cut -d' ' -f1 runtime/SHA256SUMS)" \
+            --version "${{ fromJSON(needs.plan.outputs.plan)['feral-display'].version }}" \
+            --epoch "${{ needs.plan.outputs.epoch }}" --output /tmp/feral-display
+          chown -R builder:builder /tmp/feral-display
+          # -d: depends= are resolved when the image is assembled, against the
+          # same snapshot; they are not installed in this container.
+          (cd /tmp/feral-display && su builder -c "makepkg -f -d --noconfirm")
+          mkdir out && cp /tmp/feral-display/*.pkg.tar.zst out/
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ fromJSON(needs.plan.outputs.plan)['feral-display'].artifact }}
+          path: out/*.pkg.tar.zst
+          if-no-files-found: error
+          overwrite: true
+
+  amdgpu:
+    # Rebuilt amdgpu.ko with the VCN 3.1.1 H.264 decode cap (ffos-user#302),
+    # pinned to the snapshot's exact linux-lts; see
+    # packages/amdgpu-vcn-h264-cap/README.md.
+    name: Build amdgpu-vcn-h264-cap
+    needs: [resolve-container, plan]
+    if: needs.plan.outputs.amdgpu == 'true'
+    runs-on: ubuntu-latest
+    container:
+      image: ${{ needs.resolve-container.outputs.image }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ./.github/actions/setup-pacman
+        with:
+          pacman_snapshot: ${{ inputs.pacman_snapshot || '2026/07/13' }}
+          arch_cache_token: ${{ secrets.ARCH_CACHE_TOKEN }}
+      - name: Install build tooling
+        run: |
+          ./scripts/install-build-packages.sh base-devel shadow
+          useradd -m builder
+      - name: Install makedepends
+        working-directory: packages/amdgpu-vcn-h264-cap
+        run: |
+          set -euo pipefail
+          chown -R builder:builder .
+          # Only makedepends are installed here. depends= names the exact
+          # kernel, and installing a kernel into the build container would run
+          # initramfs hooks for no benefit; the image build resolves depends=
+          # against the same snapshot.
+          mapfile -t MAKEDEPENDS < <(su builder -c "makepkg --printsrcinfo" \
+            | awk -F' = ' '/^\tmakedepends = /{print $2}')
+          # mapfile inside a process substitution cannot fail the step, so an
+          # unparsed .SRCINFO would silently install nothing. Refuse that.
+          (( ${#MAKEDEPENDS[@]} )) || { echo "::error::no makedepends parsed from .SRCINFO"; exit 1; }
+          echo "makedepends: ${MAKEDEPENDS[*]}"
+          "$GITHUB_WORKSPACE/scripts/install-build-packages.sh" "${MAKEDEPENDS[@]}"
+      - name: Check depends= resolve in this snapshot
+        working-directory: packages/amdgpu-vcn-h264-cap
+        run: |
+          set -euo pipefail
+          # A version-pinned depends= (e.g. linux-lts=6.18.38-2) that the
+          # snapshot cannot satisfy would only fail later, inside mkarchiso,
+          # with a generic dependency error. Fail here with the reason.
+          mapfile -t DEPENDS < <(su builder -c "makepkg --printsrcinfo" \
+            | awk -F' = ' '/^\tdepends = /{print $2}')
+          # Same reason as above: an empty array would turn this guard into a
+          # silent no-op.
+          (( ${#DEPENDS[@]} )) || { echo "::error::no depends parsed from .SRCINFO"; exit 1; }
+          for dep in "${DEPENDS[@]}"; do
+            name="${dep%%[<>=]*}"
+            want="${dep#"$name"}"
+            have="$(pacman -Si "$name" | awk -F': *' '/^Version/{print $2; exit}')"
+            echo "$name: snapshot has $have, package wants ${want:-any}"
+            if [[ "$want" == =* && "$have" != "${want#=}" ]]; then
+              echo "::error::packages/amdgpu-vcn-h264-cap pins $dep but the pacman snapshot ships $name $have. Re-base the package (see its README) or pin the snapshot that matches."
+              exit 1
+            fi
+          done
+      - name: Build the package
+        working-directory: packages/amdgpu-vcn-h264-cap
+        run: |
+          set -euo pipefail
+          # -d: dependency presence was handled above; depends= is deliberately
+          # not installed in the container.
+          su builder -c "makepkg -f -d --noconfirm"
+          bsdtar -tf ./*.pkg.tar.zst
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ fromJSON(needs.plan.outputs.plan)['amdgpu-vcn-h264-cap'].artifact }}
+          path: packages/amdgpu-vcn-h264-cap/*.pkg.tar.zst
+          if-no-files-found: error
+          overwrite: true
+
+  # One artifact with the five packages this image uses and a manifest of
+  # them, whether each was built above or found in an earlier run.
+  collect:
+    name: Collect the image's package set
+    needs: [plan, go-service, display-runtime, display, amdgpu]
+    # Jobs above are skipped when their package was found, so "not failed"
+    # rather than "succeeded". The push run has no image to hand a set to.
+    if: ${{ !cancelled() && !failure() && github.event_name != 'push' }}
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Download the selected packages
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PLAN: ${{ needs.plan.outputs.plan }}
+        run: python3 scripts/package-set.py collect --plan "$PLAN" --dir "$RUNNER_TEMP/image-packages"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: image-packages
+          path: ${{ runner.temp }}/image-packages
+          if-no-files-found: error
+          overwrite: true

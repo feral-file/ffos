@@ -1,5 +1,5 @@
 ---
-description: Repository-wide contract for Go and Rust service work in ffos-user
+description: Repository-wide contract for Go and Rust service work in ffos
 globs:
   - "components/**"
   - ".github/workflows/**"

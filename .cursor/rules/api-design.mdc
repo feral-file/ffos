@@ -1,5 +1,5 @@
 ---
-description: API and protocol design rules for ffos-user service work
+description: API and protocol design rules for ffos service work
 globs:
   - "components/**"
 alwaysApply: false

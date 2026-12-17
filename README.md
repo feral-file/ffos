@@ -8,158 +8,40 @@
 | **feral-sys-monitord** | [![Build](https://img.shields.io/github/actions/workflow/status/feral-file/ffos/test-sys-monitord.yaml?branch=develop&label=build&logo=github)](https://github.com/feral-file/ffos/actions/workflows/test-sys-monitord.yaml) | [![Lint](https://img.shields.io/github/actions/workflow/status/feral-file/ffos/lint-sys-monitord.yaml?branch=develop&label=lint&logo=github)](https://github.com/feral-file/ffos/actions/workflows/lint-sys-monitord.yaml) | [![Coverage](https://img.shields.io/codecov/c/github/feral-file/ffos/develop?flag=feral-sys-monitord&label=coverage&logo=codecov)](https://codecov.io/gh/feral-file/ffos) |
 | **feral-watchdog**     | [![Build](https://img.shields.io/github/actions/workflow/status/feral-file/ffos/test-watchdog.yaml?branch=develop&label=build&logo=github)](https://github.com/feral-file/ffos/actions/workflows/test-watchdog.yaml)         | [![Lint](https://img.shields.io/github/actions/workflow/status/feral-file/ffos/lint-watchdog.yaml?branch=develop&label=lint&logo=github)](https://github.com/feral-file/ffos/actions/workflows/lint-watchdog.yaml)         | [![Coverage](https://img.shields.io/codecov/c/github/feral-file/ffos/develop?flag=feral-watchdog&label=coverage&logo=codecov)](https://codecov.io/gh/feral-file/ffos)     |
 
-`components/` and `users/` were the `ffos-user` repository. They were imported here with their history (feral-file/feral-file#3652). Until the image workflows are switched to this checkout, an image build still checks out the `ffos-user` repository; the sections below that describe the two-repository build are true until then.
-
 ## Architecture Overview
 
-FFOS is the centralized build repository responsible for creating FFOS images. It orchestrates the entire build process by coordinating with the ffos-user repository for components and user data.
+This repository holds everything on an FF1 and the build that turns it into a signed image. One commit decides an image: the image workflow builds from its own checkout and records that commit in `ff1-config.json` (`.commit`).
 
 ```
-┌─────────────────┐    ┌─────────────────┐    ┌─────────────────┐
-│   ffos-user     │    │      ffos       │    │   R2 Storage    │
-│   Repository    │    │   Repository    │    │                 │
-│                 │    │                 │    │                 │
-│ ┌─────────────┐ │    │ ┌─────────────┐ │    │ ┌─────────────┐ │
-│ │ components/ │ │    │ │   GitHub    │ │    │ │ {branch}/   │ │
-│ │ users/      │ │    │ │  Actions    │ │    │ │ native/os/x86_64/  │ │
-│ └─────────────┘ │    │ └─────────────┘ │    │ │ *.iso       │ │
-│                 │    │                 │    │ └─────────────┘ │
-└─────────────────┘    └─────────────────┘    └─────────────────┘
-         │                       │                       ▲
-         │                       │                       │
-         │                       │                       │
-         ▼                       ▼                       │
-   Component Code         Build Process           Upload Results
-   User Data             ISO Generation
+components/        services: feral-controld, feral-sys-monitord, feral-watchdog, feral-display
+users/feralfile/   systemd units, session scripts and configuration, copied into the image
+packages/          package recipes
+archiso-ff1/       archiso profile: boot flow, updater, package list
+.github/workflows/ CI, the package build and the image build
+scripts/           verification, the agent guards, build helpers
+docs/              architecture, wire contracts, update and recovery flows
 ```
 
 Optional owner access is documented in `docs/OWNER_TAILSCALE.md` (development-image pilot).
 
 Boot-time display and console behaviour (no console on the panel, plymouth, developer tty2) is documented in `docs/BOOT_DISPLAY_AND_CONSOLE.md`.
 
-## Repository Structure
+## Image build
 
-```
-ffos/
-├── .github/workflows/           # GitHub Actions workflows
-│   ├── build-components.yaml    # Individual component build
-│   ├── build-pkgbuild.yaml     # Hand-written PKGBUILDs under packages/
-│   ├── pacman-repo.yaml        # Pacman repository management
-│   ├── build-image-to-cf.yml   # Complete build pipeline
-│   └── pure-build-image-to-cf.yml # Pure ISO build
-├── archiso-ff1/           # Archiso configuration
-│   ├── airootfs/               # Root filesystem template
-│   ├── efiboot/                # EFI boot configuration
-│   ├── packages.x86_64         # Package list
-│   └── profiledef.sh           # Profile definition
-├── packages/                   # Hand-written PKGBUILDs built by build-pkgbuild.yaml
-│   └── amdgpu-vcn-h264-cap/    # Rebuilt amdgpu.ko, VCN 3.1.1 H.264 cap (ffos-user#302)
-└── README.md                   # This file
-```
+`build-image-to-cf.yml` is the only image workflow. It is `workflow_dispatch`-only and takes `version`, `environment` (Development/Staging/Production), `pacman_snapshot`, `dev_iso`, `update_min_version`, `update_required_version` and `update_recovery_version`.
 
-## Workflow Architecture
+1. **Packages.** It calls `build-packages.yaml` for the five packages an image installs next to the Arch ones: `feral-controld`, `feral-sys-monitord`, `feral-watchdog`, `feral-display` and `amdgpu-vcn-h264-cap`. Each is a GitHub artifact named `pkg-<name>-<input hash>`. The hash covers the package's sources, its recipe, the packaging workflow, the pacman snapshot and the build container (`scripts/package-set.py`). A run reuses an artifact of the same name made by a `push` or `workflow_dispatch` run of this repository, on any branch, and builds what is missing. A build on the `latest` snapshot is never reused. The package version is `0.<hash>`; `amdgpu-vcn-h264-cap` keeps the kernel version its PKGBUILD pins.
+2. **Image.** The job copies `archiso-ff1/` and `users/feralfile/`, writes the configuration files from the environment's secrets, offers the five packages to `mkarchiso` through a local `file://` repository, and builds the ISO. `scripts/verify-native-iso.sh` checks that the ISO holds exactly the selected package versions.
+3. **Publish.** The ISO is signed with AWS KMS and uploaded to R2 with its `.sha256` and `.sig`, and `scripts/publish-version-info.sh` updates the branch's `version-info.json`.
 
-### 1. Component Build Layer (`build-components.yaml`)
+The packages are not signed and not uploaded to R2, and there is no package database: a package reaches a device only inside an image, and the image is what is signed. The image's `pacman.conf` lists the Arch repositories only.
 
-**Purpose**: Build individual components from ffos-user repository
+The recipes live in `packages/`: `packages/go-service/build.sh` for the three Go services, `packages/feral-display/` and `packages/amdgpu-vcn-h264-cap/`. Keep build flags and PKGBUILD fields there, not in workflow YAML, so that they are hashed.
 
-**Inputs**:
-- `component`: Component name (feral-controld, feral-sys-monitord, etc.)
-- `version`: Package version
-- `ffos_user_ref`: ffos-user repository reference
-- `environment`: Build environment and runtime configuration (Development/Staging/Production)
-
-**Process**:
-1. Checkout ffos-user repository using specified reference
-2. Determine build type (Go/Rust) based on component
-3. Create pacman package with PKGBUILD
-4. Upload package to R2 storage
-
-**Output**: Pacman package uploaded to `{branch}/native/os/x86_64/`
-
-### 2. Repository Management Layer (`pacman-repo.yaml`)
-
-**Purpose**: Manage pacman repository database
-
-**Process**:
-1. Download all packages from R2
-2. Generate repository database
-3. Clean old packages
-4. Upload updated database
-
-**Output**: Updated `feralfile.db.tar.gz` and `feralfile.files.tar.gz`
-
-### 3. ISO Build Layer (`build-image-to-cf.yml`)
-
-**Purpose**: Complete ISO build pipeline
-
-**Workflow**:
-```
-┌─────────────────┐    ┌─────────────────┐    ┌─────────────────┐
-│  Build All      │    │  Update Pacman  │    │  Build ISO      │
-│  Components     │───▶│   Repository    │───▶│   Image         │
-└─────────────────┘    └─────────────────┘    └─────────────────┘
-         │                       │                       │
-         ▼                       ▼                       ▼
-   Upload Packages         Generate DB           Upload ISO
-   to R2 Storage          Clean Old Pkgs        to R2 Storage
-```
-
-**Steps**:
-1. **Component Build Phase**: Build all components in parallel
-2. **Repository Update Phase**: Update pacman repository
-3. **ISO Generation Phase**: 
-   - Copy archiso profile
-   - Merge user data from ffos-user
-   - Configure pacman repositories
-   - Build ISO image
-   - Upload to R2
-
-### 4. Pure Build Layer (`pure-build-image-to-cf.yml`)
-
-**Purpose**: Fast ISO build without component building
-
-**Use Case**: When components already exist in R2 storage
-
-**Process**:
-1. Skip component building
-2. Directly build ISO with existing components
-3. Upload ISO to R2
-
-## Data Flow Architecture
-
-### Component Data Flow
-```
-ffos-user/components/ → ffos build process → R2/{branch}/native/os/x86_64/
-```
-
-### User Data Flow
-```
-ffos-user/users/ → ISO airootfs/home/ → Final ISO
-```
-
-### Configuration Flow
-```
-ffos-user/users/feralfile/.config/ → ISO /home/feralfile/.config/
-```
-
-## Build Configuration
-
-### Environment Variables
-- `CLOUDFLARE_ACCOUNT_ID`: Cloudflare account identifier
-- `CLOUDFLARE_ACCESS_KEY_ID`: R2 access key
-- `CLOUDFLARE_SECRET_ACCESS_KEY`: R2 secret key
-
-### Build Parameters
-- `version`: ISO version number
-- `ffos_user_ref`: ffos-user repository reference
-- `environment`: Development/Staging/Production environment
-- `is_development`: Include development tools
-- `install_to_emmc`: Build installation image
+A previous version is recovered from its signed ISO in R2 with `feral-updater.sh --image <url>`, not by rebuilding it.
 
 ### Dispatch Policy (agents)
-Every `workflow_dispatch` workflow here except `verify.yml` publishes under the
-dispatch branch's R2 prefix (the ISO and the package repo), so a
+The image workflow publishes the ISO under the dispatch branch's R2 prefix, so a
 dispatch on `release` (or with `environment=Production`) deploys straight to
 fielded devices. Coding agents must never trigger that dispatch, and may
 dispatch a `staging` build only after explicit user confirmation of the exact
@@ -167,12 +49,19 @@ parameters. `scripts/agent-iso-build-guard.sh` enforces this as a pre-shell hook
 for Claude Code, Codex, Cursor, Gemini CLI, and OpenCode; the rule itself is in
 `AGENTS.md`, "Release guardrail: ISO image builds".
 
+### Secrets
+
+- `CLOUDFLARE_ACCOUNT_ID`, `CLOUDFLARE_ACCESS_KEY_ID`, `CLOUDFLARE_SECRET_ACCESS_KEY`: R2 access.
+- `AWS_KMS_FF1_RELEASE_SIGNER_ROLE_ARN`, `AWS_KMS_FF1_RELEASE_SIGNING_KEY_ID`: ISO signing.
+- `FERAL_CONTROLD_CONFIG_JSON`, `FERAL_FF1_CONFIG_JSON`, `FERAL_SYS_MONITORD_CONFIG_JSON`, `FERAL_WATCHDOG_CONFIG_JSON`: per-environment configuration written into the image.
+- `ARCH_CACHE_TOKEN`: the private cache of pinned Arch snapshots.
+
 ### FF1 log-stream secret
 
 Each `Development`, `Staging`, and `Production` GitHub environment supplies the
 Cloudflare credential in `FERAL_CONTROLD_CONFIG_JSON` as
-`logStreaming.apiKey`. The three image workflows preserve that credential in
-controld's mode-600 config and remove the obsolete controld Sentry and Raster
+`logStreaming.apiKey`. The image workflow preserves that credential in
+controld's mode-600 config and removes the obsolete controld Sentry and Raster
 (`raster.apiKey`; Raster's read API needs no key) blocks. The
 same environment-scoped JSON independently controls whole-session sampling with
 `logStreaming.sampleRate` for `feral-controld` and
@@ -182,23 +71,15 @@ one minute maximum duration rather than accepting image-time overrides.
 
 ## R2 Storage Structure
 
-Legacy images continue polling the original `{branch}/os/x86_64/` index.
-The full-image update installs the native package repository configuration
-together with the matching kiosk session. Build a full image once on a new
-branch before using the pure-image workflow, which reuses its kernel module
-and system-monitor packages.
-
 ```
 {branch}/
-├── native/os/x86_64/
-│   ├── feral-controld-{version}-x86_64.pkg.tar.zst
-│   ├── feral-sys-monitord-{version}-x86_64.pkg.tar.zst
-│   ├── feral-watchdog-{version}-x86_64.pkg.tar.zst
-│   ├── feralfile.db.tar.gz
-│   └── feralfile.files.tar.gz
-├── FF1-{develop|release|demo|other}-{version}.iso
-└── release_notes_{version}.md
+├── FF1-{branch}-{version}.iso
+├── FF1-{branch}-{version}.iso.sha256
+├── FF1-{branch}-{version}.iso.sig
+└── version-info.json
 ```
+
+`{branch}/native/os/x86_64/` holds the package repository of earlier builds and is frozen: nothing writes to it. Images 3.2.0 through 3.2.5 carry the old package updater and still read it when their image is current.
 
 ## Local Verification
 
@@ -223,7 +104,7 @@ The verification path does not build packages, build an ISO, sign artifacts, upl
 
 `.github/workflows/verify.yml` runs the same `scripts/verify.sh` path on pull requests, pushes to long-lived branches, and manual dispatch.
 
-This workflow is intended for fast repository configuration validation. Release/package/image workflows remain manual or reusable because they require privileged containers, external repositories, repository secrets, Cloudflare R2 access, and AWS KMS signing.
+This workflow is intended for fast repository configuration validation. The image workflow remains manual because it requires privileged containers, repository secrets, Cloudflare R2 access, and AWS KMS signing.
 
 ## Workflow Inventory
 
@@ -243,22 +124,17 @@ This workflow is intended for fast repository configuration validation. Release/
 | `test-scripts.yaml` | `pull_request`, `push` on matching paths | `make verify-scripts`: the shell contracts for `users/**` and the agent guards. |
 | `build-player.yaml` | `pull_request`, `push` on matching paths | Builds and tests the `feral-display` runtime and uploads it as an artifact. Not dispatchable: every dispatchable workflow here must be listed in the agent guard. |
 
-### Full image builds
+### Image build
 
 | Workflow | Trigger | Purpose |
 | --- | --- | --- |
-| `build-image-to-cf.yml` | `workflow_dispatch` | Full FFOS image pipeline: build component packages, update the pacman repo DB, build/sign/upload the ISO, and update version metadata. |
-| `pure-build-image-to-cf.yml` | `workflow_dispatch` | Build the selected `feral-display` package and assemble the image with the existing daemon packages. |
-| `build-image-from-tags.yml` | `workflow_dispatch` | Build an image from explicit `ffos` and `ffos-user` refs. Historical web-player profiles also accept an `ff-player` ref. Component/player packages are built locally for the image path instead of uploaded first. |
+| `build-image-to-cf.yml` | `workflow_dispatch` | The image pipeline: get the five packages, build, verify, sign and upload the ISO, and update `version-info.json`. |
+| `build-packages.yaml` | `workflow_call`, `push` to `develop` | Build the five packages or reuse artifacts with the same input hash. The push run only prepares packages ahead of an image build. Not dispatchable on purpose: every dispatchable workflow here is treated as publishing by the agent guard. |
 
 ### Reusable workflows
 
 | Workflow | Trigger | Purpose |
 | --- | --- | --- |
-| `build-components.yaml` | `workflow_call` | Package one `ffos-user` component and upload the package/signature to R2. |
-| `build-pkgbuild.yaml` | `workflow_call` | Build one hand-written `packages/<name>/PKGBUILD` (today: `amdgpu-vcn-h264-cap`, the rebuilt amdgpu module for ffos-user#302), sign it, and upload the package/signature to R2. |
-| `native-runtime.yaml` | `workflow_call` | Resolve the selected source revision, reuse its tested native artifact or build it from that revision. |
-| `pacman-repo.yaml` | `workflow_call` | Download packages from R2, rebuild/sign the pacman DB, and upload the DB files. |
 | `permission-check.yaml` | `workflow_call` | Restrict privileged staging/release workflow runs to repository admins. |
 | `resolve-container.yaml` | `workflow_call` | Resolve the Arch Linux container image for a requested pacman snapshot. |
 
@@ -271,7 +147,6 @@ This workflow is intended for fast repository configuration validation. Release/
 - **Purpose**: Manages device connectivity and command routing, and owns the full device-setup domain merged from the former `feral-setupd` (SoftAP provisioning, captive portal, OTA gate, on-screen setup narration, claiming, factory reset, log upload, LAN hub)
 - **Language**: Go
 - **Dependencies**: WebSocket, HTTP, CDP, NetworkManager (`nmcli`)
-- **Build Output**: `feral-controld-{version}-x86_64.pkg.tar.zst`
 
 #### 2. Monitoring Layer
 

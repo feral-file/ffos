@@ -193,15 +193,15 @@ log_info "Total file size to download: $TOTAL_SIZE bytes"
 #   - growth of @ota_new: 3.5 ISO sizes. rsync runs without --inplace, so
 #     every changed file is written as a full new copy beside the snapshot's
 #     shared one, and the sfs is xz-compressed while btrfs stores zstd. The
-#     image workflows' disk budget for the offline cache (build-image-to-cf.yml
-#     and its two siblings, offlineCache.maxDiskBytes comment) counts
+#     image workflow's disk budget for the offline cache
+#     (build-image-to-cf.yml, offlineCache.maxDiskBytes comment) counts
 #     @ota_new at 3.4 GB for a 1.06 GB ISO; keep the two in step;
 #   - 128 MiB for the boot image extracted into $TMP_DIR at step 7;
 #   - a reserve of 5% of the filesystem, so that, if the growth estimate
 #     holds, usage stays under the watchdog's 95% disk-critical line
-#     (DISK_CRITICAL_THRESHOLD in ffos-user's feral-watchdog/disk.go) for the
-#     whole update. A watchdog that predates the update gate (ffos-user,
-#     ffos#124) would otherwise reboot this update at its peak, and the
+#     (DISK_CRITICAL_THRESHOLD in components/feral-watchdog/disk.go) for the
+#     whole update. A watchdog that predates the update gate
+#     (ffos#124) would otherwise reboot this update at its peak, and the
 #     post-update root would start inside ffos-user#255's reboot loop. Keep
 #     the two in step.
 #
@@ -383,8 +383,8 @@ log_progress "85" "Installing update to new snapshot..."
 # ALLOWLIST-BY-EXCEPTION, not an exhaustive account of what persists: anything
 # new under ~/.cache that must not survive an update has to be added there.
 #
-# Must stay true: offlineCache.rootDir (set in the ffos image-build workflows,
-# defaulted in ffos-user's offlinecache/bootstrap.go) has to live UNDER
+# Must stay true: offlineCache.rootDir (set in the image workflow, defaulted
+# in components/feral-controld/offlinecache/bootstrap.go) has to live UNDER
 # /home/feralfile/.cache. Moving it elsewhere restores the wipe, and the symptom
 # is silence — so scripts/verify.sh pins both halves of that invariant in CI.
 # Factory reset still clears the cache as intended — factory_reset.sh restores
