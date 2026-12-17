@@ -6,10 +6,11 @@ package mediahealth
 // the viewport after a settle, and classifies the frame: a known-bad
 // fingerprint (an error page that paints fine), a blank frame (confirmed by a
 // second, longer render), or a real render. Its verdicts are stored under the
-// record's `l1` sub-record and shown to the app as `suspect`; they are NEVER a
-// hint and NEVER count toward display rejection — a blank frame is weaker
-// evidence than a byte-level failure, and a false blank hides real art, the
-// worst outcome here.
+// record's `l1` sub-record and shown to the app as `suspect`; unless
+// mediaHealth.renderConclusive is set, they are NEVER a hint and NEVER count
+// toward display rejection — a blank frame is weaker evidence than a
+// byte-level failure, and a false blank hides real art, the worst outcome
+// here.
 //
 // The port keeps ff-indexer-v2's classifier contract (internal/media/probe,
 // internal/media/phash): the same pHash algorithm (goimagehash's

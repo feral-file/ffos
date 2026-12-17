@@ -201,8 +201,8 @@ Since the setupd merge, the on-screen setup state is owned by `feral-controld`. 
 | :- | :- |
 | `softap_qr` | SoftAP provisioning QR: join `FF1-<device_id>` and open the captive portal (offline unprovisioned, escape-policy raises, or app-triggered `startWifiSetup`). |
 | `joining` / `join_failed` | Joining the chosen Wi-Fi network / join failed, AP re-raised for retry. |
-| `connecting` | Neutral provisioned-device connectivity narration (boot hedge, offline retry, recheck blink). Extension state: controld downgrades it for players that predate it. |
-| `setup_error` | Persistent provisioning failure (setup AP repeatedly failing to start or release); retries continue underneath. Extension state with the same downgrade behavior. |
+| `connecting` | Neutral provisioned-device connectivity narration (boot hedge, offline retry, recheck blink). |
+| `setup_error` | Persistent provisioning failure (setup AP repeatedly failing to start or release); retries continue underneath. |
 | `updating` | Firmware update in progress (replaces `SystemUpgrade`). |
 | `claim_qr` | Pairing/claim QR shown; network connected and up to date (replaces the pairing `QRCode`). |
 | `ready` / `hidden` | Claimed; artwork playback (replaces `WebApp`). |

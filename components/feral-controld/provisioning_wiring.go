@@ -398,8 +398,7 @@ func (n *setupNotifier) OnStateChange(s provisioning.State, d provisioning.Detai
 				n.ui.Hide()
 			}
 		case provisioning.ReasonAPRecheck:
-			// The recheck blink narrates on BOTH claim states, with the hide
-			// downgrade (see setupNarrationUI.ShowConnectingOrHide).
+			// The recheck blink narrates on BOTH claim states.
 			n.narrating = true
 			n.ui.ShowConnectingOrHide(n.withIdentity(d.Message))
 		case provisioning.ReasonBootOffline,
@@ -419,8 +418,6 @@ func (n *setupNotifier) OnStateChange(s provisioning.State, d provisioning.Detai
 			// is painted in the ~1s between CDP connect and the first online
 			// confirmation, and the previously borrowed join_failed screen
 			// flashed a false "Couldn't connect" title on every boot.
-			// ShowConnecting downgrades itself to join_failed on player
-			// bundles that predate the state (see setupui.ShowConnecting).
 			n.narrating = true
 			n.ui.ShowConnecting(n.withIdentity(d.Message))
 		default:

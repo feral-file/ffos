@@ -144,7 +144,7 @@ func (s *Service) trySend(ctx context.Context, req map[string]any) error {
 	err := s.sender.SetOverlay(ctx, "setup", state, fields)
 	var refusal *playerlink.RemoteError
 	if fields["passive"] == true && errors.As(err, &refusal) && refusal.Code == "invalid_params" {
-		// Older hosts retain the full setup UI until their package is updated.
+		// A player that refuses `passive` still gets the full setup UI.
 		delete(fields, "passive")
 		err = s.sender.SetOverlay(ctx, "setup", state, fields)
 	}
