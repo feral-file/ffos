@@ -57,7 +57,8 @@ reads there. Why these numbers: at 10,000 items, 16 MiB fits 99.3% of the
 feed's playlists by average item size (12 MiB fits 92%), and 16 MiB is also
 where controld's URL fetch and signature check stop.
 
-A document over what a released player accepted (1 MiB or 4,096 items) is
+A document over what a released player accepted (1 MiB, 4,096 items, or a
+`data:` source over 16 KiB) is
 saved in the reference layout (`include/ff/store.hpp`): the state row holds
 its digest and the document is written once, to its own table. A state change
 then writes a few kilobytes at any playlist size. The row a released player

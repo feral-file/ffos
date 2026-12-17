@@ -143,7 +143,11 @@ void MediaClient::start(int cached_fd) {
     send_media(
         socket_,
         {{"method", "initialize"},
-         {"source", source_override_.empty() ? occurrence_.item["source"] : Json(source_override_)},
+         // The worker reads local and inline media from the descriptor; a
+         // data: URL would not fit a packet.
+         {"source", !source_override_.empty() ? Json(source_override_)
+                    : occurrence_.item["source"].get_ref<const std::string&>().starts_with("data:") ? Json("data:")
+                    : occurrence_.item["source"]},
          {"rasterImage", native_raster(occurrence_.item)},
          {"httpUserAgent", user_agent_},
          {"width", bounds.width},

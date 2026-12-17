@@ -51,7 +51,8 @@ The host never claims to survive its own death or a wedged shared GPU.
 ## Presentation and isolation
 
 Software loads at its original top-level URL, with ordinary browser TLS, origin,
-CSP and frame policies. Artwork navigation cannot replace the command server,
+CSP and frame policies. A `data:` source is the exception: its bytes are served
+to it at a random `*.localhost` origin of its own. Artwork navigation cannot replace the command server,
 database or native device UI. Popups, downloads, context menus and permissions
 are denied. Artist pages receive no injected label, cursor or control bridge.
 Remote debugging is an optional diagnostic path and is not product control.

@@ -252,6 +252,63 @@ int main() {
       check(ff::frame(greeting).size() < 4 * 1024 * 1024 && greeting["result"]["snapshot"].contains("playlistRef"),
             "a version 1 hello stays readable too");
     }
+    {
+      // A fully on-chain work arrives whole in its data: source, and only the
+      // document bounds it (feral-file/feral-file#3587).
+      const auto carried = [](size_t bytes) { return "data:text/html;base64," + std::string(bytes, 'A'); };
+      const auto mixed = [&](const std::string& id, size_t bytes) {
+        auto list = playlist(id, 3);
+        list["items"][1]["source"] = carried(bytes);
+        return list;
+      };
+      const auto file = (directory / "carried.sqlite").string();
+      {
+        ff::Store store(file); ff::Playback p(store); p.tick(1000, 1000);
+        ff::Protocol wire(p);
+        ff::Connection modern; hello(wire, modern, {2, 1});
+        p.command("playback.replace", {{"playlist", playlist("before", 3)}}); present(p);
+        const auto released = text_of(file, "SELECT document FROM state");
+        check(cast(wire, modern, p, mixed("onchain", 20 * 1024), "small").contains("result") && p.desired()->index == 0,
+              "a list holding a 20 KB on-chain work is accepted with its neighbours");
+        check(text_of(file, "SELECT document FROM state") == released, "the row a released player reads keeps the cast it can play");
+        check(text_of(file, "SELECT released FROM state_refs") != ff::sha256_hex(released),
+              "a released player that knows references is told not to use them");
+        const auto large = mixed("large", 15 * 1024 * 1024);
+        check(cast(wire, modern, p, large, "large").contains("result"), "a work up to the document limit is accepted");
+        check(refused(p, mixed("over", ff::max_playlist_bytes), "Playlist exceeds 16 MiB"), "the document limit still bounds the work");
+        present(p); p.command("playback.select", {{"index", 1}}); present(p);
+        check(p.visible()->item["source"] == carried(15 * 1024 * 1024), "the work on screen keeps its whole source");
+        // Read about once a second while it plays, and after every command.
+        const auto snapshot = p.snapshot(true);
+        check(snapshot.dump().size() < 64 * 1024 && snapshot["presented"]["item"]["source"] == "data:text/html;base64," &&
+                  snapshot["presented"]["item"]["id"] == "large-1",
+              "a snapshot names the work without repeating its bytes");
+        const auto history = p.command("history.list", ff::Json::object());
+        check(history["records"].size() == 2 && history["incomplete"] == true &&
+                  history["records"][1]["item"]["id"] == "before-0",
+              "a carried work is left out of history without evicting the rest");
+        p.command("playback.pause", {{"paused", true}});
+      }
+      {
+        ff::Store store(file); ff::Playback p(store);
+        check(p.document(p.state()["playlist"])["id"] == "large" && p.desired() && p.desired()->index == 1 && p.state()["paused"] == true,
+              "a carried work is restored after a restart");
+        check(p.command("history.list", ff::Json::object())["incomplete"] == true, "history still reports the gap after a restart");
+        p.command("playback.replace", {{"playlist", playlist("after", 3)}});
+        check(text_of(file, "SELECT count(*) FROM state_refs") == "0", "an ordinary cast returns to the released layout");
+      }
+      ff::Store store((directory / "bounds.sqlite").string()); ff::Playback p(store); p.tick(1000, 1000);
+      auto list = playlist("url", 3);
+      list["items"][1]["source"] = "https://example.org/" + std::string(ff::max_source_url_bytes, 'x');
+      bool url_refused = false;
+      try { p.command("playback.replace", {{"playlist", list}}); } catch (const ff::Error&) { url_refused = true; }
+      check(url_refused, "an ordinary URL keeps its 16 KiB limit");
+      list = mixed("note", 20 * 1024);
+      list["items"][1]["note"] = std::string(ff::max_item_bytes, 'x');
+      check(refused(p, list, "Artwork item exceeds 64 KiB"), "the rest of a carried work's item keeps the item limit");
+      list = playlist("title", 3); list["items"][0]["title"] = std::string(5000, 'x');
+      check(refused(p, list, "Invalid text field: title"), "other fields keep their limits");
+    }
     std::filesystem::remove_all(directory);
     std::cout << "large playlist checks: " << checks << "\n";
     return 0;

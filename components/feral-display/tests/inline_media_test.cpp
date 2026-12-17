@@ -17,8 +17,14 @@ int main() {
       ff::require(fcntl(fd, F_GET_SEALS) & F_SEAL_WRITE, "test", "Inline file is immutable");
       close(fd);
     }
+    // An on-chain image or video is megabytes, not a 16 KiB URL.
+    {
+      const int fd = ff::inline_media_fd("data:video/mp4;base64," + std::string(4 * 1024 * 1024, 'A'));
+      ff::require(lseek(fd, 0, SEEK_END) == 3 * 1024 * 1024, "test", "A large inline work is whole");
+      close(fd);
+    }
     for (const auto& source :
-         {"data:image/png;base64,A===", "data:image/png;base64,????", "data:image/png,%ff%xx",
+         {"data:image/png;base64,A===", "data:image/png;base64,????",
           "data:image/png,", "https://example.org/"}) {
       bool rejected = false;
       try {

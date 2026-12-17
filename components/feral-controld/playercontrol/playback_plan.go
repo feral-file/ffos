@@ -70,7 +70,16 @@ func attachPlaybackPlan(params, playlist map[string]any, original *commands.Orig
 			return
 		}
 		work, err := json.Marshal(plan.Items[i])
-		if err != nil || len(body)+len(work)+16 > 64<<10 {
+		if err != nil {
+			return
+		}
+		// The player bounds an item without the work a large data: source
+		// carries (feral-file/feral-file#3587); the total below still counts it.
+		bounded := len(body)
+		if source, _ := item["source"].(string); len(source) > 16<<10 && strings.HasPrefix(source, "data:") {
+			bounded -= len(source)
+		}
+		if bounded+len(work)+16 > 64<<10 {
 			return
 		}
 		total += len(body) + len(work) + 17

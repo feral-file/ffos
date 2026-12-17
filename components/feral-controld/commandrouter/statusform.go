@@ -218,7 +218,8 @@ func (h *handler) handleGetPlaylistItems(ctx context.Context, command commands.C
 			return nil, err
 		}
 		// Always at least one entry, so a caller advancing by len(items)
-		// makes progress; the player bounds one item at 64 KiB.
+		// makes progress; the player bounds one item, without its source, at
+		// 64 KiB.
 		if len(page) > 0 && size+len(encoded) > playlistItemsPageBytes {
 			break
 		}

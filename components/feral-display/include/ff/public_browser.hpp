@@ -129,6 +129,9 @@ class PublicBrowser {
   std::string bundle_prefix_, resources_ = "/usr/share/feral-display/renderers";
   uint64_t configured_revision_ = 0, configuration_frame_ = 0;
   bool bundled_request(const Json&, const std::string&);
+  // `http://<random>.localhost/` for a work carried in a data: URL, or empty.
+  std::string work_origin_;
+  bool work_request(const Json&, const std::string&);
   std::string bundle_root_;
   std::shared_ptr<CacheInbox> cache_ = std::make_shared<CacheInbox>();
   uint64_t compositor_gpu_passes_ = 0;

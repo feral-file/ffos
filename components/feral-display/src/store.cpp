@@ -81,13 +81,16 @@ std::string Store::released_row_digest() {
   }
   return *released_row_digest_;
 }
+namespace {
+const std::string carried_work_prefix = "data:";
+}
 Json Store::load() {
   const auto released = one_text(db_, "SELECT document FROM state WHERE id=1");
   released_row_digest_ = released ? sha256_hex(*released) : std::string();
   const auto references = one_text(db_, "SELECT document FROM state_refs WHERE id=1");
   if (references) {
     const auto beside = one_text(db_, "SELECT released FROM state_refs WHERE id=1");
-    if (beside && *beside == *released_row_digest_) {
+    if (beside && (*beside == *released_row_digest_ || *beside == carried_work_prefix + *released_row_digest_)) {
       references_ = true;
       stored_.clear();
       sqlite3_stmt* raw = nullptr;
@@ -237,9 +240,9 @@ void Store::save_text(const std::string& text) {
   // if the reference layout is entered.
   released_row_digest_.reset();
 }
-void Store::save_references(const std::string& text, const std::vector<DocumentPtr>& documents) {
+void Store::save_references(const std::string& text, const std::vector<DocumentPtr>& documents, bool released_readable) {
   require(text.size() <= max_state_bytes, "storage_limit", "Persistent state exceeds 4 MiB");
-  const auto beside = released_row_digest();
+  const auto beside = (released_readable ? std::string() : carried_work_prefix) + released_row_digest();
   std::set<std::string> live;
   exec("BEGIN IMMEDIATE");
   try {
