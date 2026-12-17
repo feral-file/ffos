@@ -81,20 +81,17 @@ type PlayerStatus struct {
 	// combination reads past the rest, the same way it already ignores any
 	// other field it does not need. Nil (omitted) when nothing is showing.
 	Overlay *Overlay `json:"overlay,omitempty"`
-	// Outcomes is the player's per-item play-outcome ring under the
-	// mediaHealth v1 contract (feral-file/ffos-user#392): failures and
+	// Outcomes is how the player's recent plays ended, failures and
 	// successes, drained by the playback observer into the device's media
-	// observation store. Absent on a player without the contract. Stripped
+	// observation store. Absent on a player that does not report them. Stripped
 	// from the player_status notification by lightweightPlayerStatus — the
 	// digested per-item verdicts (MediaHealth below) are what controllers
 	// get.
 	Outcomes *mediahealth.Outcomes `json:"outcomes,omitempty"`
-	// SkippedIndices is the player's own report, under the same contract,
-	// of the item indices it is currently resolving past because of a
-	// hint — the one fact only the player knows (which hint map it
-	// holds). Absent on a player without the contract. Stripped from the
-	// notification like Outcomes; it reaches controllers digested, as
-	// MediaHealth[i].skipped.
+	// SkippedIndices is the player's own report of the Items indices it is
+	// passing over because their source is in the broken set it holds. nil on
+	// a player that cannot skip. Stripped from the notification like
+	// Outcomes; it reaches controllers digested, as MediaHealth[i].skipped.
 	SkippedIndices []int `json:"skippedIndices,omitempty"`
 	// MediaHealth is controld-owned, same contract as SignatureStatus and
 	// Overlay (the player never sends it; whatever arrived is dropped): one
@@ -877,7 +874,7 @@ func (s *poller) lightweightPlayerStatus(playerStatus *PlayerStatus) *PlayerStat
 	// internal implementation detail of this daemon — it must not leak onto
 	// the relayer-facing player_status payload.
 	playerStatus.Stamp = nil
-	// The raw outcome ring carries item sources and is an input to the media
+	// The raw play list carries item sources and is an input to the media
 	// observation store, not a controller surface: MediaHealth (set by
 	// annotateMediaHealth) is the digested, source-free form that ships.
 	playerStatus.Outcomes = nil

@@ -638,10 +638,6 @@ func TestRefreshLeavesAnUnknownRatingAloneWhenTheSourceIsUnresolvable(t *testing
 	}
 }
 
-func (*authoritySpyScheduler) SetHintSource(playlistschedule.HintSource) {}
-
-func (*legacySourceScheduler) SetHintSource(playlistschedule.HintSource) {}
-
 // retainedSourceScheduler stands in for the real scheduler's
 // SetRefreshSource/RefreshSource slot (feralfile-bot F1 on PR #454, second
 // review, 2026-11-10 14:15): Source() reports zero — exactly what
@@ -675,7 +671,6 @@ func (s *retainedSourceScheduler) Prepare(p *dp1.Playlist) *dp1.Playlist { retur
 func (s *retainedSourceScheduler) PrepareWithSource(p *dp1.Playlist, _ playlistschedule.Source) *dp1.Playlist {
 	return p
 }
-func (*retainedSourceScheduler) SetHintSource(playlistschedule.HintSource) {}
 
 // newRecastStatusRefresher builds a refresher whose player status looks
 // exactly like what recastForMode's internal re-display leaves behind: a static

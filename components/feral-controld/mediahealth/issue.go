@@ -34,15 +34,12 @@ const (
 	// IssueAccessDenied: 401/403/407 to the probe — possibly the probe's
 	// identity rather than the work; playback decides.
 	IssueAccessDenied Issue = "access_denied"
-	// IssuePlayFailed: one counted failed play (from the player's ring or
-	// the kiosk observer), not yet the two a verdict needs.
+	// IssuePlayFailed: one counted failed play (not yet the two a verdict needs).
 	IssuePlayFailed Issue = "play_failed"
 )
 
 // probeSide reports whether an issue came from the probe (as opposed to a
-// play): those are cleared by the kiosk serving the document (a 2xx seen
-// by the navigation observer) — the kiosk's own evidence wins over the
-// probe's.
+// play): those are cleared by an answer to a later probe.
 func (i Issue) probeSide() bool {
 	switch i {
 	case IssueNoAnswer, IssueDNS, IssueServerError, IssueRateLimited, IssueAccessDenied:

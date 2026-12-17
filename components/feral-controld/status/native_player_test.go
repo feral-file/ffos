@@ -377,3 +377,32 @@ func TestNativePlanProvenanceFollowsPresentedDocumentAndPeer(t *testing.T) {
 		require.Nil(t, got.Playlist.Original)
 	}
 }
+
+// Skipped indices count in Items, so they follow the play order, and they
+// belong to the current cast only. nil is a player that cannot skip.
+func TestNativeStatusReportsSkippedIndicesInItemOrder(t *testing.T) {
+	document := json.RawMessage(`{"dpVersion":"1.0.0","id":"p","title":"t","items":[{"id":"a","source":"https://example.org/a"},{"id":"b","source":"https://example.org/b"},{"id":"c","source":"https://example.org/c"}]}`)
+	owns, foreign := true, false
+	for _, tc := range []struct {
+		name          string
+		shuffle       bool
+		owns          *bool
+		skipped, want []int
+	}{
+		{"document order", false, &owns, []int{0, 2}, []int{0, 2}},
+		{"play order", true, &owns, []int{0, 2}, []int{0, 1}},
+		{"nothing skipped", true, &owns, []int{}, []int{}},
+		{"outgoing work of an older cast", true, &foreign, []int{0, 2}, []int{}},
+		{"player without the capability", true, &owns, nil, nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			snapshot := nativeSnapshot()
+			snapshot.Shuffle, snapshot.Order, snapshot.PresentedOwnsCast = tc.shuffle, []int{2, 0, 1}, tc.owns
+			snapshot.Playlist, snapshot.PresentedPlaylist, snapshot.SkippedIndices = document, document, tc.skipped
+			snapshot.Selected.Index, snapshot.Presented.Index = 1, 1
+			got, err := NativePlayerStatus(snapshot)
+			require.NoError(t, err)
+			require.Equal(t, tc.want, got.SkippedIndices)
+		})
+	}
+}

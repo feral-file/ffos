@@ -4,8 +4,16 @@
 #include <functional>
 #include <optional>
 #include <set>
+#include <unordered_set>
 
 namespace ff {
+// Why a failure is the artwork's own and not this device's. `stage` uses
+// controld's play-stage names: "detect" with the HTTP status the source
+// refused the work with, or "decode" for bytes of no known media format. Empty: the device, the
+// network, or unknown.
+struct SourceFault {
+  std::string stage, code;
+};
 struct Occurrence {
   std::string id;
   Json item;
@@ -85,7 +93,9 @@ class Playback {
   void presented(const std::string& occurrence);
   void composed(const std::string& occurrence, uint64_t display_revision,
                 const Json* transition_stage = nullptr);
-  void failed(const std::string& occurrence, std::string reason);
+  // `fault` is set only where the failure is known to be the artwork's own
+  // (see SourceFault). Left out, the failure never counts against the work.
+  void failed(const std::string& occurrence, std::string reason, SourceFault fault = {});
   void ended(const std::string& occurrence);
   const std::optional<Occurrence>& desired() const { return selected_; }
   const std::optional<Occurrence>& visible() const { return presented_; }
@@ -202,7 +212,19 @@ class Playback {
   // Retry budget belongs to one selection, not one renderer. Short-lived
   // successful frames cannot hide a crash loop by replenishing it.
   std::set<int> exhausted_items_;
+  // Sources controld has concluded broken (brokenSources.set), keyed by item
+  // source so the set holds for whatever list is selected next. Never saved:
+  // a restarted player passes over nothing until controld sends it again.
+  std::unordered_set<std::string> broken_sources_;
   unsigned recovery_attempt_ = 0;
+  // Set when any failure since clear_recovery() was not the artwork's own.
+  bool recovery_device_fault_ = false;
+  // How recent plays ended, for controld's verdicts (snapshot playOutcomes):
+  // one entry per work that presented or whose retries ran out. Memory only.
+  static constexpr size_t play_outcome_limit = 32, play_outcome_source_limit = 4096;
+  Json play_outcomes_ = Json::array();
+  uint64_t play_outcome_sequence_ = 0;
+  void record_play(bool ok, const SourceFault& fault = {});
   int64_t recovery_at_ = 0;
   std::string recovery_error_, recovery_occurrence_;
   // Every playlist document the state refers to, held once (documents.hpp).
@@ -230,6 +252,15 @@ class Playback {
   void finish_offline_capture(bool restore_selection);
   void persist(Json next);
   void select(bool recovering = false, bool skipping_failure = false);
+  bool broken(const Json& item) const;
+  // Whether playback passes over the broken items of `items`: not in repeat
+  // one, and not when no other item could play instead.
+  bool passes_broken(const Json& items, const Json& state) const;
+  std::vector<int> play_order(const Json& state) const;
+  // Where a selection of `index` lands: the next item in play order that is
+  // not broken, or `index` itself when there is none to move to.
+  int landing(int index, const Json& state, bool backward = false) const;
+  Json skipped_indices() const;
   bool showing(int index) const;
   static bool same_publisher_item(const Json& a, const Json& b);
   bool adopt_presented();

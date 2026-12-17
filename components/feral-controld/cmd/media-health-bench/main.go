@@ -4,7 +4,7 @@
 //
 // It runs the same mediahealth.Prober the daemon runs, over the same guarded
 // fetcher, against a temporary store, and prints: pass wall-clock, per-item
-// latency, verdict counts by category, the hint payload size, and the store
+// latency, verdict counts by category, the size of the broken set sent to the player, and the store
 // file size. Run it on the device or anywhere with the wall's network view:
 //
 //	go run ./cmd/media-health-bench -playlist https://feed.example/wall.json
@@ -100,10 +100,10 @@ func main() {
 		report(pass, elapsed, results)
 	}
 
-	hints, err := store.Hints(sources, time.Now())
+	broken, err := store.Broken(time.Now())
 	if err == nil {
-		raw, _ := json.Marshal(hints)
-		fmt.Printf("hint payload: %d broken items, %d bytes\n", len(hints), len(raw))
+		raw, _ := json.Marshal(broken)
+		fmt.Printf("broken set: %d sources, %d bytes\n", len(broken), len(raw))
 	}
 	if info, err := os.Stat(storePath); err == nil {
 		n, _ := store.Count()

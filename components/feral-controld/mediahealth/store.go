@@ -9,6 +9,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
+	"net/url"
 	"os"
 	"path/filepath"
 	"slices"
@@ -28,7 +30,7 @@ import (
 // Why bbolt: the store is PERMANENT (it survives reboot and, through the
 // best-effort OTA carry, full-image updates; only a factory reset clears it)
 // and UNBOUNDED by count — a collector wall can hold hundreds of
-// thousands of works over the years. The hint path needs one point read per
+// thousands of works over the years. The display path needs one point read per
 // playlist item on every display request, and the status path the same on every poll,
 // which a B+tree over an mmap answers in microseconds without loading
 // anything at startup. Per-record JSON files (the offline cache's shape) or
@@ -78,6 +80,12 @@ type Store struct {
 	servedByMu sync.RWMutex
 	servedBy   map[string]map[string]string
 
+	// brokenMu guards brokenSources, the sources whose record says broken,
+	// so the set the player skips (Broken) never scans the records. Memory is
+	// bounded by the broken sources, not by the store.
+	brokenMu      sync.Mutex
+	brokenSources map[string]struct{}
+
 	// learnedMu guards learned: the promoted known-bad fingerprints
 	// (fingerprints.go), mirrored from bucketFingerprints.
 	learnedMu sync.RWMutex
@@ -119,6 +127,9 @@ var (
 	// with a fallback are mirrored in memory (Store.servedBy).
 	bucketServedBy = []byte("servedBy")
 	metaSchemaKey  = []byte("schema")
+	// metaPlaysKey marks a store whose plays were all counted by this release's
+	// rules (forgetOldPlays).
+	metaPlaysKey = []byte("plays")
 )
 
 // schemaVersion is the bucket layout version, distinct from recordVersion.
@@ -158,6 +169,7 @@ func openStore(path string, opts Options) (*Store, error) {
 		gateways:         opts.Gateways,
 		renderConclusive: opts.RenderConclusive,
 		servedBy:         map[string]map[string]string{},
+		brokenSources:    map[string]struct{}{},
 	}
 	if s.gateways == nil {
 		s.gateways = defaultGateways
@@ -189,6 +201,12 @@ func openStore(path string, opts Options) (*Store, error) {
 	})
 	if err == nil {
 		err = s.loadServedBy()
+	}
+	if err == nil {
+		err = s.forgetOldPlays()
+	}
+	if err == nil {
+		err = s.loadBroken()
 	}
 	if err == nil {
 		err = s.loadLearned()
@@ -245,7 +263,7 @@ func (s *Store) GetMany(sources []string) (map[string]*Record, error) {
 			rec, derr := s.decode(items.Get([]byte(Key(src))))
 			if derr != nil {
 				// One unreadable record must not blank a whole playlist's
-				// hints; it reads as unknown and is logged once here.
+				// verdicts; it reads as unknown and is logged once here.
 				s.logger.Warn("media health: unreadable record skipped", zap.Error(derr))
 				continue
 			}
@@ -323,7 +341,93 @@ func (s *Store) put(tx *bolt.Tx, prev, rec *Record) error {
 	if err := recheck.Put(recheckKey(rec.dueAt(), key), []byte{}); err != nil {
 		return err
 	}
+	// Like the servedBy mirror, updated inside the transaction. A rolled-back
+	// write can only drop a source early; Broken re-reads the ones it lists.
+	s.brokenMu.Lock()
+	if rec.State == StateBroken {
+		s.brokenSources[rec.Source] = struct{}{}
+	} else {
+		delete(s.brokenSources, rec.Source)
+	}
+	s.brokenMu.Unlock()
 	return s.indexServedBy(tx, prev, rec)
+}
+
+// forgetOldPlays drops, once per store, every verdict and open failure run that
+// earlier releases built from plays. They counted failures that name no fault of
+// the work (a status that could belong to another work, a 429, one gateway's
+// refusal of content-addressed work), and a record does not say which of its
+// plays were those. The source reads unknown and is due now, so a probe settles
+// it or two plays do. What a probe concluded (L0) stands.
+func (s *Store) forgetOldPlays() error {
+	forgotten := 0
+	err := s.db.Update(func(tx *bolt.Tx) error {
+		meta := tx.Bucket(bucketMeta)
+		if meta.Get(metaPlaysKey) != nil {
+			return nil
+		}
+		var found []*Record
+		err := tx.Bucket(bucketItems).ForEach(func(_, v []byte) error {
+			if rec, derr := s.decode(v); derr == nil &&
+				(rec.Plays.ConsecutiveFail > 0 || rec.State == StateBroken && rec.Layer != LayerL0) {
+				found = append(found, rec)
+			}
+			return nil
+		})
+		if err != nil {
+			return err
+		}
+		for _, prev := range found {
+			rec := *prev
+			rec.Plays.ConsecutiveFail, rec.Plays.RunFail = 0, nil
+			if rec.State == StateBroken && rec.Layer != LayerL0 {
+				forgotten++
+				rec.State, rec.Layer, rec.Category, rec.Reason = "", "", "", ""
+				rec.HTTPStatus, rec.ConsecutiveBroken = 0, 0
+				rec.CheckedAt, rec.RecheckAfter, rec.RetryAfter = time.Time{}, time.Time{}, time.Time{}
+			}
+			if err := s.put(tx, prev, &rec); err != nil {
+				return err
+			}
+		}
+		return meta.Put(metaPlaysKey, []byte("1"))
+	})
+	if err == nil && forgotten > 0 {
+		s.logger.Info("media health: play verdicts of earlier releases were withdrawn", zap.Int("sources", forgotten))
+	}
+	return err
+}
+
+// loadBroken fills brokenSources at Open. Most records are not broken, so
+// only those that spell the state are decoded.
+func (s *Store) loadBroken() error {
+	spelled := []byte(`"state":"` + string(StateBroken) + `"`)
+	s.brokenMu.Lock()
+	defer s.brokenMu.Unlock()
+	return s.db.View(func(tx *bolt.Tx) error {
+		return tx.Bucket(bucketItems).ForEach(func(_, v []byte) error {
+			if !bytes.Contains(v, spelled) {
+				return nil
+			}
+			if rec, err := s.decode(v); err == nil && rec.State == StateBroken {
+				s.brokenSources[rec.Source] = struct{}{}
+			}
+			return nil
+		})
+	})
+}
+
+// Broken returns, sorted, every source whose broken verdict is conclusive at
+// now (Record.Conclusive).
+func (s *Store) Broken(now time.Time) ([]string, error) {
+	s.brokenMu.Lock()
+	sources := slices.Sorted(maps.Keys(s.brokenSources))
+	s.brokenMu.Unlock()
+	records, err := s.GetMany(sources)
+	if err != nil {
+		return nil, err
+	}
+	return slices.DeleteFunc(sources, func(source string) bool { return !records[source].Conclusive(now) }), nil
 }
 
 // servedBySep separates a route from the source that needs it in a
@@ -629,6 +733,29 @@ func (s *Store) routeOriginLocked(route, rawURL, referrer string) string {
 		}
 	}
 	return origin
+}
+
+// playerQueryParams are the query keys the player appends to a source when it
+// mounts an embed (`display_mode` carries the display settings to the work).
+var playerQueryParams = map[string]bool{"display_mode": true}
+
+// navigationKey is a URL without its fragment and without the player's own
+// query params, in canonical query order so both sides compare equal
+// whatever their original encoding.
+func navigationKey(raw string) string {
+	u, err := url.Parse(raw)
+	if err != nil || u.Host == "" {
+		return ""
+	}
+	u.Fragment = ""
+	if u.RawQuery != "" {
+		q := u.Query()
+		for k := range playerQueryParams {
+			q.Del(k)
+		}
+		u.RawQuery = q.Encode()
+	}
+	return u.String()
 }
 
 // servedByIdentities are the bucketServedBy keys one source is indexed
@@ -1064,23 +1191,24 @@ func transientDetail(res ProbeResult) string {
 // ApplyOutcome folds one player-reported outcome into source's record.
 // count says whether a failing outcome may advance the corroboration
 // counters: the Service passes false while the device's own connectivity
-// verdict is offline or unknown, and for every failing entry after the
-// first of one play (Service.samePlay) — the player reports several stages
-// per attempt and retries in place, and one attempt must not corroborate
-// itself.
+// verdict is offline or unknown. A play is one entry however often the player
+// retried it, so every counted failure is a play of its own.
 //
 // Rules (the corroboration contract):
 //   - kind ok    → State ok, Layer play, recheck in RecheckOK; consecutive
 //     fail reset. A play success is the strongest positive evidence and
 //     heals a broken verdict — whatever count says: a work that rendered
 //     (from cache, from a LAN origin) rendered.
-//   - kind skip  → Plays.Skipped only.
-//   - kind fail, device-local (deviceLocal: webgl, or detect/network) or
-//     count=false → Plays.LastFail only; never a verdict and never a count.
+//   - kind fail, stage other or count=false → Plays.LastFail only; never a verdict and never a count.
 //   - kind fail, otherwise → Plays.Fail and ConsecutiveFail advance. The
 //     record becomes broken (Layer play) when ConsecutiveFail reaches 2 —
 //     two distinct plays — or when an L0 broken verdict is already standing
 //     (corroborated either way). A single failure is recorded, not concluded.
+//   - a refusal of a content-addressed source advances Plays.Fail only: it
+//     is one gateway's answer, and another may serve the same content. The
+//     record becomes due and the probe decides. The probe asks the other
+//     gateways on a 404 or 410 alone, so a work refused with any other
+//     status, such as a 403, is never concluded and never skipped.
 func (s *Store) ApplyOutcome(o Outcome, count bool) (*Record, error) {
 	if err := s.checkDisk(); err != nil {
 		return nil, err
@@ -1092,16 +1220,13 @@ func (s *Store) ApplyOutcome(o Outcome, count bool) (*Record, error) {
 	// surviving player page — the whole ring drained again by a fresh
 	// process with no cursor — re-applies nothing. In-process dedup
 	// (Drainer) is not enough: it let a restart turn one failed play into
-	// a corroborated broken verdict (PR #438 review, round 4, F15). The
-	// inferred fallback (no seq) carries no identity and is bounded by
-	// the service's once-per-mount rule instead.
+	// a corroborated broken verdict (PR #438 review, round 4, F15).
 	var digest string
 	if o.Seq > 0 {
 		digest = outcomeDigest(o)
 	}
 	var out *Record
-	// learn: a wall frame rendered over an open definite absence, or over
-	// the kiosk's own failed document answer (errorPage) — the gateway's
+	// learn: a wall frame rendered over an open definite absence — the gateway's
 	// error page (learnErrorPage). Set inside the batch (reset on a
 	// retry), acted on after it commits.
 	var learn bool
@@ -1126,7 +1251,7 @@ func (s *Store) ApplyOutcome(o Outcome, count bool) (*Record, error) {
 		}
 		mutate := outcomeMutation(o, count, s.contentAddressed(o.Source), s.renderConclusive, now)
 		rec, err := s.applyTx(tx, o.Source, func(rec *Record, existed bool) bool {
-			if o.frame != nil && o.Kind == OutcomeOK && (o.errorPage || rec.learnableErrorPage(outcomeTime(o, now))) {
+			if o.frame != nil && o.Kind == OutcomeOK && rec.learnableErrorPage(outcomeTime(o, now)) {
 				learn = true
 			}
 			wrote := mutate(rec, existed)
@@ -1166,24 +1291,24 @@ func (s *Store) ApplyOutcome(o Outcome, count bool) (*Record, error) {
 // applied, in order, under bucketMeta.
 var metaConsumedKey = []byte("consumed")
 
-// consumedCap is four rings' worth: the player keeps 64 entries, so a
-// restart can never show an entry older than the ring that is remembered
+// consumedCap is many lists' worth: the player keeps 32 plays, so a
+// restart can never show an entry older than the digests remembered
 // here, whatever was applied in between.
 const consumedCap = 256
 
 // outcomeDigest is the stored identity of one ring entry: the same fields
-// the Drainer keys on (seq, source, kind, stage, attempt, at), hashed so
+// the Drainer keys on (seq, source, kind, stage, at), hashed so
 // the consumed ring holds no source URLs.
 func outcomeDigest(o Outcome) string {
 	id := identityOf(o)
-	sum := sha256.Sum256([]byte(fmt.Sprintf("%d\x00%s\x00%s\x00%s\x00%d\x00%s", id.Seq, id.Source, id.Kind, id.Stage, id.Attempt, id.At)))
+	sum := sha256.Sum256([]byte(fmt.Sprintf("%d\x00%s\x00%s\x00%s\x00%s", id.Seq, id.Source, id.Kind, id.Stage, id.At)))
 	return hex.EncodeToString(sum[:16])
 }
 
 // outcomeMutation is the record update one play outcome applies.
 //
 // The outcome is dated by the player's own timestamp (Outcome.At), not by
-// the drain: the ring is retained by the page, and a daemon restart drains
+// the drain: the list is kept by the player, and a daemon restart drains
 // entries that may predate a verdict written since (an L0 probe at 12:00,
 // then two failed plays from 11:00 drained at 12:05). An outcome older
 // than the record's current verdict (CheckedAt) is stale: it still counts
@@ -1210,20 +1335,6 @@ func outcomeMutation(o Outcome, count, contentAddressed, renderConclusive bool, 
 				Verdict: RenderVerdict(o.Code), PHash: fmt.Sprintf("%016x", o.frame.PHash),
 				Variance: o.frame.Variance, Label: o.frame.Label, Clipped: o.frame.Clipped, At: at,
 			}
-			if o.errorPage {
-				// The kiosk's own document answer of this mount failed
-				// (frame.MainStatus): the frame is that error page, not
-				// the work — no evidence, as an L1 render whose main
-				// document was not 2xx. Recorded as stalled (so the next
-				// play is captured again; an ok would rest the source for
-				// WallRecheckOK), it neither heals the record nor counts:
-				// the play's failure — the GET itself, or the stage before
-				// it — is already counted (office FF1, 2026-11-10: a frame
-				// of nftstorage.link's 504 page healed a work to ok).
-				rec.Wall.Verdict = RenderStalled
-				rec.Wall.MainStatus = o.frame.MainStatus
-				return true
-			}
 		}
 		switch o.Kind {
 		case OutcomeOK:
@@ -1235,19 +1346,8 @@ func outcomeMutation(o Outcome, count, contentAddressed, renderConclusive bool, 
 				// What the player mounted the item as — a fact about the
 				// item whatever the play's outcome, and what makes an
 				// untyped record (L0 refused or transient) an HTML work the
-				// wall capture and L1 may judge. Recorded for an error
-				// page's ready too: without it a work whose first play
-				// showed an error page was never captured, so the frame
-				// could not be learned (office FF1 learn test, 2026-11-10).
+				// wall capture and L1 may judge.
 				rec.MediaType = o.MediaType
-			}
-			if o.errorPage {
-				// The embed showed the error page the content-type check
-				// already reported: not a success, and it must not erase the
-				// failure run before it. Without this, a work refused with
-				// 429 on every play (12 plays on the office FF1) reset its
-				// own run each time and was never marked broken.
-				return true
 			}
 			rec.Plays.OK++
 			rec.Plays.LastOKAt = laterOf(rec.Plays.LastOKAt, at)
@@ -1266,10 +1366,9 @@ func outcomeMutation(o Outcome, count, contentAddressed, renderConclusive bool, 
 				// for an iframe ready too: it cannot heal a verdict, but it
 				// does reset the run (the next failure counts from one), and
 				// an issue kept past that never cleared at all — no probe
-				// answer or kiosk 200 clears a play issue, and the verdict
-				// at two can no longer come. PENDING #37 showed play_failed
-				// through ten good plays (office FF1, 2026-11-09). An error
-				// page's ready returned above and keeps the run and issue.
+				// answer clears a play issue, and the verdict at two can no
+				// longer come. PENDING #37 showed play_failed through ten
+				// good plays (office FF1, 2026-11-09).
 				rec.clearIssue()
 			}
 			if !readyIsEvidence(o) {
@@ -1307,20 +1406,17 @@ func outcomeMutation(o Outcome, count, contentAddressed, renderConclusive bool, 
 			rec.ConsecutiveBroken = 0
 			rec.LastError, rec.LastErrorAt = "", nil
 			return true
-		case OutcomeSkip:
-			rec.Plays.Skipped++
-			return true
 		case OutcomeFail:
 			if o.Stage == StageFrame && rec.fetchRunOpen() {
-				// The play on screen is the one whose content-type check
-				// failed (a clean play's ready would have ended that run),
+				// The play on screen is the one whose document the
+				// source refused (a clean play's ready would have ended that run),
 				// so this frame is of its error page: the same play, not a
 				// second failure — and the fetch reason stands (both layers
 				// failing report the fetch one). Recorded under `wall`
 				// above; the run and LastFail are left as they are.
 				return true
 			}
-			failure := PlayFailure{Stage: o.Stage, Code: o.Code, MediaType: o.MediaType, Attempt: o.Attempt, At: at, ServedBy: rec.ServedBy}
+			failure := PlayFailure{Stage: o.Stage, Code: o.Code, MediaType: o.MediaType, At: at, ServedBy: rec.ServedBy}
 			if rec.Plays.LastFailAt == nil || !at.Before(*rec.Plays.LastFailAt) {
 				last := failure
 				rec.Plays.LastFail = &last
@@ -1329,17 +1425,8 @@ func outcomeMutation(o Outcome, count, contentAddressed, renderConclusive bool, 
 			if o.MediaType != "" {
 				rec.MediaType = o.MediaType
 			}
-			if rf := rec.Plays.RunFail; rec.Plays.ConsecutiveFail > 0 && rf != nil && !rf.Superseded &&
-				rf.Stage == StageDetect && rf.Attempt > 0 && o.Stage == StageDetect && o.Attempt == 0 &&
-				!at.Before(rf.At) && at.Sub(rf.At) <= headGetWindow {
-				// The kiosk's own GET failed too, in the refusal's play: the
-				// real fetch confirms the HEAD, so a later 2xx of the same
-				// document (a reload, a retry) must not revert it — the
-				// play keeps its one count either way (PR #450 review, F16).
-				rf.Settled = true
-			}
 			reason := outcomeReason(o)
-			if reason == "" || deviceLocal(o) || !count {
+			if reason == "" || !count {
 				// Recorded for the app and the support bundle; the source
 				// is not the thing that failed (or nothing could be told
 				// about it while the device was offline).
@@ -1351,16 +1438,19 @@ func outcomeMutation(o Outcome, count, contentAddressed, renderConclusive bool, 
 				// cannot corroborate against it.
 				return true
 			}
-			rec.Plays.ConsecutiveFail++
-			// The run's last counted failure (PlayStats.RunFail); the one
-			// before it is kept one level deep for revertHeadRefusal.
-			run := failure
-			if prev := rec.Plays.RunFail; prev != nil && rec.Plays.ConsecutiveFail > 1 {
-				p := *prev
-				p.Prev, p.Replaced = nil, nil
-				run.Prev = &p
+			// One gateway's answer: it neither concludes nor opens or advances
+			// a run, so it cannot corroborate a failure of another kind.
+			if contentAddressed && o.Stage == StageDetect {
+				if rec.State != StateBroken {
+					// Due now. A pause the host asked for (RetryAfter) stands,
+					// and so does the recorded fallback.
+					rec.RecheckAfter = at
+					rec.setIssue(IssuePlayFailed, at)
+				}
+				return true
 			}
-			rec.Plays.RunFail = &run
+			rec.Plays.ConsecutiveFail++
+			rec.Plays.RunFail = &failure // a copy of its own: LastFail took one above
 			corroborated := rec.Plays.ConsecutiveFail >= 2 ||
 				(rec.State == StateBroken && rec.Layer == LayerL0 && at.Before(rec.RecheckAfter)) ||
 				(o.Stage == StageFrame && rec.l1Negative())
@@ -1387,7 +1477,6 @@ func outcomeMutation(o Outcome, count, contentAddressed, renderConclusive bool, 
 				rec.concludeRender(reason, LayerPlay, at, renderConclusive)
 				return true
 			}
-			before := rec.snapshotVerdict()
 			// Backoff, as for L0: a work the player has re-concluded broken
 			// on BrokenBackoffAfter consecutive rechecks is retried weekly,
 			// not daily — each daily retry of a dead iframe costs the wall
@@ -1402,11 +1491,6 @@ func outcomeMutation(o Outcome, count, contentAddressed, renderConclusive bool, 
 			default:
 				rec.ConsecutiveBroken = 1
 			}
-			if o.Stage == StageDetect && o.Attempt > 0 {
-				// A content-type check refusal concludes: keep what it
-				// replaces, for revertHeadRefusal (PlayFailure.Replaced).
-				rec.Plays.RunFail.Replaced = before
-			}
 			rec.State = StateBroken
 			rec.Layer = LayerPlay
 			rec.dropRoute()
@@ -1415,7 +1499,7 @@ func outcomeMutation(o Outcome, count, contentAddressed, renderConclusive bool, 
 			if o.Stage == StageDetect {
 				status, _ = strconv.Atoi(o.Code)
 			}
-			rec.Category = playCategory(reason, status, contentAddressed)
+			rec.Category = playCategory(reason, status, false)
 			rec.HTTPStatus = status
 			rec.CheckedAt = at
 			rec.RecheckAfter = at.Add(brokenRecheck(rec.ConsecutiveBroken))
@@ -1440,7 +1524,7 @@ func outcomeObserves(o Outcome, count bool) bool {
 	case o.Kind == OutcomeOK:
 		return true
 	case o.Kind == OutcomeFail:
-		return count && !deviceLocal(o)
+		return count && reasonForStage(o.Stage) != ""
 	}
 	return false
 }
@@ -1490,73 +1574,3 @@ func playCategory(reason Reason, status int, contentAddressed bool) Category {
 	}
 	return CategoryOf(reason, status)
 }
-
-// ApplyKioskAnswer folds a 2xx DOCUMENT the kiosk itself loaded for source
-// (the navigation observer): the origin served the kiosk, so a probe-side
-// issue (no answer, DNS, 5xx, rate limit, access denied) is no longer the
-// truth and the unreachable streak ends. It never writes ok — a 200 proves
-// the document arrived, not that the work rendered — and a play_failed
-// issue stands: that one is about rendering. It is a look at the source
-// (ObservedAt), so a source with no record gets one holding just that look.
-//
-// It also lets the kiosk's real GET outrank the player's HEAD: a content-type
-// check refusal counted in the same play is reverted (revertHeadRefusal),
-// and the result says so — the Service frees that play's count (F13).
-func (s *Store) ApplyKioskAnswer(source string) (bool, error) {
-	rec, err := s.Get(source)
-	if err != nil {
-		return false, err
-	}
-	now := s.now()
-	// The kiosk loading the document is a look at the source (Record.
-	// ObservedAt) — the only one a player without the outcome ring reports
-	// for a success (PR #451 review, F4). It writes at most once per
-	// kioskObserveGap unless something else changes: a work's frame can
-	// reload often, and freshness at second resolution is not worth a
-	// write per reload.
-	observe := rec == nil || now.Sub(rec.ObservedAt) >= kioskObserveGap
-	if rec != nil {
-		probe := *rec
-		if lf := rec.Plays.LastFail; lf != nil {
-			copied := *lf
-			probe.Plays.LastFail = &copied
-		}
-		if rf := rec.Plays.RunFail; rf != nil {
-			copied := *rf
-			probe.Plays.RunFail = &copied
-		}
-		if !observe && !rec.Issue.probeSide() && rec.UnreachableSince == nil && !probe.revertHeadRefusal(now) {
-			return false, nil
-		}
-	}
-	var reverted bool
-	_, err = s.update(source, func(rec *Record, existed bool) bool {
-		changed := false
-		if observe || !existed {
-			// An observation only: never a verdict (a 200 proves the
-			// document arrived, not that the work rendered), and for a
-			// source with no record, a record holding just this look.
-			rec.observe(now)
-			changed = true
-		}
-		if !existed {
-			return changed
-		}
-		reverted = rec.revertHeadRefusal(now)
-		changed = changed || reverted
-		if rec.Issue.probeSide() {
-			rec.clearIssue()
-			changed = true
-		}
-		if rec.UnreachableSince != nil {
-			rec.UnreachableSince, rec.UnreachableFailures = nil, 0
-			changed = true
-		}
-		return changed
-	})
-	return reverted && err == nil, err
-}
-
-// kioskObserveGap is the least time between two writes of a kiosk document
-// load as an observation alone (ApplyKioskAnswer).
-const kioskObserveGap = time.Minute

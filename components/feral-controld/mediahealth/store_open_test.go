@@ -19,7 +19,7 @@ func seedStore(t *testing.T) string {
 	path := filepath.Join(t.TempDir(), "media-health", "store.db")
 	s, err := Open(path, Options{})
 	require.NoError(t, err)
-	_, err = s.ApplyOutcome(Outcome{Seq: 1, Source: "https://o/work", Kind: OutcomeOK, Stage: StageReady, MediaType: "image", Attempt: 1}, true)
+	_, err = s.ApplyOutcome(Outcome{Seq: 1, Source: "https://o/work", Kind: OutcomeOK, Stage: StageReady, MediaType: "image"}, true)
 	require.NoError(t, err)
 	require.NoError(t, s.Close())
 	return path

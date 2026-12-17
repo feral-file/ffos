@@ -23,7 +23,7 @@ import (
 //   - a host that answered 429 or 503 is left alone (Cooldown) for its
 //     Retry-After, DefaultHostCooldown when it sent none, never longer than
 //     MaxHostCooldown. Sources on a cooled host are not probed and not
-//     recorded: they stay unknown (fail-open, no hint) until the cooldown
+//     recorded: they stay unknown (fail-open, no skip) until the cooldown
 //     ends, instead of inheriting the one-hour transient hold the probed
 //     source itself takes.
 //

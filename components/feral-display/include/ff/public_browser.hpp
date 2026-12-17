@@ -147,7 +147,7 @@ class PublicBrowser {
   bool continue_mixed_request(const std::string& session, const std::string& request);
   void continue_live(const std::string& request, const std::string& session, const Json& network);
   void message(const Json&);
-  void fail(const std::string&);
+  void fail(const std::string&, SourceFault fault = {});
 };
 void reap_public_browsers();
 }  // namespace ff

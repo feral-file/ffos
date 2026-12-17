@@ -14,7 +14,7 @@ import (
 	"github.com/feral-file/ffos-user/components/feral-controld/wrapper"
 )
 
-// The player's outcome ring reaches the playback observer whole and is
+// The player's list of plays reaches the playback observer whole and is
 // stripped from the notification; the notification instead carries the
 // controld-owned per-item verdicts, index-aligned with items, and never a
 // player-supplied value for that field.
@@ -82,7 +82,7 @@ func TestPollPlayerStatus_MediaHealthAnnotationAndOutcomeStripping(t *testing.T)
 
 	payload := mockWS.lastPayload.(map[string]interface{})
 	message := payload["message"].(*PlayerStatus)
-	assert.Nil(t, message.Outcomes, "the ring carries sources and is not a controller surface")
+	assert.Nil(t, message.Outcomes, "the list carries sources and is not a controller surface")
 	assert.Nil(t, message.SkippedIndices, "the raw report is an input; controllers get MediaHealth[i].skipped")
 	require.Len(t, message.MediaHealth, 2)
 	assert.True(t, message.MediaHealth[1].Skipped)

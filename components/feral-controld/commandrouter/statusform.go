@@ -237,12 +237,16 @@ func (h *handler) handleGetPlaylistItems(ctx context.Context, command commands.C
 
 // itemHealthsAt returns the media verdicts of items[start:end], index-aligned
 // with that range, or nil when no lookup is wired or it fails. skipped holds
-// absolute indices, so it is shifted into the range's own.
+// absolute indices, so it is shifted into the range's own; nil (a player that
+// cannot skip) stays nil.
 func (h *handler) itemHealthsAt(items []dp1playlist.PlaylistItem, skipped []int, start, end int) []mediahealth.ItemHealth {
 	if h.itemHealths == nil || start >= end {
 		return nil
 	}
 	var shifted []int
+	if skipped != nil {
+		shifted = []int{}
+	}
 	for _, i := range skipped {
 		if i >= start && i < end {
 			shifted = append(shifted, i-start)

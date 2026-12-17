@@ -428,7 +428,7 @@ void Playback::defer_input_release(bool defer) {
   if (!defer && pending) release_input();
 }
 void Playback::clear_recovery() {
-  recovery_attempt_=0;recovery_at_=0;recovery_error_.clear();recovery_occurrence_.clear();
+  recovery_attempt_=0;recovery_device_fault_=false;recovery_at_=0;recovery_error_.clear();recovery_occurrence_.clear();
 }
 void Playback::finish_offline_capture(bool restore_selection) {
   const auto saved_hold = offline_capture_saved_autoplay_hold_;
@@ -473,6 +473,12 @@ void Playback::select(bool recovering,bool skipping_failure) {
     if (found == items.end()) { presented_.reset(); return; }
     auto next = state_; next["index"] = index = static_cast<int>(found - items.begin()); persist(std::move(next));
   }
+  // Every new selection passes over broken works here. A recovery retries
+  // the work of the current slot, and advance() has already chosen.
+  if (!recovering && !skipping_failure)
+    if (const int target = landing(index, state_); target != index) {
+      auto next = state_; next["index"] = index = target; persist(std::move(next));
+    }
   auto defaults=playlist.value("defaults",Json::object());
   const auto& item = items[index];
   selected_ = Occurrence{uuid(), item, resolve_display(state_["settings"], defaults, item), index, generation_, "loading", "", false,
@@ -483,6 +489,52 @@ void Playback::select(bool recovering,bool skipping_failure) {
   // plays, and no controller can release a per-work hold (ff-player 3.1.0).
   selected_->autoplay_hold = recovering ? previous_autoplay_hold : !global_policy_.at("autoplay").get<bool>();
   selected_at_ = progress_at_ = now_;
+}
+bool Playback::broken(const Json& item) const {
+  return broken_sources_.contains(item.at("source").get_ref<const std::string&>());
+}
+bool Playback::passes_broken(const Json& items, const Json& state) const {
+  // Repeat one asks for exactly this work. With nothing else to play, a
+  // broken work is still better than a blank wall.
+  return !broken_sources_.empty() && state["loop"] != "one" &&
+         std::any_of(items.begin(), items.end(), [&](const Json& item) { return allowed(item, state) && !broken(item); });
+}
+std::vector<int> Playback::play_order(const Json& state) const {
+  const auto count = doc(state["playlist"])["items"].size();
+  auto order = state["order"].get<std::vector<int>>();
+  if (state["shuffle"] == false || order.size() != count) { order.resize(count); std::iota(order.begin(), order.end(), 0); }
+  return order;
+}
+int Playback::landing(int index, const Json& state, bool backward) const {
+  const auto& items = doc(state["playlist"])["items"];
+  // While a refresh waits for its activation the old list only supplies the
+  // held frame; its other items are not eligible.
+  if (broken_sources_.empty() || !broken(items[index]) || waiting_for_refresh_activation() || !passes_broken(items, state)) return index;
+  const auto order = play_order(state);
+  const int count = static_cast<int>(order.size());
+  const int from = static_cast<int>(std::find(order.begin(), order.end(), index) - order.begin());
+  // Backward first when asked, then forward: with nothing playable behind the
+  // target, the work the move came from is the nearest one.
+  for (int step = backward ? -1 : 1; step <= 1; step += 2)
+    for (int n = 1; n < count; ++n) {
+      const int at = from + step * n;
+      if ((at < 0 || at >= count) && state["loop"] == "none") break;
+      const int candidate = order[(at + count) % count];
+      if (allowed(items[candidate], state) && !broken(items[candidate])) return candidate;
+    }
+  return index;
+}
+Json Playback::skipped_indices() const {
+  auto skipped = Json::array();
+  if (broken_sources_.empty() || state_["playlist"].is_null()) return skipped;
+  const auto& items = doc(state_["playlist"])["items"];
+  if (!passes_broken(items, state_)) return skipped;
+  // The slot being played is never listed: a work that turned broken on
+  // screen finishes it.
+  const int shown = presented_ && presented_->cast_id == cast_id_ ? presented_->index : -1;
+  for (int i = 0; i < static_cast<int>(items.size()); ++i)
+    if (broken(items[i]) && i != shown && i != state_["index"]) skipped.push_back(i);
+  return skipped;
 }
 bool Playback::showing(int index) const {
   return selected_ && presented_ && presented_->id == selected_->id && selected_->stage == "presented" &&
@@ -512,13 +564,18 @@ bool Playback::adopt_presented() {
   require(static_cast<bool>(document), "storage_corrupt", "The current playlist is not held");
   const auto& playlist = document->json;
   const auto& items = playlist["items"];
-  const int index = state_["index"].get<int>();
+  // A work that turned broken on screen keeps its slot. Any other broken
+  // start lands where select() would put it, which may be the work showing.
+  int index = state_["index"].get<int>();
+  if (items.empty()) return false;
+  if (!showing(index)) index = landing(index, state_);
   if (!showing(index) || index >= static_cast<int>(items.size())) return false;
   const auto& item = items[index];
   // The whole item must match: a renderer is built from more than its source
   // (loop, autoplay, manifest), and only an identical item is surely the same.
   if (!same_publisher_item(item, selected_->item)) return false;
   if (!allowed(item, state_) || held_slot_blocked(playlist, index, state_)) return false;
+  if (index != state_["index"]) { auto next = state_; next["index"] = index; persist(std::move(next)); }
   // eos_pending_ is kept: a kept renderer that already ended must still advance.
   exhausted_items_.clear(); clear_recovery(); presentation_failure_ = nullptr;
   auto& kept = *selected_;
@@ -913,6 +970,20 @@ Json Playback::dispatch(std::string_view method, const Json& p) {
     auto params=p;params.erase("activationTimes");params["items"]=list["items"];
     return update_playlist(params,plan);
   }
+  if (method == "brokenSources.set") {
+    // Replaces the whole set. It changes no selection: the work on screen
+    // finishes its slot, and the next mount reads the new set. The frame
+    // limit bounds the list.
+    fields(p, {"sources"});
+    require(p.contains("sources") && p["sources"].is_array(), "invalid_params", "Expected a list of sources");
+    std::unordered_set<std::string> sources;
+    for (const auto& source : p["sources"]) {
+      require(source.is_string() && source.get_ref<const std::string&>().size() <= 16384, "invalid_params", "Invalid source");
+      sources.insert(source.get<std::string>());
+    }
+    if (sources != broken_sources_) { broken_sources_ = std::move(sources); ++revision_; }
+    return {{"outcome", "applied"}, {"generation", generation_}, {"revision", revision_}};
+  }
   if (method == "connectivity.set") {
     fields(p,{"online", "sources"});
     const bool online = boolean(p, "online");
@@ -1131,7 +1202,19 @@ Json Playback::dispatch(std::string_view method, const Json& p) {
             "content_blocked", "Selected work is blocked");
     // Jumping to the work already on screen starts its slot again and leaves
     // the renderer alone, as the 3.1.0 timeline did.
-    const bool on_screen = !was_offline_capture && state_["stopped"] == false && showing(index) && selected_->cast_id == cast_id_;
+    const auto is_on_screen = [&] { return !was_offline_capture && state_["stopped"] == false && showing(index) && selected_->cast_id == cast_id_; };
+    bool on_screen = is_on_screen();
+    // A move onto a broken work can land back on the one showing.
+    // Previous arrives as a move to the item just before the current one, so
+    // it passes over broken works backward. In a list of two, where that is
+    // also the next item, both directions reach the same work.
+    if (!on_screen) {
+      const auto order = play_order(next);
+      const auto at = std::find(order.begin(), order.end(), index);
+      const bool backward = (at + 1 == order.end() ? order.front() : *(at + 1)) == next["index"];
+      index = landing(index, next, backward);
+      on_screen = is_on_screen();
+    }
     next["index"] = index; next["stopped"] = false; reselection = was_offline_capture || !on_screen;
     if (on_screen) offline_slot_started_at_ = pause_at_ = now_;
   } else if (method == "playback.refresh") { fields(p, {}); require(selected_.has_value(), "no_artwork", "No active artwork to refresh"); reselection = true; }
@@ -1197,7 +1280,11 @@ Json Playback::dispatch(std::string_view method, const Json& p) {
   }
   if (generation) { ++generation_; cast_id_=uuid(); }
   if (reselection && method == "playback.replace" && adopt_presented()) reselection = false;
-  if (reselection) select();
+  if (reselection && method == "playback.refresh") {
+    // A reload asks for this work again, broken or not: keep the index.
+    exhausted_items_.clear();
+    select(false, true);
+  } else if (reselection) select();
   if (method == "playback.pause") {
     if (selected_) selected_->autoplay_hold = false;
     if (presented_) presented_->autoplay_hold = false;
@@ -1305,6 +1392,10 @@ Json Playback::snapshot(bool references) const {
           // list and step the queue in this order; it differs from document
           // order only while shuffled.
           {"order", state_.value("order", Json::array())},
+          // Document indices of the current playlist that playback passes over
+          // because their source is broken.
+          {"skippedIndices", skipped_indices()},
+          {"playOutcomes", play_outcomes_},
           {"context", state_["context"]}, {"overlay", overlay()}, {"online", online_}, {"connectivityKnown",connectivity_known_}, {"media",media_status_}, {"mediaPaused",media_paused()}, {"liveObserved", live_observed_},
           {"schedule",std::move(schedule)},{"scheduleOutcome",state_.value("scheduleOutcome",Json(nullptr))},
           {"pendingUpdate",state_.value("pendingUpdate",Json(nullptr)).is_null()?Json(nullptr):Json{
@@ -1325,7 +1416,7 @@ void Playback::runtime_notice(const std::string& id,const std::string& message){
  if(notice!=runtime_notice_){runtime_notice_=std::move(notice);++revision_;}
 }
 void Playback::media_status(const std::string& id,const Json& status) {
-  if(!selected_||selected_->id!=id||now_-media_status_at_<1000)return;
+  if(!selected_||selected_->id!=id||(!media_status_.is_null()&&now_-media_status_at_<1000))return;
   media_status_=status;media_status_["occurrence"]=id;media_status_["sampledAtMs"]=wall_ms();
   ++revision_;media_status_at_=now_;
 }
@@ -1377,6 +1468,7 @@ void Playback::presented(const std::string& id) {
   if (offline_capture_active_) return;
   if (!selected_ || selected_->id != id || !selected_->navigation_committed || selected_->stage == "failed" || (presented_ && presented_->id == id)) return;
   selected_->stage = "presented"; presented_ = selected_; presented_at_ = now_; ++revision_;
+  record_play(true);
   presentation_failure_=nullptr;
   if (state_["paused"] == true) {
     // A replacement may present during a pause. Count the prior paused time
@@ -1392,7 +1484,24 @@ void Playback::presented(const std::string& id) {
   while (next["history"].size() > 100 || next["history"].dump().size()>1024*1024) next["history"].erase(next["history"].end() - 1);
   try { persist(std::move(next)); } catch (const Error&) { state_["historyIncomplete"] = true; }
 }
-void Playback::failed(const std::string& id, std::string reason) {
+void Playback::record_play(bool ok, const SourceFault& fault) {
+  const auto& source = selected_->item.at("source").get_ref<const std::string&>();
+  // Every snapshot carries the list, so a huge inline source is left out.
+  if (source.size() > play_outcome_source_limit) return;
+  Json play = {{"seq", ++play_outcome_sequence_}, {"atMs", wall_ms()}, {"source", source}, {"ok", ok}};
+  if (ok) {
+    // A decoded frame proves the work rendered. A web page's frame does not,
+    // so it is reported without a media type.
+    if (media_status_.is_object() && media_status_.value("backend", "") == "native-media")
+      play["mediaType"] = native_raster(selected_->item) ? "image" : "video";
+  } else {
+    play["stage"] = fault.stage.empty() ? "other" : fault.stage;
+    if (!fault.code.empty()) play["code"] = fault.code;
+  }
+  play_outcomes_.push_back(std::move(play));
+  if (play_outcomes_.size() > play_outcome_limit) play_outcomes_.erase(play_outcomes_.begin());
+}
+void Playback::failed(const std::string& id, std::string reason, SourceFault fault) {
   if(presented_&&presented_->id==id&&(!selected_||selected_->id!=id)){
     // The outgoing frame has its own lifecycle while its replacement loads.
     // Retire it without retrying over, or charging the budget of, that newer
@@ -1409,6 +1518,10 @@ void Playback::failed(const std::string& id, std::string reason) {
   }
   recovery_error_=selected_->error;recovery_occurrence_=id;
   recovery_at_=recovery_attempt_<3?now_+(1000<<recovery_attempt_):0;
+  // One play is one entry however often it was retried, and it is the
+  // artwork's fault only if every attempt was, on a healthy online device.
+  if (fault.stage.empty() || !online_ || connectivity_assumed_ || service_failure_) recovery_device_fault_ = true;
+  if (recovery_attempt_ >= 3) record_play(false, recovery_device_fault_ ? SourceFault{} : fault);
   if(!media_status_.is_null())media_status_["workerResponsive"]=false;
   if (presented_ && presented_->id == id) presented_.reset();
   ++revision_;
@@ -1441,18 +1554,26 @@ void Playback::advance(bool skipping_failure, bool source_ended) {
   if (!selected_ || state_["paused"] == true) return;
   if(apply_pending_update() || waiting_for_refresh_activation())return;
   auto next = state_; const auto& items = doc(next["playlist"])["items"];
-  auto order = next["order"].get<std::vector<int>>();
-  if (order.size() != items.size()) { order.resize(items.size()); std::iota(order.begin(), order.end(), 0); }
-  if (state_["shuffle"] == false) std::iota(order.begin(), order.end(), 0);
+  const auto order = play_order(next);
+  const bool passing = passes_broken(items, next);
+  // When every other work has failed and the wall is empty, a broken one is
+  // tried rather than left unplayed.
+  std::optional<int> last_resort;
   auto it = std::find(order.begin(), order.end(), selected_->index);
   size_t pos = it == order.end() ? 0 : static_cast<size_t>(it - order.begin());
   for (size_t n = 0; n < order.size(); ++n) {
     if (skipping_failure || state_["loop"] != "one") {
-      if (pos + 1 == order.size() && state_["loop"] == "none") return;
+      // Repeat off ends here, unless a failure would leave the wall empty:
+      // then a work from before this one is better than none.
+      if (pos + 1 == order.size() && state_["loop"] == "none" && !(skipping_failure && !presented_)) break;
       pos = (pos + 1) % order.size();
     }
     if(skipping_failure && exhausted_items_.contains(order[pos]))continue;
     if (!allowed(items[order[pos]], next)) continue;
+    if (passing && broken(items[order[pos]])) {
+      if (skipping_failure && !presented_ && !last_resort) last_resort = order[pos];
+      continue;
+    }
     // A timer that lands on the work already on screen (Repeat one, or the
     // only playable item) starts its next slot without replacing the
     // renderer: a generative work must not restart every slot. A source that
@@ -1470,6 +1591,7 @@ void Playback::advance(bool skipping_failure, bool source_ended) {
     }
     next["index"] = order[pos]; persist(std::move(next)); select(false,skipping_failure); return;
   }
+  if (last_resort) { next["index"] = *last_resort; persist(std::move(next)); select(false, true); }
 }
 void Playback::ended(const std::string& id) {
   // Keep a completion that raced initial pausing; tick only consumes it after

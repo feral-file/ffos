@@ -4,35 +4,6 @@ import (
 	"time"
 )
 
-// Hint is the per-item entry controld attaches to a displayPlaylist push
-// under the request's `mediaHealth` field (manifest contract mediaHealth
-// v1): a sparse map keyed by item source, carrying ONLY conclusively
-// broken items, so a 1,000-item wall with three dead links sends three
-// entries. The player skips a hinted item in its timeline without mounting
-// it; the item stays in its list and is reported on status.
-type Hint struct {
-	State    State    `json:"state"`
-	Category Category `json:"category,omitempty"`
-	Reason   Reason   `json:"reason,omitempty"`
-}
-
-// Hints returns the hint map for sources at now: conclusive broken records
-// only. Sources that are not in the store, ok, suspect, or broken past
-// their recheck window produce no entry.
-func (s *Store) Hints(sources []string, now time.Time) (map[string]Hint, error) {
-	records, err := s.GetMany(sources)
-	if err != nil {
-		return nil, err
-	}
-	hints := make(map[string]Hint)
-	for src, rec := range records {
-		if rec.Conclusive(now) {
-			hints[src] = Hint{State: StateBroken, Category: rec.Category, Reason: rec.Reason}
-		}
-	}
-	return hints, nil
-}
-
 // ItemHealth is the per-item annotation on player_status (`mediaHealth`,
 // index-aligned with `items`) — deliberately tiny: state, and for a
 // non-ok state the category, reason and layer. No timestamps, no URLs, no
@@ -43,11 +14,11 @@ type ItemHealth struct {
 	Category Category `json:"category,omitempty"`
 	Reason   Reason   `json:"reason,omitempty"`
 	Layer    Layer    `json:"layer,omitempty"`
-	// Skipped is whether the PLAYER is resolving past this item right now,
-	// from its own report (PlayerStatus.SkippedIndices) — the hint it
+	// Skipped is whether the PLAYER is passing over this item right now,
+	// from its own report (PlayerStatus.SkippedIndices) — the set it
 	// actually holds, not a recomputation at poll time. State is the last
 	// observation; the two differ (an expired verdict, a replayable
-	// source, a player without the contract, a push not yet received),
+	// source, a player that cannot skip, a set not yet received),
 	// so the app's "Skip" badge must come from here, never from State.
 	// Always serialized.
 	Skipped bool `json:"skipped"`
@@ -66,17 +37,16 @@ type Unskipped string
 
 const (
 	// UnskippedExpired: the verdict is past its recheck window, so it is
-	// not conclusive and was not hinted.
+	// not conclusive and not in the set.
 	UnskippedExpired Unskipped = "expired"
 	// UnskippedReplayable: the offline cache can serve the source, so the
-	// hint deliberately left it out.
+	// set deliberately leaves it out.
 	UnskippedReplayable Unskipped = "replayable"
-	// UnskippedPlayer: the installed player does not declare the hint
-	// contract; nothing is hinted.
+	// UnskippedPlayer: the installed player cannot skip.
 	UnskippedPlayer Unskipped = "player"
-	// UnskippedPending: hinted now, but the player is not skipping it —
-	// the push carrying the hint has not happened yet, or the player
-	// chose to play it (repeat-one, or an all-broken map).
+	// UnskippedPending: in the set now, but the player is not skipping it —
+	// it has not received the set yet, or it plays the work anyway (on
+	// screen already, repeat-one, or nothing else to play).
 	UnskippedPending Unskipped = "pending"
 )
 

@@ -5,10 +5,12 @@ import (
 	"os"
 	"testing"
 
+	dp1playlist "github.com/display-protocol/dp1-go/playlist"
 	"github.com/stretchr/testify/require"
 
 	"github.com/feral-file/ffos-user/components/feral-controld/commandrouter"
 	"github.com/feral-file/ffos-user/components/feral-controld/commands"
+	"github.com/feral-file/ffos-user/components/feral-controld/mediahealth"
 	"github.com/feral-file/ffos-user/components/feral-controld/playerlink"
 	"github.com/feral-file/ffos-user/components/feral-controld/status"
 )
@@ -55,4 +57,28 @@ func TestNativeStatusDistinguishesFailedReplacement(t *testing.T) {
 	require.Equal(t, s.Selected.ID, reply.Runtime.Selected.ID)
 	require.Equal(t, s.Presented.ID, reply.Runtime.Presented.ID)
 	require.Equal(t, s.PresentationFailure, reply.Runtime.PresentationFailure)
+}
+
+// The current work's health needs the player's own report to tell "not
+// skipped yet" from "this player cannot skip"; the raw report never leaves.
+func TestNativeStatusReadsTheSkippedReport(t *testing.T) {
+	for _, skipped := range [][]int{nil, {}} {
+		ts := setup(t)
+		s := controlSnapshot()
+		s.SkippedIndices = skipped
+		s.PlayOutcomes = []playerlink.PlayOutcome{{Seq: 1, AtMs: 1, Source: "https://example.org/private", OK: true}}
+		commandrouter.SetNativeControls(ts.handler, &controlPlayer{state: s})
+		var asked [][]int
+		commandrouter.SetStatusForms(ts.handler, nil, func(items []dp1playlist.PlaylistItem, skipped []int) []mediahealth.ItemHealth {
+			asked = append(asked, skipped)
+			return make([]mediahealth.ItemHealth, len(items))
+		})
+		result, err := ts.handler.Process(t.Context(), commands.Command{Type: "checkStatus"})
+		require.NoError(t, err)
+		require.Equal(t, [][]int{skipped}, asked)
+		reply := result.(map[string]any)["message"].(*status.PlayerStatus)
+		require.Nil(t, reply.SkippedIndices)
+		require.Nil(t, reply.Outcomes, "the play list carries sources")
+		ts.teardown()
+	}
 }
