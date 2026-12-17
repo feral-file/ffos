@@ -28,6 +28,14 @@ on:
         description: 'Arch snapshot the image is built from'
         required: true
         type: string
+      environment:
+        description: 'Development and Staging build or reuse; Production takes the Staging image set'
+        required: true
+        type: string
+      version:
+        description: 'Image version; names the Staging set a Production build takes'
+        required: true
+        type: string
     secrets:
       ARCH_CACHE_TOKEN:
         required: false
@@ -54,6 +62,8 @@ jobs:
       display: ${{ steps.plan.outputs.display }}
       amdgpu: ${{ steps.plan.outputs.amdgpu }}
       epoch: ${{ steps.plan.outputs.epoch }}
+      tree: ${{ steps.plan.outputs.tree }}
+      staging_run: ${{ steps.plan.outputs.staging_run }}
     steps:
       - uses: actions/checkout@v4
       - id: plan
@@ -62,7 +72,9 @@ jobs:
         run: |
           python3 scripts/package-set.py plan \
             --snapshot "${{ inputs.pacman_snapshot || '2026/07/13' }}" \
-            --container "${{ needs.resolve-container.outputs.image }}"
+            --container "${{ needs.resolve-container.outputs.image }}" \
+            --environment "${{ inputs.environment || 'Development' }}" \
+            --version "${{ inputs.version }}"
 
   go-service:
     name: Build ${{ matrix.component }}
@@ -232,7 +244,8 @@ jobs:
           overwrite: true
 
   # One artifact with the five packages this image uses and a manifest of
-  # them, whether each was built above or found in an earlier run.
+  # them, whether each was built above or found in an earlier run. For a
+  # Production image nothing above ran: the set is the Staging image's.
   collect:
     name: Collect the image's package set
     needs: [plan, go-service, display-runtime, display, amdgpu]
@@ -246,7 +259,10 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           PLAN: ${{ needs.plan.outputs.plan }}
-        run: python3 scripts/package-set.py collect --plan "$PLAN" --dir "$RUNNER_TEMP/image-packages"
+        run: |
+          python3 scripts/package-set.py collect --plan "$PLAN" --dir "$RUNNER_TEMP/image-packages" \
+            --tree "${{ needs.plan.outputs.tree }}" \
+            --staging-run "${{ needs.plan.outputs.staging_run }}" --version "${{ inputs.version }}"
       - uses: actions/upload-artifact@v4
         with:
           name: image-packages

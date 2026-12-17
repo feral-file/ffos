@@ -71,6 +71,8 @@ jobs:
       ARCH_CACHE_TOKEN: ${{ secrets.ARCH_CACHE_TOKEN }}
     with:
       pacman_snapshot: ${{ inputs.pacman_snapshot }}
+      environment: ${{ inputs.environment }}
+      version: ${{ inputs.version }}
 
   build-image:
     # These workflows share the branch's ISO listing and version-info object.
@@ -544,6 +546,23 @@ jobs:
             echo "Error: ISO file not found"
             exit 1
           fi
+
+      # Production ships what Staging tested: a Production build takes this
+      # artifact and builds nothing (scripts/package-set.py). Uploaded as soon
+      # as the ISO is in R2, so the newest set always describes the Staging
+      # ISO that devices on the staging channel can install, even when a later
+      # step of this run fails. Only the staging branch, and not a development
+      # ISO: a Production build looks for exactly that.
+      - name: Record the package set this Staging image used
+        if: ${{ inputs.environment == 'Staging' && github.ref_name == 'staging' && !inputs.dev_iso }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: staging-set-${{ inputs.version }}
+          path: |
+            /build/native-repo/*.pkg.tar.zst
+            /build/native-repo/manifest.json
+          if-no-files-found: error
+          overwrite: true
 
       - name: Update version info JSON
         if: ${{ inputs.environment == 'Development' || !inputs.dev_iso || inputs.update_min_version || inputs.update_required_version || inputs.update_recovery_version }}

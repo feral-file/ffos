@@ -105,6 +105,72 @@ class Plan(unittest.TestCase):
         self.assertIsNone(planned["feral-controld"]["run"])
 
 
+def staging(**fields):
+    return candidate(event="workflow_dispatch", head_branch="staging", tree="T", **fields)
+
+
+class SelectStagingSet(unittest.TestCase):
+    def test_no_staging_run(self):
+        self.assertIsNone(package_set.select_staging_set([], REPO, "T"))
+
+    def test_newest_matching_run_wins(self):
+        old = staging(run_id=1, created_at="2026-12-01T00:00:00Z")
+        new = staging(run_id=2, created_at="2026-12-02T00:00:00Z")
+        self.assertEqual(package_set.select_staging_set([old, new], REPO, "T")["run_id"], 2)
+
+    def test_an_older_run_with_the_right_tree_beats_a_newer_one_without(self):
+        right = staging(run_id=1, created_at="2026-12-01T00:00:00Z")
+        other = {**staging(run_id=2, created_at="2026-12-02T00:00:00Z"), "tree": "U"}
+        self.assertEqual(package_set.select_staging_set([right, other], REPO, "T")["run_id"], 1)
+
+    def test_rejected_candidates(self):
+        for reason, fields in {
+            "different source tree": {"tree": "U"},
+            "expired": {"expired": True},
+            "not the staging branch": {"head_branch": "develop"},
+            "a branch that only selected environment=Staging": {"head_branch": "feature/x"},
+            "push run": {"event": "push"},
+            "pull request run": {"event": "pull_request"},
+            "fork head": {"head_repository_id": 7},
+            "other repository": {"repository_id": 7},
+        }.items():
+            self.assertIsNone(package_set.select_staging_set([{**staging(), **fields}], REPO, "T"), reason)
+
+
+class CheckStagingSet(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.dir = Path(self.tmp.name)
+        self.planned = {"feral-controld": {"hash": "abc", "run": None}}
+        (self.dir / "feral-controld-0.abc-1-x86_64.pkg.tar.zst").write_bytes(b"controld")
+        record = package_set.manifest(self.dir, self.planned, {"commit": "C", "tree": "T"})
+        (self.dir / package_set.MANIFEST).write_text(package_set.json.dumps(record))
+
+    def test_accepts_the_set_staging_recorded(self):
+        record = package_set.check_staging_set(self.dir, self.planned)
+        self.assertEqual(record["feral-controld"]["version"], "0.abc-1")
+
+    def test_different_inputs_fail(self):
+        # Same tree, different pacman snapshot: the hash differs.
+        with self.assertRaises(SystemExit):
+            package_set.check_staging_set(self.dir, {"feral-controld": {"hash": "zzz", "run": None}})
+
+    def test_a_changed_file_fails(self):
+        (self.dir / "feral-controld-0.abc-1-x86_64.pkg.tar.zst").write_bytes(b"something else")
+        with self.assertRaises(SystemExit):
+            package_set.check_staging_set(self.dir, self.planned)
+
+    def test_a_missing_file_fails(self):
+        (self.dir / "feral-controld-0.abc-1-x86_64.pkg.tar.zst").unlink()
+        with self.assertRaises(SystemExit):
+            package_set.check_staging_set(self.dir, self.planned)
+
+    def test_a_different_package_list_fails(self):
+        with self.assertRaises(SystemExit):
+            package_set.check_staging_set(self.dir, {**self.planned, "feral-watchdog": {"hash": "d", "run": None}})
+
+
 class Manifest(unittest.TestCase):
     def test_records_file_version_and_digest(self):
         with tempfile.TemporaryDirectory() as tmp:

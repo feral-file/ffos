@@ -10,6 +10,11 @@ Subcommands, all run by .github/workflows/build-packages.yaml:
   plan      hash the inputs, look for reusable builds, say what to build
   collect   download the selected builds into one directory with a manifest
 
+A Production image builds nothing. It takes the set that the Staging image of
+the same version used, because the Staging image is the one that was tested
+on a device. A Staging image run on the staging branch uploads that set as
+the artifact staging-set-<version> as soon as its ISO is in R2.
+
 What must stay true:
 
 - Every file that can change a package's bytes is in INPUTS or SHARED. A file
@@ -21,6 +26,10 @@ What must stay true:
   under any name.
 - A build on the "latest" snapshot is never reused: the name stays the same
   while the packages behind it change every day.
+- Production fails closed. No Staging set for the version, a Staging set
+  from a different source tree, or one whose input hashes differ from this
+  build's (a different snapshot, say) each stop the build; none of them
+  falls back to building.
 """
 import argparse
 import hashlib
@@ -60,6 +69,11 @@ SHARED = [
 
 REUSABLE_EVENTS = ("push", "workflow_dispatch")
 MANIFEST = "manifest.json"
+STAGING_BRANCH = "staging"
+
+
+def staging_set_name(version):
+    return f"staging-set-{version}"
 
 
 def git_object(path):
@@ -119,6 +133,52 @@ def plan(names, snapshot, container, repository_id, find, object_of=git_object):
     return result
 
 
+def select_staging_set(candidates, repository_id, tree):
+    """The Staging set a Production build of `tree` must use, or None.
+
+    candidates: artifacts named staging-set-<version>, as for select(), with
+    head_branch and the tree of the commit their run built.
+    The newest one wins: it describes the Staging ISO that is in R2 now.
+    """
+    usable = [
+        c for c in candidates
+        if not c["expired"]
+        and c["repository_id"] == repository_id
+        and c["head_repository_id"] == repository_id
+        and c["event"] == "workflow_dispatch"
+        and c["head_branch"] == STAGING_BRANCH
+        and c["tree"] == tree
+    ]
+    return max(usable, key=lambda c: c["created_at"], default=None)
+
+
+def check_staging_set(directory, planned):
+    """Refuse a Staging set that is not what this build would have made.
+
+    The tree already matched. The hashes also cover what the tree does not:
+    the snapshot and the build container chosen at dispatch.
+    """
+    record = json.loads((Path(directory) / MANIFEST).read_text())["packages"]
+    problems = []
+    if set(record) != set(planned):
+        problems.append(f"holds {sorted(record)}, expected {sorted(planned)}")
+    for name, entry in planned.items():
+        staged = record.get(name)
+        if not staged:
+            continue
+        if staged["hash"] != entry["hash"]:
+            problems.append(f"{name}: input hash {staged['hash']} in the Staging set, {entry['hash']} here "
+                            "(a different pacman snapshot?)")
+            continue
+        path = Path(directory) / staged["file"]
+        if not path.is_file() or hashlib.sha256(path.read_bytes()).hexdigest() != staged["sha256"]:
+            problems.append(f"{name}: {staged['file']} is missing or does not match its recorded digest")
+    if problems:
+        raise SystemExit("the Staging package set cannot be used for this Production build:\n  "
+                         + "\n  ".join(problems))
+    return record
+
+
 def package_file(directory, name):
     """The one package file of `name` in directory, with its pacman version."""
     pattern = re.compile(re.escape(name) + r"-([^-]+-[^-]+)-[^-]+\.pkg\.tar\.zst")
@@ -129,8 +189,11 @@ def package_file(directory, name):
     return found[0]
 
 
-def manifest(directory, planned):
-    """Record of the set in directory: what the image verifies itself against."""
+def manifest(directory, planned, source=None):
+    """Record of the set in directory: what the image verifies itself against.
+
+    source: the commit and tree the set was collected for.
+    """
     packages = {}
     for name, entry in planned.items():
         path, version = package_file(directory, name)
@@ -141,7 +204,7 @@ def manifest(directory, planned):
             "sha256": hashlib.sha256(path.read_bytes()).hexdigest(),
             "run": entry["run"],
         }
-    return {"packages": packages}
+    return {**(source or {}), "packages": packages}
 
 
 # --- GitHub access: thin, and not part of the tested logic -----------------
@@ -159,22 +222,27 @@ def github_finder(repository):
             events[run_id] = gh_json(f"repos/{repository}/actions/runs/{run_id}")["event"]
         return events[run_id]
 
-    def find(artifact_name):
+    def find(artifact_name, with_tree=False):
         listing = gh_json(f"repos/{repository}/actions/artifacts?name={artifact_name}&per_page=100")
         candidates = []
         for artifact in listing["artifacts"]:
             run = artifact.get("workflow_run") or {}
             if artifact["expired"] or not run.get("id"):
                 continue
-            candidates.append({
+            candidate = {
                 "id": artifact["id"],
                 "expired": artifact["expired"],
                 "created_at": artifact["created_at"],
                 "run_id": run["id"],
                 "repository_id": run.get("repository_id"),
                 "head_repository_id": run.get("head_repository_id"),
+                "head_branch": run.get("head_branch"),
                 "event": event_of(run["id"]),
-            })
+            }
+            if with_tree:
+                commit = gh_json(f"repos/{repository}/git/commits/{run['head_sha']}")
+                candidate["tree"] = commit["tree"]["sha"]
+            candidates.append(candidate)
         return candidates
 
     return find
@@ -186,22 +254,46 @@ def write_outputs(values):
             out.write(f"{key}={value}\n")
 
 
+def git_output(*args):
+    return subprocess.run(["git", *args], check=True, capture_output=True, text=True).stdout.strip()
+
+
 def cmd_plan(args):
     repository = os.environ["GITHUB_REPOSITORY"]
     repository_id = int(os.environ["GITHUB_REPOSITORY_ID"])
-    planned = plan(list(INPUTS), args.snapshot, args.container, repository_id, github_finder(repository))
-    for name, entry in planned.items():
-        source = f"reusing run {entry['run']}" if entry["run"] else "building"
-        print(f"{name}: {entry['artifact']} ({source})")
-    missing = [name for name, entry in planned.items() if entry["run"] is None]
+    find = github_finder(repository)
+    tree = git_output("rev-parse", "HEAD^{tree}")
+    staging_run = ""
+    if args.environment == "Production":
+        # Nothing is built or looked up by hash: the hashes are computed only
+        # to be compared with the Staging set's in collect.
+        planned = {name: {**describe(name, args.snapshot, args.container), "run": None} for name in INPUTS}
+        name = staging_set_name(args.version)
+        chosen = select_staging_set(find(name, with_tree=True), repository_id, tree)
+        if not chosen:
+            raise SystemExit(
+                f"::error::no Staging package set for this Production build: no unexpired artifact {name} "
+                f"from a Staging image run on the {STAGING_BRANCH} branch built from tree {tree}. "
+                "Production ships what Staging tested: run the Staging image build for this version from "
+                "the same source first (RELEASES.md).")
+        staging_run = str(chosen["run_id"])
+        print(f"Production: taking {name} from Staging run {staging_run}")
+        missing = []
+    else:
+        planned = plan(list(INPUTS), args.snapshot, args.container, repository_id, find)
+        for name, entry in planned.items():
+            source = f"reusing run {entry['run']}" if entry["run"] else "building"
+            print(f"{name}: {entry['artifact']} ({source})")
+        missing = [name for name, entry in planned.items() if entry["run"] is None]
     write_outputs({
+        "staging_run": staging_run,
+        "tree": tree,
         "plan": json.dumps(planned, separators=(",", ":")),
         "go": json.dumps([name for name in GO_SERVICES if name in missing]),
         "display": str("feral-display" in missing).lower(),
         "amdgpu": str("amdgpu-vcn-h264-cap" in missing).lower(),
         # SOURCE_DATE_EPOCH for a feral-display package built in this run.
-        "epoch": subprocess.run(["git", "show", "-s", "--format=%ct", "HEAD"],
-                                check=True, capture_output=True, text=True).stdout.strip(),
+        "epoch": git_output("show", "-s", "--format=%ct", "HEAD"),
     })
 
 
@@ -210,11 +302,18 @@ def cmd_collect(args):
     directory = Path(args.dir)
     directory.mkdir(parents=True, exist_ok=True)
     this_run = os.environ["GITHUB_RUN_ID"]
+    repository = os.environ["GITHUB_REPOSITORY"]
+    if args.staging_run:
+        subprocess.run(["gh", "run", "download", args.staging_run, "--repo", repository,
+                        "--name", staging_set_name(args.version), "--dir", str(directory)], check=True)
+        check_staging_set(directory, planned)
+        print((directory / MANIFEST).read_text())
+        return
     for name, entry in planned.items():
         run = str(entry["run"] or this_run)
-        subprocess.run(["gh", "run", "download", run, "--repo", os.environ["GITHUB_REPOSITORY"],
+        subprocess.run(["gh", "run", "download", run, "--repo", repository,
                         "--name", entry["artifact"], "--dir", str(directory)], check=True)
-    record = manifest(directory, planned)
+    record = manifest(directory, planned, {"commit": os.environ["GITHUB_SHA"], "tree": args.tree})
     (directory / MANIFEST).write_text(json.dumps(record, indent=2) + "\n")
     print(json.dumps(record, indent=2))
 
@@ -225,10 +324,15 @@ def main():
     p = commands.add_parser("plan")
     p.add_argument("--snapshot", required=True)
     p.add_argument("--container", required=True)
+    p.add_argument("--environment", default="Development")
+    p.add_argument("--version", default="")
     p.set_defaults(run=cmd_plan)
     p = commands.add_parser("collect")
     p.add_argument("--plan", required=True)
     p.add_argument("--dir", required=True)
+    p.add_argument("--tree", default="")
+    p.add_argument("--staging-run", default="")
+    p.add_argument("--version", default="")
     p.set_defaults(run=cmd_collect)
     args = parser.parse_args()
     args.run(args)
