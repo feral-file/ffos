@@ -296,7 +296,7 @@ jobs:
           # for the same reason as signatureVerification: the switches live
           # in a reviewed diff on the build branch and the next operator
           # finds them. disabled=true is the L0 kill switch (casts forwarded
-          # unprobed, no hints, no per-item status); L0 is ON. l1.enabled
+          # unprobed, no per-item status); L0 is ON. l1.enabled
           # turns on the nightly render probe (ffos-user#443): it renders
           # untrusted pages in the offline cache's headless Chromium while
           # the panel sleeps, so it needs offlineCache.enabled above; ON.
@@ -305,11 +305,11 @@ jobs:
           # screen, judged with the same classifier; ON. Both are ADVISORY
           # while renderConclusive is false, which is pinned here: a frame
           # that rendered is play evidence, but a blank or error-page frame
-          # only marks the work `suspect` for the app — never a skip, never
-          # a rejection. renderConclusive=true lets a corroborated render
-          # negative conclude broken (and skip); it stays OFF until the
+          # only marks the work `suspect` for the app, never a rejection.
+          # renderConclusive=true lets a corroborated render
+          # negative conclude broken; it stays OFF until the
           # fixture works are judged against the device's own frames, since
-          # a false blank hides real art. Other mediaHealth / l1 /
+          # a false blank calls real art broken. Other mediaHealth / l1 /
           # wallCapture keys from the environment secret (knownBadPageMarkers,
           # knownBad fingerprints, minAsleepSeconds, maxPerNight, settle
           # windows, blankVarianceThreshold, maxEdge) are kept. Safe on every

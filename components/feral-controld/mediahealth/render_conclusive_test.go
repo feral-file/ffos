@@ -61,9 +61,7 @@ func TestRenderConclusive_TwoBlankPlaysAreBroken(t *testing.T) {
 	assert.Equal(t, LayerPlay, rec.Layer)
 	assert.Equal(t, ReasonRenderBlank, rec.Reason)
 	assert.Equal(t, CategoryRenderBlank, rec.Category)
-	hints, err := svc.Store().Hints([]string{src}, clock.Now())
-	require.NoError(t, err)
-	assert.Contains(t, hints, src, "a conclusive render verdict is skipped like any broken")
+	assert.True(t, standingBroken(rec, clock.Now()))
 }
 
 func TestRenderConclusive_KnownBadIsNotMedia(t *testing.T) {
@@ -111,7 +109,7 @@ func TestRenderConclusive_TwoNightsOfL1(t *testing.T) {
 	rec := blank()
 	assert.Equal(t, StateBroken, rec.State, "night 2 agrees")
 	assert.Equal(t, LayerL1, rec.Layer)
-	assert.True(t, clock.Now().Before(rec.RecheckAfter), "with the ordinary broken window (hint authority)")
+	assert.True(t, clock.Now().Before(rec.RecheckAfter), "with the ordinary broken window")
 
 	cands, err := store.L1Candidates(clock.Now().Add(RecheckL1Suspect), 5)
 	require.NoError(t, err)
@@ -223,8 +221,7 @@ func wallBlank(src string) Outcome {
 }
 
 // A fetch-layer broken verdict stands over a blank wall frame, whatever
-// renderConclusive says: both layers failing report the fetch reason, and
-// the hint must not be dropped (PR #450 review, F2).
+// renderConclusive says: both layers failing report the fetch reason (PR #450 review, F2).
 func TestRenderEvidence_FetchBrokenStandsOverAWallBlank(t *testing.T) {
 	for _, conclusive := range []bool{false, true} {
 		t.Run(map[bool]string{false: "advisory", true: "conclusive"}[conclusive], func(t *testing.T) {
@@ -248,17 +245,15 @@ func TestRenderEvidence_FetchBrokenStandsOverAWallBlank(t *testing.T) {
 			assert.Equal(t, ReasonHTTPStatus, rec.Reason)
 			assert.Equal(t, 404, rec.HTTPStatus)
 			require.NotNil(t, rec.Wall, "the frame is still recorded")
-			hints, err := store.Hints([]string{src}, clock.Now())
-			require.NoError(t, err)
-			assert.Contains(t, hints, src, "the dead work stays skipped")
+			assert.True(t, standingBroken(rec, clock.Now()), "the dead work stays broken")
 		})
 	}
 }
 
 // Valid bytes never heal a render-layer broken verdict (PR #450 review,
 // F3): the verdict, its window and its backoff stand — inside the window
-// and after it — and the next byte look is held off without re-arming the
-// skip.
+// and after it — and the next byte look is held off without extending
+// the verdict.
 func TestRenderEvidence_ValidBytesKeepARenderVerdict(t *testing.T) {
 	clock := &testClock{t: time.Now()}
 	store := openConclusiveStore(t, clock)
@@ -280,7 +275,7 @@ func TestRenderEvidence_ValidBytesKeepARenderVerdict(t *testing.T) {
 	assert.Equal(t, StateBroken, rec.State, "inside the window")
 	assert.Equal(t, ReasonRenderBlank, rec.Reason)
 	assert.Equal(t, broken.RecheckAfter, rec.RecheckAfter, "the window is neither extended nor cut")
-	assert.True(t, rec.Conclusive(clock.Now()))
+	assert.True(t, standingBroken(rec, clock.Now()))
 
 	clock.t = broken.RecheckAfter.Add(time.Hour)
 	rec, err = store.ApplyProbe(src, alive)
@@ -288,7 +283,7 @@ func TestRenderEvidence_ValidBytesKeepARenderVerdict(t *testing.T) {
 	assert.Equal(t, StateBroken, rec.State, "after the window: still what the wall last showed")
 	assert.Equal(t, LayerPlay, rec.Layer)
 	assert.Equal(t, broken.ConsecutiveBroken, rec.ConsecutiveBroken, "the backoff count stands")
-	assert.False(t, rec.Conclusive(clock.Now()), "no skip authority re-armed: the work plays and its frame decides")
+	assert.False(t, standingBroken(rec, clock.Now()), "the expired verdict is not extended")
 	assert.False(t, rec.Due(clock.Now()), "the next byte look waits")
 	assert.True(t, rec.Due(clock.Now().Add(RecheckOK)))
 }

@@ -267,12 +267,12 @@ func TestGateways_ObserverMatchesAnOverriddenRequest(t *testing.T) {
 
 func TestGateways_ReportShowsTheServingHost(t *testing.T) {
 	clock := &testClock{t: time.Now()}
-	s := newTestService(t, newTableFetcher(), clock, manifestWithContract)
+	s := newTestService(t, newTableFetcher(), clock)
 	defer func() { _ = s.Close() }()
 	src := "https://arweave.net/" + txA
 	_, err := s.Store().ApplyProbe(src, ProbeResult{Verdict: VerdictAlive, Status: 206, ServedBy: "https://ar-io.dev"})
 	require.NoError(t, err)
-	rows, err := s.Report(items(src), nil)
+	rows, err := s.Report(items(src))
 	require.NoError(t, err)
 	assert.Equal(t, "ar-io.dev", rows[0].ServedBy, "a host, never a URL")
 }

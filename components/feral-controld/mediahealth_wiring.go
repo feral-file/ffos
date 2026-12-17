@@ -10,14 +10,12 @@ import (
 
 	"go.uber.org/zap"
 
-	"github.com/feral-file/ffos-user/components/feral-controld/commands"
 	"github.com/feral-file/ffos-user/components/feral-controld/config"
 	constants "github.com/feral-file/ffos-user/components/feral-controld/constant"
 	"github.com/feral-file/ffos-user/components/feral-controld/ff1config"
 	"github.com/feral-file/ffos-user/components/feral-controld/mediahealth"
 	"github.com/feral-file/ffos-user/components/feral-controld/offlinecache"
 	"github.com/feral-file/ffos-user/components/feral-controld/screenshot"
-	"github.com/feral-file/ffos-user/components/feral-controld/setupui"
 	"github.com/feral-file/ffos-user/components/feral-controld/uarewrite"
 )
 
@@ -33,7 +31,7 @@ const mediaHealthMinFreeBytes = offlinecache.DefaultMinFreeDiskBytes
 // cache's guarded fetcher, the accept-time pass, and the during-play
 // lookahead. nil when disabled or when the store cannot be opened — the daemon
 // then runs exactly as before #392: display requests forwarded
-// unprobed, no hints, no per-item status.
+// unprobed, no per-item status.
 //
 // rewriter is the kiosk's gateway policy, so the probe sees the same wire
 // the player fetches (ipfs.io/dweb.link content-addressed paths go to the
@@ -45,16 +43,13 @@ const mediaHealthMinFreeBytes = offlinecache.DefaultMinFreeDiskBytes
 // connectivity edges, see main): play failures observed while it is false
 // are recorded but never counted, so an outage cannot mark the wall broken.
 //
-// pushHints, when non-nil, delivers the hint-only push (newHintSender); the
-// returned pusher's Run must be driven by the caller, like the lookahead's.
-//
 // overrideActive says the kiosk interceptor runs and will load a work
 // through the fallback gateway the probe found serving it.
-func wireMediaHealth(cfg config.MediaHealthConfig, rewriter *uarewrite.Policy, overrideActive bool, kioskUA func() string, online func() bool, replayable func(string) bool, pushHints mediahealth.HintSender, logger *zap.Logger) (*mediahealth.Service, *mediahealth.Lookahead, *mediahealth.HintPusher) {
+func wireMediaHealth(cfg config.MediaHealthConfig, rewriter *uarewrite.Policy, overrideActive bool, kioskUA func() string, online func() bool, logger *zap.Logger) (*mediahealth.Service, *mediahealth.Lookahead) {
 	gateways := mediahealth.NewGateways(cfg.IPFSGateways, cfg.ArweaveGateways)
 	if cfg.Disabled {
-		logger.Warn("media health disabled by config; display requests are forwarded unprobed and carry no hints")
-		return nil, nil, nil
+		logger.Warn("media health disabled by config; display requests are forwarded unprobed")
+		return nil, nil
 	}
 	store, err := mediahealth.Open(constants.MEDIA_HEALTH_STORE_FILE, mediahealth.Options{
 		Build:            mediahealth.Build{Controld: installedControldVersion()},
@@ -77,7 +72,7 @@ func wireMediaHealth(cfg config.MediaHealthConfig, rewriter *uarewrite.Policy, o
 		// and a store that will not open must cost observations, never the
 		// wall. Restart=always retries on the next start.
 		logger.Error("media health store unavailable; running without media observations", zap.Error(err))
-		return nil, nil, nil
+		return nil, nil
 	}
 	maxBytes := cfg.ProbeMaxBytes
 	if maxBytes <= 0 {
@@ -109,20 +104,12 @@ func wireMediaHealth(cfg config.MediaHealthConfig, rewriter *uarewrite.Policy, o
 	if cfg.Lookahead >= 0 {
 		lookahead = &mediahealth.Lookahead{Prober: prober, Store: store, Logger: logger}
 	}
-	contract := &mediahealth.PlayerContract{Path: setupui.DefaultContractPath}
-	var pusher *mediahealth.HintPusher
-	if pushHints != nil {
-		pusher = &mediahealth.HintPusher{Send: pushHints, Supported: contract.SupportsHintPush, Logger: logger}
-	}
 	svc := mediahealth.New(mediahealth.Config{
-		Store:      store,
-		Prober:     prober,
-		Contract:   contract,
-		Lookahead:  lookahead,
-		Pusher:     pusher,
-		Online:     online,
-		Replayable: replayable,
-		Logger:     logger,
+		Store:     store,
+		Prober:    prober,
+		Lookahead: lookahead,
+		Online:    online,
+		Logger:    logger,
 	})
 	count, _ := store.Count()
 	logger.Info("media health store opened",
@@ -133,11 +120,7 @@ func wireMediaHealth(cfg config.MediaHealthConfig, rewriter *uarewrite.Policy, o
 		zap.Int("cast_concurrency", cmp.Or(cfg.CastConcurrency, mediahealth.DefaultConcurrency)),
 		zap.Bool("lookahead", lookahead != nil),
 		zap.Bool("rewriter", rewriter != nil))
-	if pusher != nil {
-		// The Service computes the map exactly as every push does.
-		pusher.Hints = svc.Hints
-	}
-	return svc, lookahead, pusher
+	return svc, lookahead
 }
 
 // installedControldVersion reads the installed version from the FF1 config
@@ -273,85 +256,4 @@ func (k kioskWall) CaptureWall(ctx context.Context) (*mediahealth.WallFrame, err
 		return nil, fmt.Errorf("%w: %w", mediahealth.ErrFrameUnavailable, err)
 	}
 	return &mediahealth.WallFrame{Image: frame.Image, Masks: frame.Masks, Clipped: frame.Clipped}, nil
-}
-
-// cdpSend is the kiosk CDP client's Send, the one method the hint pusher's
-// sender needs.
-type cdpSend func(method string, params map[string]interface{}) (interface{}, error)
-
-// hintPushEvaluateMethod is the DevTools method the hint push evaluates
-// through. The CDP client that owned this name is gone; the unwired hint
-// sender below keeps its wire shape until it is ported or removed.
-const hintPushEvaluateMethod = "Runtime.evaluate"
-
-// newHintSender builds the hint pusher's delivery: `setMediaHealth` over
-// the kiosk CDP client through `window.handleCDPRequest`, the same
-// evaluate the content-policy commands use, fenced on the player-session
-// generation the same way — a reply that crossed a generation change came
-// from a page that is gone, and the new page's boot display carries its own
-// hints. The map holds source URLs: it travels over loopback CDP only, as
-// every displayPlaylist push already does.
-func newHintSender(send cdpSend, generation func() uint64) mediahealth.HintSender {
-	return func(_ context.Context, castSeq int64, hints map[string]mediahealth.Hint) ([]int, error) {
-		cmd := commands.Command{Type: commands.CMD_SET_MEDIA_HEALTH, Arguments: map[string]any{
-			"castSeq": castSeq,
-			// Replace semantics: the full map for the wall, {} when nothing
-			// is broken any more (a heal must reach the player too).
-			"mediaHealth": hintMapArgument(hints),
-		}}
-		b, err := cmd.JSON()
-		if err != nil {
-			return nil, err
-		}
-		before := generation()
-		result, err := send(hintPushEvaluateMethod, map[string]interface{}{
-			"expression":    fmt.Sprintf("window.handleCDPRequest(%s)", b),
-			"awaitPromise":  true,
-			"returnByValue": true,
-		})
-		if err != nil {
-			return nil, err
-		}
-		if generation() != before {
-			return nil, errors.New("media health: hint push raced a player generation change")
-		}
-		return decodeHintPushReply(result)
-	}
-}
-
-func hintMapArgument(hints map[string]mediahealth.Hint) map[string]mediahealth.Hint {
-	if hints == nil {
-		return map[string]mediahealth.Hint{}
-	}
-	return hints
-}
-
-// decodeHintPushReply reads the player's `setMediaHealth` reply, bare or
-// wrapped in the envelope's `message`: {ok:true, skippedIndices} is
-// delivered; {ok:false, error:"staleCast"} is a display request race; any other
-// answer is a refusal — a player whose manifest lists the command but
-// does not implement it answers unknown-command, and must not be retried
-// into for the rest of the display request.
-func decodeHintPushReply(result interface{}) ([]int, error) {
-	m, ok := result.(map[string]interface{})
-	if !ok {
-		return nil, fmt.Errorf("%w: unexpected reply %T", mediahealth.ErrHintPushRefused, result)
-	}
-	if msg, ok := m["message"].(map[string]interface{}); ok {
-		m = msg
-	}
-	if okValue, _ := m["ok"].(bool); !okValue {
-		if code, _ := m["error"].(string); code == "staleCast" {
-			return nil, mediahealth.ErrStaleCast
-		}
-		return nil, fmt.Errorf("%w: %v", mediahealth.ErrHintPushRefused, m["error"])
-	}
-	raw, _ := m["skippedIndices"].([]interface{})
-	skipped := make([]int, 0, len(raw))
-	for _, v := range raw {
-		if f, ok := v.(float64); ok && f >= 0 {
-			skipped = append(skipped, int(f))
-		}
-	}
-	return skipped, nil
 }

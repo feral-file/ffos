@@ -63,12 +63,11 @@ type handler struct {
 
 	// mediaHealth, when set (SetMediaHealth), is the accept-time L0 media
 	// probe pass (#304, #392): the admission verdict (every item dead ⇒
-	// sourceUnreachable), the observation store, and the per-item hint
-	// field. Independent of offlineCache above on purpose: the pass must
-	// run whether or not offline caching is enabled — its fetcher only
-	// LIVES in that package because that is where dialing untrusted
-	// playlist URLs is made safe. nil (tests, a build with the feature
-	// disabled) skips the pass entirely, degrading to the old
+	// sourceUnreachable) and the observation store. Independent of offlineCache
+	// above on purpose: the pass must run whether or not offline caching is
+	// enabled — its fetcher only LIVES in that package because that is where
+	// dialing untrusted playlist URLs is made safe. nil (tests, a build with the
+	// feature disabled) skips the pass entirely, degrading to the old
 	// accept-anything behavior — fail-open, documented at the call site.
 	mediaHealth MediaHealth
 
@@ -599,9 +598,8 @@ func (h *handler) Process(ctx context.Context, command commands.Command) (interf
 		}, nil
 	}
 	if commandType == commands.CMD_SET_MEDIA_HEALTH {
-		// Only the daemon's hint pusher may replace the player's skip map;
-		// forwarded from a controller it would hide works the device never
-		// judged broken.
+		// Never a controller command: it named works for the player to
+		// skip, which no player does.
 		return map[string]interface{}{
 			"ok":    false,
 			"error": "setMediaHealth is internal",
@@ -833,7 +831,7 @@ func (h *handler) Process(ctx context.Context, command commands.Command) (interf
 			// static branch was unaffected).
 			deviceSeriesMode := h.currentSeriesPlaybackMode()
 			delete(command.Arguments, "retireBlockedCurrent") // internal refresh-only signal
-			delete(command.Arguments, "mediaHealth")          // controld-owned hint field (#392), set before each send
+			delete(command.Arguments, "mediaHealth")          // never a controller's to set (#392)
 			// recastForMode's internal-only re-display signal (feralfile-bot F1
 			// on PR #454, 2026-11-10): the ORIGINAL display's scheduler source,
 			// carried through its rebuilt-as-static dp1_call so the branch
@@ -1223,8 +1221,7 @@ func (h *handler) Process(ctx context.Context, command commands.Command) (interf
 			// fully-cached playlist (the cached-copy fallback above) still
 			// plays. A partially-dead playlist also still plays — rejecting
 			// it would punish nine good artworks for one dead link — with
-			// the dead items logged, recorded, and HINTED to the player so
-			// it skips them without mounting (attachMediaHealthHints).
+			// the dead items logged and recorded.
 			//
 			// Placed deliberately with the slow network-bound work: after
 			// DP-1 resolution (so dynamic items are probed as resolved) and
@@ -1639,7 +1636,6 @@ func (h *handler) Process(ctx context.Context, command commands.Command) (interf
 					return
 				}
 				command.Arguments["dp1_call"] = playlist
-				h.attachMediaHealthHints(command.Arguments, playlist)
 				invalidateVerdictBeforeSend()
 				result, err = h.sendPlayerCommand(ctx, command)
 				if err != nil || !playerresponse.OK(result) {
@@ -1682,7 +1678,6 @@ func (h *handler) Process(ctx context.Context, command commands.Command) (interf
 					return nil, err
 				}
 				command.Arguments["dp1_call"] = playlist
-				h.attachMediaHealthHints(command.Arguments, playlist)
 			}
 			if commandType == commands.CMD_DISPLAY_PLAYLIST || commandType == commands.CMD_DISPLAY_DEFAULT_PLAYLIST {
 				invalidateVerdictBeforeSend()

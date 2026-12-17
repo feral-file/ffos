@@ -4,35 +4,6 @@ import (
 	"time"
 )
 
-// Hint is the per-item entry controld attaches to a displayPlaylist push
-// under the request's `mediaHealth` field (manifest contract mediaHealth
-// v1): a sparse map keyed by item source, carrying ONLY conclusively
-// broken items, so a 1,000-item wall with three dead links sends three
-// entries. The player skips a hinted item in its timeline without mounting
-// it; the item stays in its list and is reported on status.
-type Hint struct {
-	State    State    `json:"state"`
-	Category Category `json:"category,omitempty"`
-	Reason   Reason   `json:"reason,omitempty"`
-}
-
-// Hints returns the hint map for sources at now: conclusive broken records
-// only. Sources that are not in the store, ok, suspect, or broken past
-// their recheck window produce no entry.
-func (s *Store) Hints(sources []string, now time.Time) (map[string]Hint, error) {
-	records, err := s.GetMany(sources)
-	if err != nil {
-		return nil, err
-	}
-	hints := make(map[string]Hint)
-	for src, rec := range records {
-		if rec.Conclusive(now) {
-			hints[src] = Hint{State: StateBroken, Category: rec.Category, Reason: rec.Reason}
-		}
-	}
-	return hints, nil
-}
-
 // ItemHealth is the per-item annotation on player_status (`mediaHealth`,
 // index-aligned with `items`) — deliberately tiny: state, and for a
 // non-ok state the category, reason and layer. No timestamps, no URLs, no
@@ -43,16 +14,10 @@ type ItemHealth struct {
 	Category Category `json:"category,omitempty"`
 	Reason   Reason   `json:"reason,omitempty"`
 	Layer    Layer    `json:"layer,omitempty"`
-	// Skipped is whether the PLAYER is resolving past this item right now,
-	// from its own report (PlayerStatus.SkippedIndices) — the hint it
-	// actually holds, not a recomputation at poll time. State is the last
-	// observation; the two differ (an expired verdict, a replayable
-	// source, a player without the contract, a push not yet received),
-	// so the app's "Skip" badge must come from here, never from State.
-	// Always serialized.
+	// Skipped is always false: the device plays a broken item like any
+	// other. It stays on the wire because apps read it.
 	Skipped bool `json:"skipped"`
-	// Unskipped says why a broken item is NOT being skipped; present only
-	// when State is broken and Skipped is false.
+	// Unskipped is UnskippedPlayer on a broken item, absent otherwise.
 	Unskipped Unskipped `json:"unskipped,omitempty"`
 	// Issue is the latest real attempt's problem (see Issue), present only
 	// while State is NOT broken: a broken item shows its Category instead.
@@ -64,21 +29,8 @@ type ItemHealth struct {
 // Unskipped is the reason a broken item is not skipped by the player.
 type Unskipped string
 
-const (
-	// UnskippedExpired: the verdict is past its recheck window, so it is
-	// not conclusive and was not hinted.
-	UnskippedExpired Unskipped = "expired"
-	// UnskippedReplayable: the offline cache can serve the source, so the
-	// hint deliberately left it out.
-	UnskippedReplayable Unskipped = "replayable"
-	// UnskippedPlayer: the installed player does not declare the hint
-	// contract; nothing is hinted.
-	UnskippedPlayer Unskipped = "player"
-	// UnskippedPending: hinted now, but the player is not skipping it —
-	// the push carrying the hint has not happened yet, or the player
-	// chose to play it (repeat-one, or an all-broken map).
-	UnskippedPending Unskipped = "pending"
-)
+// UnskippedPlayer: the player does not skip broken items. The only value sent.
+const UnskippedPlayer Unskipped = "player"
 
 // ItemHealths returns one ItemHealth per source, in order. A source with no
 // record, or a record without a verdict, is "unknown". A broken record is
@@ -106,7 +58,7 @@ func itemHealthOf(rec *Record) ItemHealth {
 	case StateOK:
 		return ItemHealth{State: StateOK, Issue: rec.Issue}
 	case StateBroken:
-		return ItemHealth{State: rec.State, Category: rec.Category, Reason: rec.Reason, Layer: rec.Layer}
+		return ItemHealth{State: rec.State, Category: rec.Category, Reason: rec.Reason, Layer: rec.Layer, Unskipped: UnskippedPlayer}
 	}
 	return ItemHealth{State: rec.State, Category: rec.Category, Reason: rec.Reason, Layer: rec.Layer, Issue: rec.Issue}
 }
@@ -159,11 +111,11 @@ type ReportItem struct {
 }
 
 // NeedsAttention reports whether a row is worth showing on its own: a
-// verdict (broken or suspect), an issue, or a player skip. The
+// verdict (broken or suspect) or an issue. The
 // `attention` filter of getMediaHealth; rows the lookahead has not reached
 // yet read `unknown` with no issue and are not.
 func (r ReportItem) NeedsAttention() bool {
-	return r.State == StateBroken || r.State == StateSuspect || r.Issue != "" || r.Skipped
+	return r.State == StateBroken || r.State == StateSuspect || r.Issue != ""
 }
 
 // ReportInput is what the caller knows about each item on screen.
@@ -188,14 +140,15 @@ func (s *Store) Report(items []ReportInput) ([]ReportItem, error) {
 		rec := records[it.Source]
 		health := itemHealthOf(rec)
 		row := ReportItem{
-			Index:    i,
-			ID:       it.ID,
-			Title:    it.Title,
-			State:    health.State,
-			Category: health.Category,
-			Reason:   health.Reason,
-			Layer:    health.Layer,
-			Issue:    health.Issue,
+			Index:     i,
+			ID:        it.ID,
+			Title:     it.Title,
+			State:     health.State,
+			Category:  health.Category,
+			Reason:    health.Reason,
+			Layer:     health.Layer,
+			Unskipped: health.Unskipped,
+			Issue:     health.Issue,
 		}
 		if rec != nil {
 			if !rec.CheckedAt.IsZero() {

@@ -279,7 +279,7 @@ func validWebPHeader(body []byte) (bool, string) {
 // or while skipping stray bytes, is inconclusive (OK).
 //
 // Rejecting stray bytes outright marked two complete 2048x2048 JPEGs
-// corrupt_file and skipped them for a day: each carries 38 bytes of an
+// corrupt_file for a day: each carries 38 bytes of an
 // orphaned Photoshop metadata block after its Exif segment, which Chromium
 // steps over (office FF1, 2026-11-06). ff-indexer-v2's walk has the same
 // false positive.

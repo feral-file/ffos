@@ -26,7 +26,7 @@ type playFeed struct {
 func newPlayFeed(t *testing.T, online bool) *playFeed {
 	t.Helper()
 	clock := &testClock{t: time.Now().Add(-48 * time.Hour)}
-	s := newTestService(t, newTableFetcher(), clock, manifestWithContract)
+	s := newTestService(t, newTableFetcher(), clock)
 	s.online = func() bool { return online }
 	t.Cleanup(func() { _ = s.Close() })
 	return &playFeed{t: t, s: s, clock: clock, src: "https://dead.example/work"}

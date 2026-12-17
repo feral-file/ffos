@@ -17,7 +17,7 @@ import (
 // issue "started 14 minutes ago".
 func TestReport_LastObservedAtIsTheLatestLook(t *testing.T) {
 	clock := &testClock{t: time.Date(2026, 11, 10, 3, 12, 0, 0, time.UTC)}
-	s := newTestService(t, newTableFetcher(), clock, manifestWithContract)
+	s := newTestService(t, newTableFetcher(), clock)
 	defer func() { _ = s.Close() }()
 	st := s.Store()
 
@@ -40,7 +40,7 @@ func TestReport_LastObservedAtIsTheLatestLook(t *testing.T) {
 	renderedAt := clock.Now()
 
 	list := items(played, rendered, "https://o/never")
-	rows, err := s.Report(list, nil)
+	rows, err := s.Report(list)
 	require.NoError(t, err)
 
 	assert.Equal(t, StateOK, rows[0].State, "one failed play leaves the verdict")
@@ -121,7 +121,7 @@ func TestStore_ALegacyRecordKeepsItsFreshness(t *testing.T) {
 // reports no lastObservedAt at all (PR #451 review, F2).
 func TestReport_ANewRecordWithOnlyNonLooksHasNoFreshness(t *testing.T) {
 	clock := &testClock{t: time.Date(2026, 11, 10, 4, 0, 0, 0, time.UTC)}
-	s := newTestService(t, newTableFetcher(), clock, manifestWithContract)
+	s := newTestService(t, newTableFetcher(), clock)
 	defer func() { _ = s.Close() }()
 	st := s.Store()
 	outage, webgl, offline := "https://o/outage", "https://o/webgl", "https://o/offline"
@@ -131,7 +131,7 @@ func TestReport_ANewRecordWithOnlyNonLooksHasNoFreshness(t *testing.T) {
 	require.NoError(t, err)
 	_, err = st.ApplyOutcome(Outcome{Seq: 2, Source: offline, Kind: OutcomeFail, Stage: StageLoad, Code: "image", Attempt: 1}, false)
 	require.NoError(t, err)
-	rows, err := s.Report(items(outage, webgl, offline), nil)
+	rows, err := s.Report(items(outage, webgl, offline))
 	require.NoError(t, err)
 	for _, row := range rows {
 		assert.Empty(t, row.LastObservedAt, "row %d: nothing the device did was a look at the source", row.Index)
@@ -144,7 +144,7 @@ func TestReport_ANewRecordWithOnlyNonLooksHasNoFreshness(t *testing.T) {
 // 11:00 (PR #451 review, F1).
 func TestReport_ALookThatKeepsTheVerdictStillCounts(t *testing.T) {
 	clock := &testClock{t: time.Date(2026, 11, 10, 2, 0, 0, 0, time.UTC)}
-	s := newTestService(t, newTableFetcher(), clock, manifestWithContract)
+	s := newTestService(t, newTableFetcher(), clock)
 	defer func() { _ = s.Close() }()
 	st := s.Store()
 	src := "https://o/suspect"
@@ -164,7 +164,7 @@ func TestReport_ALookThatKeepsTheVerdictStillCounts(t *testing.T) {
 	_, err = st.ApplyProbe(src, ProbeResult{Verdict: VerdictAlive, Status: 200, Declared: "text/html", Sniffed: "text/html"})
 	require.NoError(t, err)
 
-	rows, err := s.Report(items(src), nil)
+	rows, err := s.Report(items(src))
 	require.NoError(t, err)
 	assert.Equal(t, StateSuspect, rows[0].State, "valid bytes never heal a render verdict")
 	assert.Equal(t, "2026-11-10T04:00:00Z", rows[0].LastObservedAt, "the valid probe at 11:00 local was a look")

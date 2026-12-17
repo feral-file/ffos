@@ -48,7 +48,7 @@ func TestStore_OpaqueReadyNeverHealsABrokenVerdict(t *testing.T) {
 	rec, err := s.ApplyOutcome(Outcome{Seq: 1, Source: "https://o/a", Kind: OutcomeOK, Stage: StageReady, MediaType: "iframe", At: clock.t.Format(time.RFC3339Nano)}, true)
 	require.NoError(t, err)
 	assert.Equal(t, StateBroken, rec.State, "an error page in an iframe is not a heal")
-	assert.True(t, rec.Conclusive(clock.t), "the hint keeps its authority")
+	assert.True(t, standingBroken(rec, clock.t), "the verdict still stands")
 }
 
 func dnsUnresolved(healthy bool) ProbeResult {
@@ -88,12 +88,8 @@ func TestStore_DNSStreakConcludesAfterADay(t *testing.T) {
 	assert.Equal(t, ReasonDNS, rec.Reason)
 	assert.Equal(t, CategorySourceMissing, rec.Category)
 	assert.Equal(t, LayerL0, rec.Layer)
-	assert.True(t, rec.Conclusive(clock.t))
+	assert.True(t, standingBroken(rec, clock.t))
 	assert.True(t, rec.RetryAfter.IsZero(), "a verdict carries no transient hold")
-
-	hints, err := s.Hints([]string{src}, clock.t)
-	require.NoError(t, err)
-	assert.Contains(t, hints, src, "the concluded name is hinted")
 
 	clock.Advance(RecheckBroken + time.Second)
 	rec, err = s.ApplyProbe(src, ProbeResult{Verdict: VerdictAlive, Status: 200})

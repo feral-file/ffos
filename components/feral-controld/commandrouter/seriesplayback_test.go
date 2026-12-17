@@ -1043,9 +1043,7 @@ type deadSourcesProber struct {
 	probes int
 }
 
-func (p *deadSourcesProber) HintArgument([]dp1playlist.PlaylistItem) interface{} { return nil }
-
-func (p *deadSourcesProber) Report([]dp1playlist.PlaylistItem, []int) ([]mediahealth.ReportItem, error) {
+func (p *deadSourcesProber) Report([]dp1playlist.PlaylistItem) ([]mediahealth.ReportItem, error) {
 	return nil, nil
 }
 

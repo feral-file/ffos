@@ -27,22 +27,13 @@ import (
 )
 
 // fakeMediaHealth is a directly-controllable commandrouter.MediaHealth
-// double: results is returned verbatim, probed records what was asked, and
-// hints is handed back as the hint argument for every push (hinted records
-// what it was asked for).
+// double: results is returned verbatim and probed records what was asked.
 type fakeMediaHealth struct {
 	results []mediahealth.ProbeResult
 	probed  [][]string
-	hints   interface{}
-	hinted  [][]dp1playlist.PlaylistItem
 }
 
-func (f *fakeMediaHealth) HintArgument(items []dp1playlist.PlaylistItem) interface{} {
-	f.hinted = append(f.hinted, items)
-	return f.hints
-}
-
-func (f *fakeMediaHealth) Report([]dp1playlist.PlaylistItem, []int) ([]mediahealth.ReportItem, error) {
+func (f *fakeMediaHealth) Report([]dp1playlist.PlaylistItem) ([]mediahealth.ReportItem, error) {
 	return nil, nil
 }
 

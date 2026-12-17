@@ -175,9 +175,6 @@ func TestWallCapture_TwoBlankPlaysAreSuspect(t *testing.T) {
 		}
 		_ = sources
 	}
-	hints, err := svc.Store().Hints([]string{src}, clock.Now())
-	require.NoError(t, err)
-	assert.Empty(t, hints, "suspect is never a skip")
 }
 
 // A rendered frame during a play whose content-type check said 404 is the

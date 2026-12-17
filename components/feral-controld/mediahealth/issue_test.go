@@ -186,7 +186,7 @@ func TestIssue_CastTimeoutWritesNothing(t *testing.T) {
 
 func TestIssue_Surfaces(t *testing.T) {
 	clock := &testClock{t: time.Date(2026, 11, 6, 14, 0, 0, 0, time.UTC)}
-	s := newTestService(t, newTableFetcher(), clock, manifestWithContract)
+	s := newTestService(t, newTableFetcher(), clock)
 	defer func() { _ = s.Close() }()
 	st := s.Store()
 	_, err := st.ApplyProbe("https://o/flaky", transient(0, UnreachableNoAnswer, true))
@@ -203,7 +203,7 @@ func TestIssue_Surfaces(t *testing.T) {
 		list[i].ID, list[i].Title = "id-"+strconv.Itoa(i), "work "+strconv.Itoa(i)
 	}
 
-	health := s.ItemHealths(list, nil)
+	health := s.ItemHealths(list)
 	assert.Equal(t, ItemHealth{State: StateUnknown, Issue: IssueNoAnswer}, health[0])
 	assert.Equal(t, ItemHealth{State: StateOK, Issue: IssueRateLimited}, health[1], "plays fine, host throttles the checks")
 	assert.Empty(t, health[2].Issue, "broken shows its category instead")
@@ -212,7 +212,7 @@ func TestIssue_Surfaces(t *testing.T) {
 	require.NoError(t, err)
 	assert.NotContains(t, string(raw), "issue", "never-checked items carry no issue key")
 
-	rows, err := s.Report(list, nil)
+	rows, err := s.Report(list)
 	require.NoError(t, err)
 	assert.Equal(t, IssueNoAnswer, rows[0].Issue)
 	assert.Equal(t, "2026-11-06T14:00:00Z", rows[0].IssueSince)
@@ -230,7 +230,7 @@ func TestIssue_Surfaces(t *testing.T) {
 func TestIssue_FailedPlaysOnTheReport(t *testing.T) {
 	f := newPlayFeed(t, true)
 	f.emit(infuraPlay()...)
-	rows, err := f.s.Report(items(f.src), nil)
+	rows, err := f.s.Report(items(f.src))
 	require.NoError(t, err)
 	assert.Equal(t, 1, rows[0].FailedPlays)
 	assert.Equal(t, IssuePlayFailed, rows[0].Issue)

@@ -192,7 +192,7 @@ func TestPollPlayerStatus_CarriesSummary(t *testing.T) {
 			map[string]any{"id": "b", "source": "https://o/b"},
 		},
 	}})
-	p.itemHealthSource = func(items []dp1playlist.PlaylistItem, _ []int) []mediahealth.ItemHealth {
+	p.itemHealthSource = func(items []dp1playlist.PlaylistItem) []mediahealth.ItemHealth {
 		return []mediahealth.ItemHealth{{State: mediahealth.StateOK}, {State: mediahealth.StateBroken}}
 	}
 

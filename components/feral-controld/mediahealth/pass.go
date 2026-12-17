@@ -34,11 +34,10 @@ import (
 // Items sources in play order with a small pool, paced per host by the
 // shared HostLimiter, and leaves the rest to the lookahead, which walks
 // the whole wall at one request every Gap. Items beyond the pass are
-// unknown at display (no hint — fail-open) and get their hint on the next
-// push. The all-dead rejection keeps its reach: while every source seen so
-// far is dead the pass continues, batch by batch, up to the budget, so a
-// display of 200 dead items is still refused and a display request of 24 dead items in
-// front of a live one still plays.
+// unknown at display (fail-open). The all-dead rejection keeps its reach:
+// while every source seen so far is dead the pass continues, batch by batch,
+// up to the budget, so a display of 200 dead items is still refused and a
+// display request of 24 dead items in front of a live one still plays.
 type Prober struct {
 	Probe  *Probe
 	Store  *Store
@@ -168,7 +167,7 @@ func (p *Prober) Preflight(ctx context.Context, sources []string) []ProbeResult 
 	// of one URL are two items with two records — one may have played ok
 	// while the other is broken), so a sibling's verdict must never be
 	// copied onto it; only the request is shared (PR #438 review, round
-	// 2, F9). Capacity hints are capped at the budget so a playlist
+	// 2, F9). Capacities are capped at the budget so a playlist
 	// repeating one tiny URL cannot size an allocation.
 	settled := make([]bool, len(sources))
 	// writes collects every record the pass settles outside the worker
@@ -186,7 +185,7 @@ func (p *Prober) Preflight(ctx context.Context, sources []string) []ProbeResult 
 			case results[i].Verdict == VerdictDead:
 				// A provably malformed data: URI, or a payload that is not
 				// what it declares, is as conclusive as a 404 and can never
-				// heal; it needs a record and a hint like any other broken
+				// heal; it needs a record like any other broken
 				// source (PR #438 review, round 3, F13).
 				writes = append(writes, ProbeWrite{Source: source, Result: results[i]})
 			case probeWritesRecord(results[i]) && stored[source].Due(at):
@@ -284,7 +283,7 @@ func (p *Prober) Preflight(ctx context.Context, sources []string) []ProbeResult 
 	// Fan each probed verdict back out to the wire-identical siblings that
 	// had no verdict of their own, after the barrier so every read sees a
 	// settled result — and record it under every sibling's own key, so a
-	// freshly probed variant carries its own record (and hint) too.
+	// freshly probed variant carries its own record too.
 	for i := range sources {
 		if settled[i] {
 			continue
@@ -514,10 +513,9 @@ func fromStoreVerdict(rec *Record, now time.Time) Verdict {
 			// The work failed to RENDER here (a watchdog, a decode error, a
 			// blank wall frame), which says nothing about whether its
 			// origin answers. Answered without a request, as any stored
-			// verdict is, but inconclusive: the hint still steps the wall
-			// past it, while an owner who display requests that one work on purpose
-			// gets it played (the player's retry budget judges it) instead
-			// of a sourceUnreachable that names no unreachable source.
+			// verdict is, but inconclusive: an owner who display requests that one
+			// work on purpose gets it played (the player's retry budget judges it)
+			// instead of a sourceUnreachable that names no unreachable source.
 			return VerdictInconclusive
 		}
 		return VerdictDead

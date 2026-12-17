@@ -7,7 +7,7 @@ package mediahealth
 // fingerprint (an error page that paints fine), a blank frame (confirmed by a
 // second, longer render), or a real render. Its verdicts are stored under the
 // record's `l1` sub-record and shown to the app as `suspect`; unless
-// mediaHealth.renderConclusive is set, they are NEVER a hint and NEVER count
+// mediaHealth.renderConclusive is set, they NEVER count
 // toward display rejection — a blank frame is weaker evidence than a
 // byte-level failure, and a false blank hides real art, the worst outcome
 // here.
@@ -546,8 +546,8 @@ func (l *L1) renderAndRecord(ctx context.Context, rec *Record) {
 	// that paints between the two settles and keep it suspect for as long
 	// as nothing plays it; F27 — the indexer's healing probes use the
 	// confirmation window the same way), and of a record concluded broken
-	// in the render layer — the same recovery probe, for a verdict that
-	// skips the work (PR #450 review, F6).
+	// in the render layer — the same recovery probe, for a verdict
+	// only a rendered frame heals (PR #450 review, F6).
 	confirm := rec.L1 != nil && (rec.L1.ConsecutiveBlank == 1 || rec.State == StateSuspect) ||
 		rec.renderLayerBroken()
 	if confirm {

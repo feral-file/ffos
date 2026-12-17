@@ -648,7 +648,7 @@ var defaultGateways = NewGateways(nil, nil)
 //     kiosk interceptor then loads it through (Record.ServedBy) — so the
 //     verdict and the wall agree. Without the interceptor (OverrideActive
 //     false) it is a gateway failure instead: issue server_error, an
-//     answer that ends the unreachable streak, never a verdict or a hint.
+//     answer that ends the unreachable streak, never a verdict.
 //   - A gateway's content rule fails (a type mismatch, an error page): that
 //     is a verdict about the content itself, and it stands.
 //   - Every gateway says 404/410: broken, confirmed.

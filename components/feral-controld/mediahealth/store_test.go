@@ -17,6 +17,11 @@ type testClock struct{ t time.Time }
 func (c *testClock) Now() time.Time          { return c.t }
 func (c *testClock) Advance(d time.Duration) { c.t = c.t.Add(d) }
 
+// standingBroken reports a broken verdict still inside its recheck window.
+func standingBroken(rec *Record, now time.Time) bool {
+	return rec.State == StateBroken && now.Before(rec.RecheckAfter)
+}
+
 func openTestStore(t *testing.T, clock *testClock) *Store {
 	t.Helper()
 	s, err := Open(filepath.Join(t.TempDir(), "media-health", "store.db"), Options{
@@ -40,7 +45,7 @@ func TestStore_ApplyProbe_AliveDeadTransient(t *testing.T) {
 	assert.Equal(t, LayerL0, rec.Layer)
 	assert.Equal(t, "origin.example", rec.Host)
 	assert.Equal(t, clock.t.Add(RecheckOK), rec.RecheckAfter)
-	assert.False(t, rec.Conclusive(clock.t))
+	assert.False(t, standingBroken(rec, clock.t))
 	assert.Equal(t, "test", rec.Build.Controld)
 
 	clock.Advance(time.Hour)
@@ -57,8 +62,8 @@ func TestStore_ApplyProbe_AliveDeadTransient(t *testing.T) {
 	assert.Equal(t, CategorySourceMissing, rec.Category)
 	assert.Equal(t, 1, rec.ConsecutiveBroken)
 	assert.Equal(t, clock.t.Add(RecheckBroken), rec.RecheckAfter)
-	assert.True(t, rec.Conclusive(clock.t))
-	assert.False(t, rec.Conclusive(clock.t.Add(RecheckBroken)), "past the window the verdict no longer skips the work")
+	assert.True(t, standingBroken(rec, clock.t))
+	assert.False(t, standingBroken(rec, clock.t.Add(RecheckBroken)), "past the window the verdict no longer stands")
 
 	// Guard refusals and inline items write nothing.
 	before, _ := s.Get(src)
@@ -100,9 +105,6 @@ func TestStore_TransientOnlyRecordSchedulesRetryButHasNoVerdict(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, StateUnknown, health[0].State)
 	assert.Equal(t, StateUnknown, health[1].State)
-	hints, err := s.Hints([]string{"https://o/a"}, clock.t)
-	require.NoError(t, err)
-	assert.Empty(t, hints)
 }
 
 func TestStore_ApplyOutcome_Corroboration(t *testing.T) {
@@ -122,7 +124,7 @@ func TestStore_ApplyOutcome_Corroboration(t *testing.T) {
 	assert.Equal(t, LayerPlay, rec.Layer)
 	assert.Equal(t, CategoryRenderFailed, rec.Category)
 	assert.Equal(t, ReasonRenderDecode, rec.Reason)
-	assert.True(t, rec.Conclusive(clock.t))
+	assert.True(t, standingBroken(rec, clock.t))
 
 	rec, err = s.ApplyOutcome(Outcome{Source: src, Kind: OutcomeOK, Stage: StageReady, MediaType: "video"}, true)
 	require.NoError(t, err)
@@ -247,27 +249,17 @@ func TestStore_ApplyOutcome_DetectFailThenReadyInOnePlayIsOK(t *testing.T) {
 	assert.Equal(t, 0, rec.Plays.ConsecutiveFail)
 }
 
-func TestStore_HintsAndItemHealths(t *testing.T) {
+func TestStore_ItemHealthsAndReport(t *testing.T) {
 	clock := &testClock{t: time.Date(2026, 11, 4, 10, 0, 0, 0, time.UTC)}
 	s := openTestStore(t, clock)
 	_, _ = s.ApplyProbe("https://o/ok", ProbeResult{Verdict: VerdictAlive, Status: 200})
 	_, _ = s.ApplyProbe("https://o/dead", ProbeResult{Verdict: VerdictDead, Status: 404, Reason: ReasonHTTPStatus})
 	_, _ = s.ApplyProbe("https://o/old", ProbeResult{Verdict: VerdictDead, Status: 404, Reason: ReasonHTTPStatus})
 
-	later := clock.t.Add(RecheckBroken + time.Minute)
-	hints, err := s.Hints([]string{"https://o/ok", "https://o/dead", "https://o/old", "https://o/none"}, clock.t)
-	require.NoError(t, err)
-	assert.Len(t, hints, 2)
-	assert.Equal(t, Hint{State: StateBroken, Category: CategorySourceMissing, Reason: ReasonHTTPStatus}, hints["https://o/dead"])
-
-	hints, err = s.Hints([]string{"https://o/dead"}, later)
-	require.NoError(t, err)
-	assert.Empty(t, hints, "a broken verdict past its recheck window stops hinting")
-
 	health, err := s.ItemHealths([]string{"https://o/ok", "https://o/old", "https://o/none"})
 	require.NoError(t, err)
 	assert.Equal(t, ItemHealth{State: StateOK}, health[0])
-	assert.Equal(t, ItemHealth{State: StateBroken, Category: CategorySourceMissing, Reason: ReasonHTTPStatus, Layer: LayerL0}, health[1], "status still shows the last observation")
+	assert.Equal(t, ItemHealth{State: StateBroken, Category: CategorySourceMissing, Reason: ReasonHTTPStatus, Layer: LayerL0, Unskipped: UnskippedPlayer}, health[1], "status still shows the last observation")
 	assert.Equal(t, ItemHealth{State: StateUnknown}, health[2])
 
 	rows, err := s.Report([]ReportInput{{ID: "a", Title: "A", Source: "https://o/dead"}, {ID: "b", Source: "https://o/none"}})

@@ -1284,15 +1284,14 @@ func initializeApp(
 	// replaces the former source preflight — a displayPlaylist whose every
 	// item source definitively answers dead is still rejected at accept time
 	// — and additionally records every verdict in the device's observation
-	// store, hints the player past conclusively broken items, probes ahead
-	// during play, and annotates player_status per item. Wired against the
-	// raw handler before NewGate wraps it (SetMediaHealth's contract), and
-	// independently of whether the offline cache is enabled (the fetcher
-	// lives there, the feature does not). mediaHealth.disabled is the
-	// runtime kill switch, for the same reason the preflight had one: the
-	// pass can REFUSE the device's primary function, so a verdict rule that
-	// misjudges an origin class on the fleet must be recoverable by a config
-	// edit, not a package rollback.
+	// store, probes ahead during play, and annotates player_status per item.
+	// Wired against the raw handler before NewGate wraps it (SetMediaHealth's
+	// contract), and independently of whether the offline cache is enabled (the
+	// fetcher lives there, the feature does not). mediaHealth.disabled is the
+	// runtime kill switch, for the same reason the preflight had one: the pass
+	// can REFUSE the device's primary function, so a verdict rule that misjudges
+	// an origin class on the fleet must be recoverable by a config edit, not a
+	// package rollback.
 	// mediaHealthOnline mirrors the mediator's applied internet verdict for
 	// the media health service (false until the first verdict is applied:
 	// "unknown" must not blame a source). Fed through the internet-observer
@@ -1300,22 +1299,14 @@ func initializeApp(
 	// mediator's single observer seam.
 	var mediaHealthOnline atomic.Bool
 	internetObservers = append(internetObservers, func(connected bool) { mediaHealthOnline.Store(connected) })
-	// A source the offline cache can replay is never hinted (the hint would
-	// hide what replay interception could show); the check is the same one
-	// the display request rescue uses, and only counts when kiosk replay is wired.
-	var mediaHealthReplayable func(string) bool
-	if offlineCache != nil && kioskReplay != nil {
-		mediaHealthReplayable = func(source string) bool { return offlineCache.HasReplayableItem(source) }
-	}
 	mediaHealthCfg := config.Get().MediaHealthTuning(logger)
 	// The probe sends the kiosk's own User-Agent (kiosk_useragent.go), read
 	// from the kiosk's DevTools endpoint for the app's lifetime.
 	kioskUA := newNativeKioskUserAgent(nativePlayer, logger)
-	mediaHealthSvc, mediaHealthLookahead, mediaHealthPusher := wireMediaHealth(mediaHealthCfg, uaPolicy, uaPolicy != nil, kioskUA.Get, mediaHealthOnline.Load, mediaHealthReplayable, nil, logger)
+	mediaHealthSvc, mediaHealthLookahead := wireMediaHealth(mediaHealthCfg, uaPolicy, uaPolicy != nil, kioskUA.Get, mediaHealthOnline.Load, logger)
 	if mediaHealthSvc != nil {
 		nativeCommands.GatewayOverride = mediaHealthSvc.GatewayOverride
 		commandrouter.SetMediaHealth(rawCmdHandler, mediaHealthSvc, logger)
-		playlistScheduler.SetHintSource(mediaHealthSvc.HintArgument)
 		status.SetItemHealthSource(poller, mediaHealthSvc.ItemHealths)
 		executor.SetMediaHealthResetter(mediaHealthSvc.Reset)
 		playbackObservers = append(playbackObservers, func(st *status.PlayerStatus) {
@@ -1359,9 +1350,6 @@ func initializeApp(
 			func() bool { _, asleep := devicectl.PlayerAsleepSince(executor); return asleep }, logger); wc != nil {
 			mediaHealthSvc.SetWallCapture(wc)
 			go wc.Run(context)
-		}
-		if mediaHealthPusher != nil {
-			go mediaHealthPusher.Run(context)
 		}
 	}
 	// Player status without the full item list (feral-file#3597 step 2): the
@@ -1426,9 +1414,6 @@ func initializeApp(
 
 	// Playlist refresher
 	playlistRefresher := playlist_refresher.New(context, dp1, poller, nativeCommands, kioskReplay, offlineCache, json, playlistScheduler, clock, logger)
-	if mediaHealthSvc != nil {
-		playlist_refresher.SetMediaHealthHints(playlistRefresher, mediaHealthSvc.HintArgument, logger)
-	}
 	if offlineCacheChanged != nil {
 		offlineCacheChanged(playlistRefresher.ForceRefresh)
 	}

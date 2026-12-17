@@ -2,10 +2,8 @@
 // store (feral-file/ffos-user#392): one record per playlist item source,
 // written by the L0 byte probe (this package), by the play outcomes the
 // player reports, and later by the L1 nightly render. The record decides
-// two things and reports a third:
+// one thing and reports another:
 //
-//   - the per-item HINT handed to the player on every displayPlaylist
-//     push, so a conclusively broken item is skipped without being mounted;
 //   - the admission verdict of a display request (every item dead ⇒ sourceUnreachable),
 //     derived from the same probe pass that used to be the standalone
 //     preflight (#304);
@@ -19,14 +17,15 @@
 //
 // Two invariants every writer must keep:
 //
-//  1. No observation hides a work. A hint is produced only by this device's
-//     own CONCLUSIVE verdict (a broken record inside its recheck window); a
-//     transient failure (429, 5xx, timeout, guard refusal) is never persisted
-//     as a verdict. Nothing central is ever consumed as a block list.
-//  2. Source URLs stay on the device. The record holds the source so hints
-//     can be keyed by it over loopback CDP; every log line goes through the
-//     Fetcher's redacted label, and the status surfaces (ItemHealth, Report)
-//     carry no URL at all.
+//  1. No observation hides a work. A broken work still plays with the rest of
+//     its playlist; a display request is refused only when every item is
+//     dead, and a stored verdict counts toward that only inside its recheck
+//     window. A transient failure (429, 5xx, timeout, guard refusal) is never
+//     persisted as a verdict. Nothing central is ever consumed as a block
+//     list.
+//  2. Source URLs stay on the device. The record holds the source so a due one
+//     can be probed again; every log line goes through the Fetcher's redacted
+//     label, and the status surfaces (ItemHealth, Report) carry no URL at all.
 package mediahealth
 
 import (
@@ -52,13 +51,13 @@ type State string
 const (
 	// StateOK: the last conclusive observation rendered or passed L0.
 	StateOK State = "ok"
-	// StateBroken: a conclusive failure. Hints and the admission verdict
-	// read it only while the record is inside its recheck window
-	// (Record.Conclusive); the status surfaces show it regardless, since it
+	// StateBroken: a conclusive failure. The admission verdict
+	// reads it only while the record is inside its recheck window
+	// (fromStoreVerdict); the status surfaces show it regardless, since it
 	// is still the last thing this device saw.
 	StateBroken State = "broken"
 	// StateSuspect: an L1 (nightly render) verdict. Reported to the app,
-	// never hinted and never counted toward rejection — L1 is an experiment
+	// never counted toward rejection — L1 is an experiment
 	// (its gate is behind config) and a blank frame is weaker evidence than
 	// a byte-level failure.
 	StateSuspect State = "suspect"
@@ -88,7 +87,7 @@ const (
 	// tell, but nothing it tried would serve it — an origin that gave no
 	// usable answer for a day (the unreachable streak), or a gateway that
 	// answered 404 for a content-addressed source no other gateway
-	// confirmed missing. Still broken (skipped, rechecked daily), but not
+	// confirmed missing. Still broken (rechecked daily), but not
 	// source_missing: arweave.net timing out on a transaction that is on
 	// chain read "missing" to the app for nine works on the office FF1
 	// (2026-11-09), which the owner reads as "this work is gone".
@@ -242,7 +241,7 @@ const recordVersion = 1
 // (bbolt value) contract: add fields, never rename.
 type Record struct {
 	V int `json:"v"`
-	// Source is item.source exactly as pushed to the player: the hint key.
+	// Source is item.source exactly as pushed to the player.
 	// Device-only — see the package doc.
 	Source string `json:"source"`
 	// WireURL is the URL the L0 probe actually dialed (after the kiosk
@@ -286,8 +285,7 @@ type Record struct {
 	// They never change State. RetryAfter is when the next attempt may run
 	// after one — tracked apart from RecheckAfter so a rate-limited origin
 	// is left alone for RetryTransient WITHOUT extending an expired broken
-	// verdict's authority to skip playback (Conclusive reads RecheckAfter
-	// only).
+	// verdict's window (fromStoreVerdict reads RecheckAfter only).
 	LastError   string     `json:"lastError,omitempty"`
 	LastErrorAt *time.Time `json:"lastErrorAt,omitempty"`
 	RetryAfter  time.Time  `json:"retryAfter,omitempty"`
@@ -488,15 +486,6 @@ func (r *Record) legacyObservedAt() time.Time {
 		later(r.L1.At)
 	}
 	return seen
-}
-
-// Conclusive reports whether the record's broken verdict is current enough
-// to act on: hints and the admission verdict read ONLY this. A broken
-// record past its recheck window is still shown to the app as broken (it
-// is the last thing observed) but no longer skips the work — "no
-// observation hides a work" means a stale one must not either.
-func (r *Record) Conclusive(now time.Time) bool {
-	return r != nil && r.State == StateBroken && now.Before(r.RecheckAfter)
 }
 
 // Due reports whether the record wants another look: past its recheck

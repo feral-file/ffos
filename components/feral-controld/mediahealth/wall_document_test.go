@@ -68,9 +68,7 @@ func TestWallDocument_AFrameOfTheKiosksErrorPageIsNotEvidence(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, StateBroken, rec.State, "two plays that never rendered")
 	assert.Equal(t, LayerPlay, rec.Layer)
-	hints, err := svc.Store().Hints([]string{src}, clock.Now())
-	require.NoError(t, err)
-	assert.Contains(t, hints, src)
+	assert.True(t, standingBroken(rec, clock.Now()))
 }
 
 // The latest document answer is what the frame shows: a retry served 2xx
@@ -184,53 +182,4 @@ func TestWallDocument_AnUntypedRecordIsJudgedOnItsErrorPagePlay(t *testing.T) {
 	assert.Equal(t, 504, rec.Wall.MainStatus)
 	assert.Equal(t, 1, rec.Plays.ConsecutiveFail)
 	assert.Zero(t, rec.Plays.OK, "the error page's ready is not a success")
-}
-
-// A display request's first item loads before the next poll reports the new wall: its
-// document navigation is matched against the playlist last pushed (Hints),
-// so a 504 there is observed and its error-page frame is no evidence.
-func TestWallDocument_TheFirstItemOfACastIsObserved(t *testing.T) {
-	clock := &testClock{t: time.Now()}
-	cap := &fakeWall{frames: []*WallFrame{{Image: errorPage(), Clipped: true}}}
-	svc, w := newWallRig(t, clock, cap)
-	src := "https://o/first-of-display"
-	seedSoftware(t, svc.Store(), src)
-	svc.Hints([]string{src, "https://o/second"})                                    // the push
-	svc.ObserveNavigation(Navigation{URL: src + "?display_mode=crop", Status: 504}) // the kiosk loads it at once
-	clock.Advance(3 * time.Second)
-	svc.ObservePlayback(items(src, "https://o/second"), 0, ready(), readyOutcomes(1, src)) // the first poll sees it on screen
-	clock.Advance(DefaultWallSettle)
-	require.True(t, w.Step(context.Background()))
-	rec, err := svc.Store().Get(src)
-	require.NoError(t, err)
-	assert.Equal(t, 1, rec.Plays.ConsecutiveFail, "the GET 504 was observed and counted")
-	assert.Equal(t, RenderStalled, rec.Wall.Verdict)
-	assert.Equal(t, 504, rec.Wall.MainStatus)
-	assert.Equal(t, LayerL0, rec.Layer, "not healed")
-}
-
-// On a fresh daemon there is no poll before the first pending one: a 504
-// observed before any poll is still this mount's, however many pending
-// polls follow (PR #450 review, F18 second round).
-func TestWallDocument_AFailureBeforeTheFirstPollIsThisMounts(t *testing.T) {
-	clock := &testClock{t: time.Now()}
-	cap := &fakeWall{frames: []*WallFrame{{Image: errorPage(), Clipped: true}}}
-	svc, w := newWallRig(t, clock, cap)
-	src := "https://o/first-after-start"
-	seedSoftware(t, svc.Store(), src)
-	svc.Hints([]string{src})
-	svc.ObserveNavigation(Navigation{URL: src, Status: 504}) // before any poll
-	for i := 0; i < 2; i++ {
-		clock.Advance(5 * time.Second)
-		svc.ObservePlayback(items(src), 0, pending(), &Outcomes{CastSeq: 1})
-	}
-	clock.Advance(5 * time.Second)
-	svc.ObservePlayback(items(src), 0, ready(), readyOutcomes(1, src))
-	clock.Advance(DefaultWallSettle)
-	require.True(t, w.Step(context.Background()))
-	rec, err := svc.Store().Get(src)
-	require.NoError(t, err)
-	assert.Equal(t, RenderStalled, rec.Wall.Verdict)
-	assert.Equal(t, 504, rec.Wall.MainStatus)
-	assert.Equal(t, LayerL0, rec.Layer, "not healed")
 }

@@ -493,9 +493,7 @@ type stallingProber struct {
 	during func()
 }
 
-func (p *stallingProber) HintArgument([]dp1playlist.PlaylistItem) interface{} { return nil }
-
-func (p *stallingProber) Report([]dp1playlist.PlaylistItem, []int) ([]mediahealth.ReportItem, error) {
+func (p *stallingProber) Report([]dp1playlist.PlaylistItem) ([]mediahealth.ReportItem, error) {
 	return nil, nil
 }
 
@@ -766,9 +764,7 @@ type verdictProber struct {
 	redactSources bool
 }
 
-func (p *verdictProber) HintArgument([]dp1playlist.PlaylistItem) interface{} { return nil }
-
-func (p *verdictProber) Report([]dp1playlist.PlaylistItem, []int) ([]mediahealth.ReportItem, error) {
+func (p *verdictProber) Report([]dp1playlist.PlaylistItem) ([]mediahealth.ReportItem, error) {
 	return nil, nil
 }
 
@@ -1392,10 +1388,6 @@ func TestValidationPointersDropsAnythingUnrecognized(t *testing.T) {
 	require.Equal(t, []string{"/items/0/source"},
 		dp1.ValidationPointers(errors.New("validation failed\n- at '/items/0/source': '/media/a?token=SECRET' is not valid 'uri'")))
 }
-
-func (*barrierScheduler) SetHintSource(playlistschedule.HintSource) {}
-
-func (*capturingScheduler) SetHintSource(playlistschedule.HintSource) {}
 
 // startItem names the work a controller wants a display request to open on. controld
 // forwards it to the player (untouched, but for an onchfs source's spelling:

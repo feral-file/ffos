@@ -113,9 +113,7 @@ const (
 // than the source: a lost WebGL context, or a detect-stage transport failure
 // (the device is offline). Such outcomes are recorded on the play stats for
 // the app and the support bundle but never advance a verdict — counting
-// them would let an outage mark every work on the wall broken, and a
-// conclusive broken record is skipped before it is mounted, so the play
-// layer could never heal it once the network returned.
+// them would let an outage mark every work on the wall broken.
 // readyIsEvidence reports whether a `ready` outcome proves the source
 // rendered. Only renderers that report their own load or decode failures
 // count (image, video, audio, model). Opaque embeds (iframe, object, pdf)

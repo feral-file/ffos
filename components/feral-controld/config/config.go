@@ -66,7 +66,7 @@ type SourceProbeConfig struct {
 // typo must never crash-loop this recovery-critical daemon.
 type MediaHealthConfig struct {
 	// Disabled turns the whole feature off: no store, no accept-time pass (display requests
-	// are forwarded unprobed, the pre-#304 behavior), no hints, no lookahead,
+	// are forwarded unprobed, the pre-#304 behavior), no lookahead,
 	// no per-item status. The remedy if a verdict rule ever systematically
 	// misjudges an origin class on the fleet — a config edit, not a rollback.
 	Disabled bool `json:"disabled"`
@@ -114,11 +114,10 @@ type MediaHealthConfig struct {
 	WallCapture *MediaHealthWallCaptureConfig `json:"wallCapture,omitempty"`
 	// RenderConclusive lets a corroborated render negative — a blank or
 	// known-bad frame from the nightly render or the wall, agreed by an
-	// earlier night, another play or the other source — conclude broken:
-	// skipped, and counted toward rejecting an all-broken display. Off (the
-	// default) keeps every render negative suspect, advisory. Turn it on
+	// earlier night, another play or the other source — conclude broken.
+	// Off (the default) keeps every render negative suspect, advisory. Turn it on
 	// only once the office fixture shows no false blanks among its healthy
-	// works: a false blank hides real art.
+	// works: a false blank calls real art broken.
 	RenderConclusive bool `json:"renderConclusive,omitempty"`
 	// Malformed records that the block did not decode; every field then
 	// reads as its default.
@@ -126,7 +125,7 @@ type MediaHealthConfig struct {
 }
 
 // MediaHealthL1Config tunes the nightly render probe. Its verdicts are
-// reported to the app as `suspect` and never skip or reject anything, so
+// reported to the app as `suspect` and never reject anything, so
 // every knob here is about cost and sensitivity, never about playback.
 type MediaHealthL1Config struct {
 	// Enabled turns the probe on. Off by default: it renders untrusted

@@ -7,28 +7,20 @@ import (
 	"go.uber.org/zap"
 
 	"github.com/feral-file/ffos-user/components/feral-controld/commands"
-	"github.com/feral-file/ffos-user/components/feral-controld/dp1"
 	"github.com/feral-file/ffos-user/components/feral-controld/mediahealth"
 )
 
 // MediaHealth is the router's view of mediahealth.Service
-// (feral-file/ffos-user#392): the accept-time L0 pass, the per-item hint
-// field, and the getMediaHealth report. Consumer-owned so the router never
-// depends on the service's construction; nil (tests, a build with the
-// feature disabled) skips the pass entirely — fail-open, the pre-#304
-// accept-anything behavior — and sends no hints.
+// (feral-file/ffos-user#392): the accept-time L0 pass and the getMediaHealth
+// report. Consumer-owned so the router never depends on the service's
+// construction; nil (tests, a build with the feature disabled) skips the pass
+// entirely — fail-open, the pre-#304 accept-anything behavior.
 type MediaHealth interface {
 	// Preflight probes sources (bounded) and records every verdict; one
 	// result per source in input order. See mediahealth.Prober.Preflight.
 	Preflight(ctx context.Context, sources []string) []mediahealth.ProbeResult
-	// HintArgument returns the value for the displayPlaylist request's
-	// `mediaHealth` field for items — the conclusively broken ones — or nil
-	// when there are none or the installed player does not declare the
-	// contract.
-	HintArgument(items []dp1playlist.PlaylistItem) interface{}
-	// Report builds the getMediaHealth rows for the items on screen, with
-	// the player's own report of the indices it is skipping.
-	Report(items []dp1playlist.PlaylistItem, skipped []int) ([]mediahealth.ReportItem, error)
+	// Report builds the getMediaHealth rows for the items on screen.
+	Report(items []dp1playlist.PlaylistItem) ([]mediahealth.ReportItem, error)
 }
 
 // SetMediaHealth injects the media-health service onto h, if h supports it
@@ -46,22 +38,6 @@ func SetMediaHealth(h Handler, svc MediaHealth, logger *zap.Logger) {
 
 func (h *handler) setMediaHealth(svc MediaHealth) {
 	h.mediaHealth = svc
-}
-
-// attachMediaHealthHints sets args["mediaHealth"] for the playlist about to
-// be sent, or removes it. Called immediately before each displayPlaylist
-// send, on the FINAL item list (after the content-policy projection and the
-// scheduler's displayAt filtering), so the hints describe exactly the items
-// the player receives. The field is controld-owned: any value a controller
-// sent was dropped at the top of Process.
-func (h *handler) attachMediaHealthHints(args map[string]interface{}, playlist *dp1.Playlist) {
-	delete(args, "mediaHealth")
-	if h.mediaHealth == nil || playlist == nil {
-		return
-	}
-	if hints := h.mediaHealth.HintArgument(playlist.Items); hints != nil {
-		args["mediaHealth"] = hints
-	}
 }
 
 // maxMediaHealthReportItems bounds the EMPTY-request getMediaHealth reply
@@ -161,14 +137,14 @@ func (h *handler) handleGetMediaHealth(ctx context.Context, command commands.Com
 	items := *playerStatus.Items
 	total := len(items)
 	if query.paged {
-		return h.pagedMediaHealth(items, playerStatus.SkippedIndices, playerStatus.Outcomes, query)
+		return h.pagedMediaHealth(items, playerStatus.Outcomes, query)
 	}
 	truncated := false
 	if len(items) > maxMediaHealthReportItems {
 		items = items[:maxMediaHealthReportItems]
 		truncated = true
 	}
-	rows, err := h.mediaHealth.Report(items, playerStatus.SkippedIndices)
+	rows, err := h.mediaHealth.Report(items)
 	if err != nil {
 		return nil, err
 	}
@@ -187,8 +163,8 @@ func (h *handler) handleGetMediaHealth(ctx context.Context, command commands.Com
 
 // pagedMediaHealth builds the paged getMediaHealth reply: one store read
 // over the whole wall (the rows are needed to filter), then the page.
-func (h *handler) pagedMediaHealth(items []dp1playlist.PlaylistItem, skipped []int, outcomes *mediahealth.Outcomes, query mediaHealthQuery) (interface{}, error) {
-	rows, err := h.mediaHealth.Report(items, skipped)
+func (h *handler) pagedMediaHealth(items []dp1playlist.PlaylistItem, outcomes *mediahealth.Outcomes, query mediaHealthQuery) (interface{}, error) {
+	rows, err := h.mediaHealth.Report(items)
 	if err != nil {
 		return nil, err
 	}

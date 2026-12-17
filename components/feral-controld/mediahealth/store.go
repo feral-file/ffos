@@ -28,8 +28,8 @@ import (
 // Why bbolt: the store is PERMANENT (it survives reboot and, through the
 // best-effort OTA carry, full-image updates; only a factory reset clears it)
 // and UNBOUNDED by count — a collector wall can hold hundreds of
-// thousands of works over the years. The hint path needs one point read per
-// playlist item on every display request, and the status path the same on every poll,
+// thousands of works over the years. The display path needs one point read per
+// playlist item on every request, and the status path the same on every poll,
 // which a B+tree over an mmap answers in microseconds without loading
 // anything at startup. Per-record JSON files (the offline cache's shape) or
 // a JSONL log with an in-memory index would both need a startup scan and
@@ -94,8 +94,7 @@ type Options struct {
 	// Build is stamped on every verdict this process writes.
 	Build Build
 	// RenderConclusive (mediaHealth.renderConclusive, default false): a
-	// corroborated render negative concludes broken (skipped, counted
-	// toward rejecting an all-broken display) instead of suspect. Off until
+	// corroborated render negative concludes broken instead of suspect. Off until
 	// the office fixture shows no false blanks among its healthy works.
 	RenderConclusive bool
 	// MinFreeBytes refuses writes when the filesystem has less free space.
@@ -245,7 +244,7 @@ func (s *Store) GetMany(sources []string) (map[string]*Record, error) {
 			rec, derr := s.decode(items.Get([]byte(Key(src))))
 			if derr != nil {
 				// One unreadable record must not blank a whole playlist's
-				// hints; it reads as unknown and is logged once here.
+				// verdicts; it reads as unknown and is logged once here.
 				s.logger.Warn("media health: unreadable record skipped", zap.Error(derr))
 				continue
 			}
@@ -936,8 +935,7 @@ func probeMutation(res ProbeResult, now time.Time) func(rec *Record, existed boo
 				// only a frame that renders heals it (PR #450 review,
 				// F3). The next byte look waits RecheckOK through
 				// RetryAfter, which — unlike RecheckAfter — never extends
-				// the verdict's authority to skip the work: once that
-				// window ends the work plays and its frame decides.
+				// the verdict's own window.
 				rec.RetryAfter = now.Add(RecheckOK)
 				return true
 			}
@@ -968,7 +966,7 @@ func probeMutation(res ProbeResult, now time.Time) func(rec *Record, existed boo
 			rec.DeclaredType, rec.SniffedType = res.Declared, res.Sniffed
 		default:
 			// Transient: hold the next attempt, never the verdict. An
-			// expired broken verdict stays expired (no skip authority) and
+			// expired broken verdict stays expired and
 			// the source is left alone for RetryTransient — or for the
 			// shorter pause the origin itself asked for (Retry-After on a
 			// 429/503): a host saying "30 s" should not cost the source an
@@ -1374,9 +1372,9 @@ func outcomeMutation(o Outcome, count, contentAddressed, renderConclusive bool, 
 					// A fetch-layer verdict (L0's, or the content-type
 					// check's) stands, current or expired: both layers
 					// failing report the fetch reason, and a frame is
-					// never grounds to withdraw it — a suspect would drop
-					// the hint and put a dead work back on the wall (PR
-					// #450 review, F2). The frame is recorded under
+					// never grounds to withdraw it — a suspect would
+					// hide that the work's source is dead (PR #450
+					// review, F2). The frame is recorded under
 					// `wall` and counted in the run.
 					return true
 				}

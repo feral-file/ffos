@@ -36,7 +36,7 @@ import (
 // (mediahealth.Service.ItemHealths): one entry per item, in order, or nil
 // when the store cannot be read. A func rather than a method on MediaHealth
 // so that interface's fakes stay as they are.
-type ItemHealthSource func(items []dp1playlist.PlaylistItem, skipped []int) []mediahealth.ItemHealth
+type ItemHealthSource func(items []dp1playlist.PlaylistItem) []mediahealth.ItemHealth
 
 // SetStatusForms wires the player_status opt-in registry and the item-health
 // lookup onto h (the raw handler, before NewGate wraps it, like
@@ -229,26 +229,19 @@ func (h *handler) handleGetPlaylistItems(ctx context.Context, command commands.C
 	reply["healthRevision"] = status.HealthRevision(h.statusPoller)
 	// The verdicts are looked up by the real sources, so from items, not
 	// from page (whose sources are blanked).
-	if health := h.itemHealthsAt(items, playerStatus.SkippedIndices, start, start+len(page)); health != nil {
+	if health := h.itemHealthsAt(items, start, start+len(page)); health != nil {
 		reply["mediaHealth"] = health
 	}
 	return reply, nil
 }
 
 // itemHealthsAt returns the media verdicts of items[start:end], index-aligned
-// with that range, or nil when no lookup is wired or it fails. skipped holds
-// absolute indices, so it is shifted into the range's own.
-func (h *handler) itemHealthsAt(items []dp1playlist.PlaylistItem, skipped []int, start, end int) []mediahealth.ItemHealth {
+// with that range, or nil when no lookup is wired or it fails.
+func (h *handler) itemHealthsAt(items []dp1playlist.PlaylistItem, start, end int) []mediahealth.ItemHealth {
 	if h.itemHealths == nil || start >= end {
 		return nil
 	}
-	var shifted []int
-	for _, i := range skipped {
-		if i >= start && i < end {
-			shifted = append(shifted, i-start)
-		}
-	}
-	health := h.itemHealths(items[start:end], shifted)
+	health := h.itemHealths(items[start:end])
 	if len(health) != end-start {
 		return nil
 	}

@@ -3568,7 +3568,7 @@ that), or a **paged** request with any of:
 |---|---|---|
 | `offset` | integer ≥ 0 | first row to return, among the rows the filter admits |
 | `limit` | integer 1–1000 | default 500 |
-| `filter` | `"all"` \| `"attention"` | `attention` = `state` broken or suspect, or any `issue`, or `skipped` |
+| `filter` | `"all"` \| `"attention"` | `attention` = `state` broken or suspect, or any `issue` |
 
 Any other key, type or value is **rejected** with
 `{ "ok": false, "status": "error", "error": "invalid request" }` rather than
@@ -3591,7 +3591,7 @@ over. Typical use is one request: `{"filter":"attention"}`.
   "items": [
     { "index": 0, "id": "a", "title": "Genome #12", "state": "broken",
       "category": "source_missing", "reason": "http_status", "layer": "l0",
-      "skipped": true,
+      "skipped": false, "unskipped": "player",
       "checkedAt": "2026-11-04T10:00:00Z", "lastObservedAt": "2026-11-04T10:00:00Z",
       "plays": { "ok": 0, "fail": 2 } },
     { "index": 1, "id": "b", "title": "Study", "state": "ok", "skipped": false,
@@ -3605,19 +3605,16 @@ over. Typical use is one request: `{"filter":"attention"}`.
       "failedPlays": 1, "plays": { "ok": 0, "fail": 1 } },
     { "index": 2, "id": "c", "title": "Drift", "state": "broken",
       "category": "source_missing", "reason": "http_status", "layer": "l0",
-      "skipped": false, "unskipped": "expired",
+      "skipped": false, "unskipped": "player",
       "checkedAt": "2026-11-01T10:00:00Z" }
   ]
 }
 ```
 
-`skipped` is whether the player is resolving past the row right now, from
-the player's own report of the hint map it holds — the only input for a
-"Skip" label; `state` is the last observation and the two differ (an
-expired verdict, a replayable source, a player without the contract, a push
-not yet received). `unskipped` (`expired` | `replayable` | `player` |
-`pending`) says which, and is present only when `state` is `broken` and
-`skipped` is false.
+`skipped` is always `false` and `unskipped` is always `player` on a `broken`
+row (absent on any other): the player does not skip broken works, it plays
+them like any other. Both fields stay because apps read them. Earlier
+releases also documented `expired`, `replayable` and `pending`; none is sent.
 
 `state` is `ok`, `broken`, `suspect` (an L1 render verdict, reported but never
 acted on) or `unknown` (never observed). `category` is the closed app-facing
@@ -3660,10 +3657,8 @@ when the feature is disabled by config or its store could not be opened.
 
 The same verdicts ride every `player_status` notification as the index-aligned
 `mediaHealth` array (state, category, reason, layer, skipped, unskipped and
-`issue` — the time fields stay here), and every
-`displayPlaylist` push carries a controld-owned `mediaHealth` request field
-naming the conclusively broken items for the player to skip — a controller
-cannot set that field; any value sent is dropped.
+`issue` — the time fields stay here). A `mediaHealth` field a controller puts
+on `displayPlaylist` is dropped, and `setMediaHealth` is refused.
 
 ### Content policy effect on playlists
 

@@ -99,7 +99,7 @@ func pageTestStatus(n int, title string) *status.PlayerStatus {
 	pl.ID = "pl"
 	pl.Items = items
 	index := 0
-	return &status.PlayerStatus{Ok: true, Playlist: pl, Items: &pl.Items, Index: &index, SkippedIndices: []int{3, 150}}
+	return &status.PlayerStatus{Ok: true, Playlist: pl, Items: &pl.Items, Index: &index}
 }
 
 func TestGetPlaylistItems(t *testing.T) {
@@ -109,9 +109,8 @@ func TestGetPlaylistItems(t *testing.T) {
 	digest := status.ItemsDigest(*ps.Items)
 	ts.mockStatusPoller.EXPECT().FetchPlayerStatus(gomock.Any()).Return(ps, nil).AnyTimes()
 	var asked []dp1playlist.PlaylistItem
-	var askedSkipped []int
-	commandrouter.SetStatusForms(ts.handler, nil, func(items []dp1playlist.PlaylistItem, skipped []int) []mediahealth.ItemHealth {
-		asked, askedSkipped = items, skipped
+	commandrouter.SetStatusForms(ts.handler, nil, func(items []dp1playlist.PlaylistItem) []mediahealth.ItemHealth {
+		asked = items
 		out := make([]mediahealth.ItemHealth, len(items))
 		for i := range out {
 			out[i] = mediahealth.ItemHealth{State: mediahealth.StateOK}
@@ -140,15 +139,15 @@ func TestGetPlaylistItems(t *testing.T) {
 		assert.Contains(t, got, "healthRevision")
 		require.Len(t, asked, 100)
 		assert.Equal(t, "https://o/0", asked[0].Source, "health is looked up by the real sources")
-		assert.Equal(t, []int{3}, askedSkipped, "skipped indices inside the page")
 	})
-	t.Run("a middle page shifts skipped indices", func(t *testing.T) {
+	t.Run("a middle page asks for its own items", func(t *testing.T) {
 		got := get(map[string]any{"itemsDigest": digest, "offset": float64(140), "limit": float64(20)})
 		assert.Equal(t, float64(140), got["offset"])
 		items := got["items"].([]any)
 		require.Len(t, items, 20)
 		assert.Equal(t, "id-140", items[0].(map[string]any)["id"])
-		assert.Equal(t, []int{10}, askedSkipped)
+		require.Len(t, asked, 20)
+		assert.Equal(t, "https://o/140", asked[0].Source)
 	})
 	t.Run("the last page is short and past the end is empty", func(t *testing.T) {
 		got := get(map[string]any{"itemsDigest": digest, "offset": float64(200)})
@@ -225,7 +224,7 @@ func TestCheckStatus_SummaryMembersAndForm(t *testing.T) {
 	ts := setup(t)
 	defer ts.teardown()
 	forms := statusform.NewRegistry(nil)
-	commandrouter.SetStatusForms(ts.handler, forms, func(items []dp1playlist.PlaylistItem, _ []int) []mediahealth.ItemHealth {
+	commandrouter.SetStatusForms(ts.handler, forms, func(items []dp1playlist.PlaylistItem) []mediahealth.ItemHealth {
 		require.Len(t, items, 1, "checkStatus asks for the current item only")
 		require.Equal(t, "https://o/b", items[0].Source)
 		return []mediahealth.ItemHealth{{State: mediahealth.StateBroken}}

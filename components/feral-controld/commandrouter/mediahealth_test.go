@@ -1,8 +1,7 @@
 package commandrouter_test
 
-// Media health on the displayPlaylist path (feral-file/ffos-user#392): the
-// per-item hint field rides every display request on the FINAL item list, a
-// controller can never inject it, and getMediaHealth reports one verdict
+// Media health on the displayPlaylist path (feral-file/ffos-user#392): a
+// controller can never put a mediaHealth field on a push, and getMediaHealth reports one verdict
 // per item of the playlist on screen. The pass's verdicts and the admission
 // rule are covered by handler_sourceprobe_test.go; the probe itself by the
 // mediahealth package.
@@ -26,51 +25,7 @@ import (
 	"github.com/feral-file/ffos-user/components/feral-controld/status"
 )
 
-func TestDisplayPlaylist_CarriesHintsForTheFinalItemList(t *testing.T) {
-	ts := setup(t)
-	defer ts.teardown()
-
-	playlistURL := "https://example.com/playlist.json"
-	ts.mockDP1.EXPECT().
-		ProcessPlaylistURLForCast(ts.ctx, playlistURL, gomock.Any()).
-		Return(probeTestPlaylist("https://origin.example/dead", "https://origin.example/alive"), dp1.CastPlan{}, nil).
-		Times(1)
-	var expr string
-	ts.mockCDP.EXPECT().
-		Send(mocks.METHOD_EVALUATE, gomock.Any()).
-		DoAndReturn(func(_ string, params map[string]interface{}) (interface{}, error) {
-			expr, _ = params["expression"].(string)
-			return playerOkResponse(), nil
-		}).
-		Times(1)
-	ts.mockStatusPoller.EXPECT().ForceRefresh().Times(1)
-
-	fake := &fakeMediaHealth{
-		results: []mediahealth.ProbeResult{
-			{Source: "https://origin.example/dead", Verdict: mediahealth.VerdictDead, Status: 404, Reason: mediahealth.ReasonHTTPStatus},
-			{Source: "https://origin.example/alive", Verdict: mediahealth.VerdictAlive, Status: 200},
-		},
-		hints: map[string]mediahealth.Hint{
-			"https://origin.example/dead": {State: mediahealth.StateBroken, Category: mediahealth.CategorySourceMissing, Reason: mediahealth.ReasonHTTPStatus},
-		},
-	}
-	commandrouter.SetMediaHealth(ts.handler, fake, ts.logger)
-
-	// A controller-supplied hint map must be dropped, never forwarded.
-	command := displayPlaylistURLCommand(playlistURL)
-	command.Arguments["mediaHealth"] = map[string]interface{}{"https://origin.example/alive": map[string]interface{}{"state": "broken"}}
-
-	_, err := ts.handler.Process(ts.ctx, command)
-	require.NoError(t, err)
-
-	assert.Contains(t, expr, `"mediaHealth":{"https://origin.example/dead":{"state":"broken","category":"source_missing","reason":"http_status"}}`)
-	assert.NotContains(t, expr, `"https://origin.example/alive":{"state"`)
-	require.Len(t, fake.hinted, 1, "hints are asked for once, immediately before the send")
-	require.Len(t, fake.hinted[0], 2)
-	assert.Equal(t, "https://origin.example/dead", fake.hinted[0][0].Source)
-}
-
-func TestDisplayPlaylist_NoHintsLeavesTheFieldAbsent(t *testing.T) {
+func TestDisplayPlaylist_DropsAControllersMediaHealth(t *testing.T) {
 	ts := setup(t)
 	defer ts.teardown()
 
@@ -245,7 +200,7 @@ type reportingMediaHealth struct {
 	asked []dp1playlist.PlaylistItem
 }
 
-func (r *reportingMediaHealth) Report(items []dp1playlist.PlaylistItem, _ []int) ([]mediahealth.ReportItem, error) {
+func (r *reportingMediaHealth) Report(items []dp1playlist.PlaylistItem) ([]mediahealth.ReportItem, error) {
 	r.asked = items
 	rows := make([]mediahealth.ReportItem, len(items))
 	for i, it := range items {

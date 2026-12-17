@@ -1680,8 +1680,7 @@ func TestCommandHandler_Process_StagedFactoryReset_ServesReadOnly(t *testing.T) 
 	}
 }
 
-// setMediaHealth replaces the player's skip map; only the daemon's hint
-// pusher may send it. From a controller it is refused before CDP is touched.
+// setMediaHealth is refused from a controller before the player is touched.
 func TestCommandHandler_Process_SetMediaHealthIsInternal(t *testing.T) {
 	ctrl := gomock.NewController(t)
 	defer ctrl.Finish()
