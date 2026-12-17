@@ -211,24 +211,36 @@ func TestStore_OpenWithdrawsPlayVerdictsWithoutEvidence(t *testing.T) {
 	assert.Empty(t, due)
 }
 
-// A run that an earlier release opened on a failure it inferred is not a play
-// the next real failure can corroborate.
-func TestStore_ApplyOutcome_AnInferredRunCorroboratesNothing(t *testing.T) {
-	clock := &testClock{t: time.Date(2026, 11, 4, 10, 0, 0, 0, time.UTC)}
-	s := openTestStore(t, clock)
-	const src = "https://o/a"
-	_, err := s.update(src, func(rec *Record, _ bool) bool {
-		rec.Plays.ConsecutiveFail, rec.Plays.RunFail = 1, &PlayFailure{Stage: "inferred"}
-		return true
-	})
-	require.NoError(t, err)
-	refused := Outcome{Source: src, Kind: OutcomeFail, Stage: StageDetect, Code: "404"}
-	rec, err := s.ApplyOutcome(refused, true)
-	require.NoError(t, err)
-	assert.Empty(t, rec.State)
-	rec, err = s.ApplyOutcome(refused, true)
-	require.NoError(t, err)
-	assert.Equal(t, StateBroken, rec.State)
+// A run that an earlier release opened on a failure that does not count now is
+// not a play the next real failure can corroborate.
+func TestStore_ApplyOutcome_AnOldRunCorroboratesNothing(t *testing.T) {
+	const cid = "https://ipfs.io/ipfs/bafybeigdyrzt5sfp7udm7hu76uh7y26nf3efuylqabf3oclgtqy55fbzdi"
+	for name, tc := range map[string]struct {
+		src string
+		run PlayFailure
+	}{
+		"inferred":            {"https://o/a", PlayFailure{Stage: "inferred"}},
+		"rate limited":        {"https://o/a", PlayFailure{Stage: StageDetect, Code: "429"}},
+		"one gateway refused": {cid, PlayFailure{Stage: StageDetect, Code: "404"}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			clock := &testClock{t: time.Date(2026, 11, 4, 10, 0, 0, 0, time.UTC)}
+			s := openTestStore(t, clock)
+			_, err := s.update(tc.src, func(rec *Record, _ bool) bool {
+				rec.Plays.ConsecutiveFail, rec.Plays.RunFail = 1, &tc.run
+				return true
+			})
+			require.NoError(t, err)
+			failed := Outcome{Source: tc.src, Kind: OutcomeFail, Stage: StageDecode}
+			rec, err := s.ApplyOutcome(failed, true)
+			require.NoError(t, err)
+			assert.Empty(t, rec.State)
+			assert.Equal(t, 1, rec.Plays.ConsecutiveFail)
+			rec, err = s.ApplyOutcome(failed, true)
+			require.NoError(t, err)
+			assert.Equal(t, StateBroken, rec.State)
+		})
+	}
 }
 
 func TestStore_ApplyOutcome_DeviceFailuresNeverConclude(t *testing.T) {

@@ -1426,10 +1426,11 @@ func outcomeMutation(o Outcome, count, contentAddressed, renderConclusive bool, 
 				return true
 			}
 			rec.Plays.Fail++
-			if rec.Plays.RunFail != nil && reasonForStage(rec.Plays.RunFail.Stage) == "" {
+			if f := rec.Plays.RunFail; f != nil && (reasonForStage(f.Stage) == "" ||
+				f.Stage == StageDetect && (contentAddressed || f.Code == "429")) {
 				// A run an earlier release opened on a failure that would not
 				// count now corroborates nothing.
-				rec.Plays.ConsecutiveFail = 0
+				rec.Plays.ConsecutiveFail, rec.Plays.RunFail = 0, nil
 			}
 			if stale {
 				// History only: a failure from before the current verdict
