@@ -20,7 +20,7 @@ import (
 // reset the cursor; a sequence rollback (page restart) must.
 func TestDrainer_CursorSurvivesCastsAndResetsOnRollback(t *testing.T) {
 	var d Drainer
-	ring := []Outcome{{Seq: 1, Source: "a", Kind: OutcomeFail, Stage: StageLoad}}
+	ring := []Outcome{{Seq: 1, Source: "a", Kind: OutcomeFail, Stage: StageDecode}}
 	fresh, _, _ := d.Drain(&Outcomes{CastSeq: 1, Entries: ring})
 	assert.Len(t, fresh, 1)
 	fresh, _, _ = d.Drain(&Outcomes{CastSeq: 2, Entries: ring})
@@ -43,54 +43,13 @@ func TestService_SameRingAcrossCastsDoesNotCorroborate(t *testing.T) {
 	s := newTestService(t, newTableFetcher(), clock)
 	defer func() { _ = s.Close() }()
 	list := items("https://o/a")
-	ring := []Outcome{{Seq: 1, Source: "https://o/a", Kind: OutcomeFail, Stage: StageLoad, Attempt: 1}}
+	ring := []Outcome{{Seq: 1, Source: "https://o/a", Kind: OutcomeFail, Stage: StageDecode}}
 	s.ObservePlayback(list, 0, nil, &Outcomes{CastSeq: 1, Entries: ring})
 	s.ObservePlayback(list, 0, nil, &Outcomes{CastSeq: 2, Entries: ring})
 	rec, err := s.Store().Get("https://o/a")
 	require.NoError(t, err)
 	assert.Equal(t, 1, rec.Plays.Fail)
 	assert.Empty(t, rec.State)
-}
-
-// F3: several stages of ONE attempt are one failure; a new play counts again.
-func TestService_OnePlayCountsOnce(t *testing.T) {
-	clock := &testClock{t: time.Now()}
-	s := newTestService(t, newTableFetcher(), clock)
-	defer func() { _ = s.Close() }()
-	list := items("https://o/a", "https://o/b")
-	s.ObservePlayback(list, 0, nil, &Outcomes{CastSeq: 1, Entries: []Outcome{
-		{Seq: 1, Source: "https://o/a", Kind: OutcomeFail, Stage: StageDetect, Code: "503", Attempt: 1},
-		{Seq: 2, Source: "https://o/a", Kind: OutcomeFail, Stage: StageLoad, Code: "image", Attempt: 1},
-		{Seq: 3, Source: "https://o/a", Kind: OutcomeFail, Stage: StageLoad, Code: "image", Attempt: 2},
-		{Seq: 4, Source: "https://o/a", Kind: OutcomeFail, Stage: StageExhausted, Attempt: 3},
-	}})
-	rec, err := s.Store().Get("https://o/a")
-	require.NoError(t, err)
-	assert.Equal(t, 1, rec.Plays.Fail, "detect, load, retry and exhaustion of one mount are one failure")
-	assert.Empty(t, rec.State)
-	assert.Equal(t, StageExhausted, rec.Plays.LastFail.Stage, "the terminal stage is still the diagnostic")
-
-	// Another item plays, then a comes round again: a distinct play.
-	s.ObservePlayback(list, 1, nil, &Outcomes{CastSeq: 1, Entries: []Outcome{
-		{Seq: 5, Source: "https://o/b", Kind: OutcomeOK, Stage: StageReady, MediaType: "image"},
-		{Seq: 6, Source: "https://o/a", Kind: OutcomeFail, Stage: StageLoad, Code: "image", Attempt: 1},
-	}})
-	rec, err = s.Store().Get("https://o/a")
-	require.NoError(t, err)
-	assert.Equal(t, 2, rec.Plays.Fail)
-	assert.Equal(t, StateBroken, rec.State, "the second distinct play corroborates")
-
-	// One-item playlist: exhaustion ends the play, the next mount counts.
-	one := items("https://o/c")
-	s.ObservePlayback(one, 0, nil, &Outcomes{CastSeq: 2, Entries: []Outcome{
-		{Seq: 7, Source: "https://o/c", Kind: OutcomeFail, Stage: StageLoad, Attempt: 1},
-		{Seq: 8, Source: "https://o/c", Kind: OutcomeFail, Stage: StageExhausted, Attempt: 3},
-		{Seq: 9, Source: "https://o/c", Kind: OutcomeFail, Stage: StageLoad, Attempt: 1},
-	}})
-	rec, err = s.Store().Get("https://o/c")
-	require.NoError(t, err)
-	assert.Equal(t, 2, rec.Plays.Fail)
-	assert.Equal(t, StateBroken, rec.State)
 }
 
 // F2: a deadline mid-body is the probe's clock, not truncation.
@@ -218,8 +177,8 @@ func TestLookahead_SweepSkipsOnWallRowsInsideTheQuery(t *testing.T) {
 func TestDrainer_ReconnectToSamePageReappliesNothing(t *testing.T) {
 	var d Drainer
 	ring := []Outcome{
-		{Seq: 1, Source: "a", Kind: OutcomeFail, Stage: StageLoad, Attempt: 1, At: "t1"},
-		{Seq: 2, Source: "a", Kind: OutcomeFail, Stage: StageWatchdog, Attempt: 1, At: "t2"},
+		{Seq: 1, Source: "a", Kind: OutcomeFail, Stage: StageDecode, At: "t1"},
+		{Seq: 2, Source: "a", Kind: OutcomeFail, Stage: StageDecode, At: "t2"},
 	}
 	fresh, _, restarted := d.Drain(&Outcomes{CastSeq: 1, Entries: ring})
 	assert.Len(t, fresh, 2)
@@ -239,7 +198,7 @@ func TestDrainer_ReconnectToSamePageReappliesNothing(t *testing.T) {
 
 	d.Reset() // generation bump: a real reload, numbering restarts
 	fresh, _, restarted = d.Drain(&Outcomes{CastSeq: 1, Entries: []Outcome{
-		{Seq: 1, Source: "a", Kind: OutcomeFail, Stage: StageLoad, Attempt: 1, At: "t9"},
+		{Seq: 1, Source: "a", Kind: OutcomeFail, Stage: StageDecode, At: "t9"},
 	}})
 	assert.Equal(t, []string{"a"}, sourcesOf(fresh), "a ring holding nothing remembered is a new page")
 	assert.True(t, restarted)
@@ -249,7 +208,7 @@ func TestDrainer_ReconnectToSamePageReappliesNothing(t *testing.T) {
 	assert.Empty(t, fresh)
 	assert.False(t, restarted, "an empty ring cannot be classified yet")
 	fresh, _, restarted = d.Drain(&Outcomes{CastSeq: 1, Entries: []Outcome{
-		{Seq: 1, Source: "a", Kind: OutcomeFail, Stage: StageLoad, Attempt: 1, At: "t9"},
+		{Seq: 1, Source: "a", Kind: OutcomeFail, Stage: StageDecode, At: "t9"},
 	}})
 	assert.Empty(t, fresh, "the reset stays pending until a ring shows up; this one is the surviving page")
 	assert.False(t, restarted)
@@ -271,7 +230,7 @@ func TestService_ReconnectDoesNotCorroborate(t *testing.T) {
 	s := newTestService(t, newTableFetcher(), clock)
 	defer func() { _ = s.Close() }()
 	list := items("https://o/a")
-	ring := []Outcome{{Seq: 1, Source: "https://o/a", Kind: OutcomeFail, Stage: StageLoad, Attempt: 1, At: "t1"}}
+	ring := []Outcome{{Seq: 1, Source: "https://o/a", Kind: OutcomeFail, Stage: StageDecode, At: "t1"}}
 	s.ObservePlayback(list, 0, nil, &Outcomes{CastSeq: 1, Entries: ring})
 	s.ResetOutcomeCursor()
 	s.ObservePlayback(list, 0, nil, &Outcomes{CastSeq: 1, Entries: ring})
@@ -280,17 +239,10 @@ func TestService_ReconnectDoesNotCorroborate(t *testing.T) {
 	assert.Equal(t, 1, rec.Plays.Fail, "the same failed play seen again after a reconnect counts once")
 	assert.Empty(t, rec.State)
 
-	// The retry of the same play after the reconnect is still the same run.
-	ring = append(ring, Outcome{Seq: 2, Source: "https://o/a", Kind: OutcomeFail, Stage: StageLoad, Attempt: 2, At: "t2"})
-	s.ObservePlayback(list, 0, nil, &Outcomes{CastSeq: 1, Entries: ring})
-	rec, err = s.Store().Get("https://o/a")
-	require.NoError(t, err)
-	assert.Equal(t, 1, rec.Plays.Fail, "attempt 2 of the run is not a distinct play")
-
 	// A real page restart is a distinct play: the second failure corroborates.
 	s.ResetOutcomeCursor()
 	s.ObservePlayback(list, 0, nil, &Outcomes{CastSeq: 1, Entries: []Outcome{
-		{Seq: 1, Source: "https://o/a", Kind: OutcomeFail, Stage: StageLoad, Attempt: 1, At: "t9"},
+		{Seq: 1, Source: "https://o/a", Kind: OutcomeFail, Stage: StageDecode, At: "t9"},
 	}})
 	rec, err = s.Store().Get("https://o/a")
 	require.NoError(t, err)
@@ -503,7 +455,7 @@ func TestPreflight_RecordsMalformedDataURIs(t *testing.T) {
 func TestStore_ApplyOutcomeIsIdempotentPerRingEntry(t *testing.T) {
 	clock := &testClock{t: time.Now()}
 	store := openTestStore(t, clock)
-	entry := Outcome{Seq: 1, Source: "https://o/a", Kind: OutcomeFail, Stage: StageLoad, Attempt: 1, At: "t1"}
+	entry := Outcome{Seq: 1, Source: "https://o/a", Kind: OutcomeFail, Stage: StageDecode, At: "t1"}
 	for i := 0; i < 3; i++ {
 		_, err := store.ApplyOutcome(entry, true)
 		require.NoError(t, err)
@@ -522,20 +474,9 @@ func TestStore_ApplyOutcomeIsIdempotentPerRingEntry(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, 1, rec.Plays.OK)
 
-	// The inferred fallback carries no seq: it is bounded by the service's
-	// once-per-mount rule, not by identity, so two mounts count twice.
-	inferred := Outcome{Source: "https://o/b", Kind: OutcomeFail, Stage: StageInferred}
-	_, err = store.ApplyOutcome(inferred, true)
-	require.NoError(t, err)
-	_, err = store.ApplyOutcome(inferred, true)
-	require.NoError(t, err)
-	rec, err = store.Get("https://o/b")
-	require.NoError(t, err)
-	assert.Equal(t, 2, rec.Plays.Fail)
-
 	// The consumed ring is bounded; the oldest identities fall out.
 	for seq := int64(10); seq < int64(10+consumedCap+8); seq++ {
-		_, err := store.ApplyOutcome(Outcome{Seq: seq, Source: "https://o/c", Kind: OutcomeSkip, Stage: StageHint, At: "t"}, true)
+		_, err := store.ApplyOutcome(Outcome{Seq: seq, Source: "https://o/c", Kind: OutcomeFail, Stage: StageOther, At: "t"}, true)
 		require.NoError(t, err)
 	}
 	_, err = store.ApplyOutcome(entry, true)
@@ -555,13 +496,13 @@ func TestService_RestartDoesNotCorroborate(t *testing.T) {
 		return New(Config{Store: store, Now: clock.Now, Online: func() bool { return true }})
 	}
 	list := items("https://o/a")
-	ring := []Outcome{{Seq: 1, Source: "https://o/a", Kind: OutcomeFail, Stage: StageLoad, Attempt: 1, At: "t1"}}
+	ring := []Outcome{{Seq: 1, Source: "https://o/a", Kind: OutcomeFail, Stage: StageDecode, At: "t1"}}
 
 	s := open()
 	s.ObservePlayback(list, 0, nil, &Outcomes{CastSeq: 1, Entries: ring})
 	require.NoError(t, s.Close())
 
-	// controld restarts; Chromium keeps its page and its ring.
+	// controld restarts; the player keeps running and keeps its list.
 	s = open()
 	defer func() { _ = s.Close() }()
 	s.ObservePlayback(list, 0, nil, &Outcomes{CastSeq: 1, Entries: ring})
@@ -574,7 +515,7 @@ func TestService_RestartDoesNotCorroborate(t *testing.T) {
 	// A genuinely new play after the restart still corroborates.
 	ring = append(ring,
 		Outcome{Seq: 2, Source: "https://o/b", Kind: OutcomeOK, Stage: StageReady, MediaType: "image", At: "t2"},
-		Outcome{Seq: 3, Source: "https://o/a", Kind: OutcomeFail, Stage: StageLoad, Attempt: 1, At: "t3"})
+		Outcome{Seq: 3, Source: "https://o/a", Kind: OutcomeFail, Stage: StageDecode, At: "t3"})
 	s.ObservePlayback(items("https://o/a", "https://o/b"), 0, nil, &Outcomes{CastSeq: 1, Entries: ring})
 	rec, err = s.Store().Get("https://o/a")
 	require.NoError(t, err)
@@ -597,7 +538,7 @@ func TestStore_StaleOutcomesNeverSupersedeANewerVerdict(t *testing.T) {
 	require.NoError(t, err)
 	clock.Advance(5 * time.Minute)
 	for i, at := range []string{"2026-11-04T11:00:00.000Z", "2026-11-04T11:01:00.000Z"} {
-		_, err := store.ApplyOutcome(Outcome{Seq: int64(i + 1), Source: "https://o/a", Kind: OutcomeFail, Stage: StageLoad, Attempt: 1, At: at}, true)
+		_, err := store.ApplyOutcome(Outcome{Seq: int64(i + 1), Source: "https://o/a", Kind: OutcomeFail, Stage: StageDecode, At: at}, true)
 		require.NoError(t, err)
 	}
 	rec, err := store.Get("https://o/a")
@@ -633,7 +574,7 @@ func TestStore_StaleOutcomesNeverSupersedeANewerVerdict(t *testing.T) {
 	// Fresh failures (after the verdict) still corroborate, dated by the player.
 	clock.Advance(time.Minute)
 	for i, at := range []string{"2026-11-04T12:05:10Z", "2026-11-04T12:05:20Z"} {
-		_, err := store.ApplyOutcome(Outcome{Seq: int64(10 + i), Source: "https://o/b", Kind: OutcomeFail, Stage: StageLoad, Attempt: 1, At: at}, true)
+		_, err := store.ApplyOutcome(Outcome{Seq: int64(10 + i), Source: "https://o/b", Kind: OutcomeFail, Stage: StageDecode, At: at}, true)
 		require.NoError(t, err)
 	}
 	rec, err = store.Get("https://o/b")

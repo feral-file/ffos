@@ -81,10 +81,9 @@ type PlayerStatus struct {
 	// combination reads past the rest, the same way it already ignores any
 	// other field it does not need. Nil (omitted) when nothing is showing.
 	Overlay *Overlay `json:"overlay,omitempty"`
-	// Outcomes is the player's per-item play-outcome ring under the
-	// mediaHealth v1 contract (feral-file/ffos-user#392): failures and
+	// Outcomes is how the player's recent plays ended, failures and
 	// successes, drained by the playback observer into the device's media
-	// observation store. Absent on a player without the contract. Stripped
+	// observation store. Absent on a player that does not report them. Stripped
 	// from the player_status notification by lightweightPlayerStatus — the
 	// digested per-item verdicts (MediaHealth below) are what controllers
 	// get.
@@ -875,7 +874,7 @@ func (s *poller) lightweightPlayerStatus(playerStatus *PlayerStatus) *PlayerStat
 	// internal implementation detail of this daemon — it must not leak onto
 	// the relayer-facing player_status payload.
 	playerStatus.Stamp = nil
-	// The raw outcome ring carries item sources and is an input to the media
+	// The raw play list carries item sources and is an input to the media
 	// observation store, not a controller surface: MediaHealth (set by
 	// annotateMediaHealth) is the digested, source-free form that ships.
 	playerStatus.Outcomes = nil

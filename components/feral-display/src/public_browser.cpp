@@ -224,10 +224,10 @@ void PublicBrowser::send(const std::string& method, Json params, const std::stri
   replies_.emplace(sequence_,
                    Reply{method, session, reply ? std::move(reply) : [](const Json&) {}});
 }
-void PublicBrowser::fail(const std::string& error) {
+void PublicBrowser::fail(const std::string& error, SourceFault fault) {
   if (failed_) return;
   failed_ = true;
-  if (!decoration_) playback_.failed(id, error);
+  if (!decoration_) playback_.failed(id, error, std::move(fault));
   if (pid_ > 0) kill(-pid_, SIGKILL);
 }
 void PublicBrowser::check_sketch_startup() {
@@ -677,7 +677,9 @@ void PublicBrowser::message(const Json& m) {
     // Validate each top-level response, but classify the original source once.
     const auto status = response.value("status", 0);
     if (status >= 400) {
-      fail("Artwork HTTP " + std::to_string(status));
+      // A kept copy's status says nothing about the source today.
+      fail("Artwork HTTP " + std::to_string(status),
+           offline_ || capture_ || !source_refused(status) ? SourceFault{} : SourceFault{"detect", std::to_string(status)});
       return;
     }
     if (main_document && status >= 200 && status < 400) {

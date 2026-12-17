@@ -1833,6 +1833,55 @@
             "minimum": 0
           }
         },
+        "playOutcomes": {
+          "type": "array",
+          "maxItems": 32,
+          "items": {
+            "type": "object",
+            "properties": {
+              "seq": {
+                "type": "integer",
+                "minimum": 1
+              },
+              "atMs": {
+                "type": "integer"
+              },
+              "source": {
+                "type": "string",
+                "maxLength": 4096,
+                "description": "Wire limit is 4096 UTF-8 bytes, additionally enforced by peers."
+              },
+              "ok": {
+                "type": "boolean"
+              },
+              "mediaType": {
+                "enum": [
+                  "image",
+                  "video"
+                ]
+              },
+              "stage": {
+                "enum": [
+                  "detect",
+                  "decode",
+                  "other"
+                ]
+              },
+              "code": {
+                "type": "string",
+                "maxLength": 8,
+                "description": "Wire limit is 8 UTF-8 bytes, additionally enforced by peers."
+              }
+            },
+            "required": [
+              "seq",
+              "atMs",
+              "source",
+              "ok"
+            ],
+            "additionalProperties": false
+          }
+        },
         "skippedIndices": {
           "type": "array",
           "maxItems": 10000,

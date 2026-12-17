@@ -34,66 +34,9 @@ type Service struct {
 	// wallCapture judges the wall's own frame (wall_capture.go); nil when
 	// off. Set once at wiring, before the poller starts (SetWallCapture).
 	wallCapture *WallCapture
-	// kioskServed remembers, per wall source, when the kiosk observer last
-	// saw its document served (2xx): a content-type check refusal drained
-	// later from the ring, timed at or before that GET, is overruled by it
-	// (kioskServedAfter). Entries older than headGetWindow are dropped.
-	// Guarded by mu.
-	kioskServed map[string]time.Time
-	// kioskFailed remembers, per wall source, when the kiosk observer last
-	// saw the DOCUMENT navigation fail (a status of 400 or above, or a
-	// network error); a later 2xx of the same document clears it — the
-	// latest answer is what the frame shows. A wall frame taken in a
-	// mount whose latest document answer failed is a picture of that
-	// error page (kioskDocFailedInMount): the office FF1 healed a work to
-	// ok on a frame of nftstorage.link's 504 page (2026-11-10).
-	kioskFailed map[string]kioskFailure
-
-	// mu serializes the per-page outcome state below (drainer, the play
-	// run, the inferred-failure memory): ObservePlayback runs on the status
-	// poller goroutine and ResetOutcomeCursor on the player-session
-	// generation-ready worker, so they can overlap on a reconnect.
+	// mu guards drainer: ObservePlayback runs on the status poller goroutine
+	// and ResetOutcomeCursor on the player reconciler's.
 	mu sync.Mutex
-
-	// Play-run tracking for the corroboration rule: consecutive failing
-	// entries for one source with a non-decreasing attempt counter are ONE
-	// play (the player reports several stages per attempt and retries in
-	// place), so they count once. The run ends on another source, a
-	// success, a skip, or an exhausted entry.
-	runSource  string
-	runAttempt int
-	runEnded   bool
-	// runRefused is set when the current run's content-type check got a
-	// definite refusal (definiteRefusal): a `ready` that follows for the
-	// same source is the error page, not the work.
-	runRefused bool
-	// runFramed is set by a wall frame and held through the same mount's
-	// navigations: the frame is taken after the play's `ready`, so an
-	// observed navigation after it (attempt 0: the iframe reloading) is
-	// still that play, while the player's next entry with an attempt can
-	// only come from the next mount — a new play. A frame must not end the
-	// play outright (PR #450 review, F14: a same-mount reload 404 became a
-	// second play and concluded) nor hold it open across mounts (F10: the
-	// next mount's 404 rode the frame's run, uncounted).
-	runFramed bool
-	// runWithdrawn is set when the kiosk's GET overruled the content-type
-	// check refusal that counted this play (ApplyKioskAnswer reverted it):
-	// the play is still open, but its one count is free again, so its next
-	// genuine failure counts — whichever order the GET and the drain came
-	// in (F13).
-	runWithdrawn bool
-
-	// inferredFailed remembers the last (castSeq-less) renderStatus==3
-	// sighting so the fallback counts one failure per item mount, not one
-	// per poll.
-	inferredIndex  int
-	inferredSource string
-
-	// wall / wallIndex are the player's item sources and index as last
-	// polled (ObservePlayback), for matching an observed kiosk navigation
-	// to its source (ObserveNavigation). Guarded by mu.
-	wall      []string
-	wallIndex int
 }
 
 // Config builds a Service.
@@ -120,14 +63,13 @@ type Config struct {
 // New wires a Service. The lookahead's Run must be driven by the caller.
 func New(cfg Config) *Service {
 	s := &Service{
-		store:         cfg.Store,
-		prober:        cfg.Prober,
-		lookahead:     cfg.Lookahead,
-		logger:        cfg.Logger,
-		now:           cfg.Now,
-		online:        cfg.Online,
-		replayable:    cfg.Replayable,
-		inferredIndex: -1,
+		store:      cfg.Store,
+		prober:     cfg.Prober,
+		lookahead:  cfg.Lookahead,
+		logger:     cfg.Logger,
+		now:        cfg.Now,
+		online:     cfg.Online,
+		replayable: cfg.Replayable,
 	}
 	if s.logger == nil {
 		s.logger = zap.NewNop()
@@ -142,15 +84,11 @@ func New(cfg Config) *Service {
 // poller starts.
 func (s *Service) SetWallCapture(w *WallCapture) { s.wallCapture = w }
 
-// ObserveWallFrame folds a classified capture of the wall into the play run
-// as a StageFrame outcome, under the same rules as the player's own entries
-// (one counted failure per play).
-func (s *Service) ObserveWallFrame(o Outcome) {
-	online := s.online != nil && s.online()
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	s.applyEntry(o, online)
-}
+// ObserveWallFrame folds a classified capture of the wall into its source's
+// record as a StageFrame outcome.
+func (s *Service) ObserveWallFrame(o Outcome) { s.applyOutcome(o, s.isOnline()) }
+
+func (s *Service) isOnline() bool { return s.online != nil && s.online() }
 
 // GatewayOverride is the kiosk interceptor's per-request lookup: the same
 // path on the fallback gateway the probe found serving this content, when
@@ -183,12 +121,9 @@ func (s *Service) BrokenSources() []string {
 	return sources
 }
 
-// ResetOutcomeCursor tells the drainer the player-session generation
-// bumped. The page MAY have been replaced (its numbering restarting) or
-// the bump may be a transport reconnect to the same page; the drainer
-// settles which from the next ring (Drainer), and the play run is cleared
-// only when the page really restarted — clearing it here let a reconnect
-// count one failing play twice.
+// ResetOutcomeCursor tells the drainer a player session started. The player
+// MAY have restarted (its numbering with it) or the session may be a
+// reconnect to the same one; the next list settles which (Drainer).
 func (s *Service) ResetOutcomeCursor() {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -272,10 +207,10 @@ func (s *Service) Report(items []dp1playlist.PlaylistItem, skipped []int) ([]Rep
 	return rows, nil
 }
 
-// ObservePlayback is the status poller's hook: it drains the player's
-// outcome ring into the store, feeds the lookahead the current snapshot,
-// and — on a player without the contract — infers one failure per mount
-// from renderStatus==3. items nil means no playlist is on screen.
+// ObservePlayback is the status poller's hook: it drains the player's list of
+// finished plays into the store and feeds the lookahead and the wall capture
+// the current snapshot. items nil means no playlist is on screen; outcomes nil
+// is a player that does not report its plays, which only L0 then judges.
 func (s *Service) ObservePlayback(items []dp1playlist.PlaylistItem, index int, renderStatus *int, outcomes *Outcomes) {
 	sources := make([]string, len(items))
 	for i := range items {
@@ -289,189 +224,35 @@ func (s *Service) ObservePlayback(items []dp1playlist.PlaylistItem, index int, r
 	} else {
 		s.wallCapture.Observe(nil, -1, nil)
 	}
-	online := s.online != nil && s.online()
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if items != nil {
-		s.wall, s.wallIndex = sources, index
-	} else {
-		s.wall, s.wallIndex = nil, 0
+	fresh, gap, _ := s.drainer.Drain(outcomes)
+	if gap > 0 {
+		s.logger.Warn("media health: player outcome list wrapped between polls; outcomes were lost",
+			zap.Int64("missed", gap))
 	}
-	if outcomes != nil {
-		fresh, gap, restarted := s.drainer.Drain(outcomes)
-		if restarted {
-			// A new page: a failing run cannot continue across it.
-			s.runSource, s.runAttempt, s.runEnded, s.runRefused = "", 0, false, false
-		}
-		if gap > 0 {
-			s.logger.Warn("media health: player outcome ring wrapped between polls; outcomes were lost",
-				zap.Int64("missed", gap))
-		}
-		for _, o := range fresh {
-			s.applyEntry(o, online)
-		}
-		return
-	}
-	// Fallback inference for a player without the contract: a failed
-	// render for the item at index counts once per mount.
-	if renderStatus == nil || *renderStatus != 3 || index < 0 || index >= len(sources) {
-		if renderStatus != nil && *renderStatus != 3 {
-			s.inferredIndex, s.inferredSource = -1, ""
-		}
-		return
-	}
-	src := sources[index]
-	if src == "" || IsDeviceHeld(src) || (s.inferredIndex == index && s.inferredSource == src) {
-		return
-	}
-	s.inferredIndex, s.inferredSource = index, src
-	if _, err := s.store.ApplyOutcome(Outcome{Source: src, Kind: OutcomeFail, Stage: StageInferred}, online); err != nil && !errors.Is(err, ErrLowDisk) {
-		s.logger.Warn("media health: recording inferred failure failed", zap.Error(err))
+	online := s.isOnline()
+	for _, o := range fresh {
+		s.applyOutcome(o, online)
 	}
 }
 
-// applyEntry folds one entry — a ring entry from the player or a
-// navigation the daemon observed on the kiosk — through the play-run
-// rules and into the store, and reports whether it counted toward a
-// verdict. Caller holds s.mu.
-func (s *Service) applyEntry(o Outcome, online bool) bool {
+// applyOutcome folds one finished play or wall frame into the store. The
+// player reports a play once, when it presented or when its retries ran out,
+// so every failure here is a play of its own.
+func (s *Service) applyOutcome(o Outcome, online bool) {
 	if contentpath.IsDeviceLocalSource(o.Source) {
 		// A device-local work (onchfs, web3) plays only once the device has
 		// resolved it from chain (offlinecache's materializers); until then
 		// the player fails it for want of bytes, not because the work is
 		// broken, and an RPC outage or a slow first read must never
-		// conclude a verdict, which would skip it. Nothing heals one either: L0
-		// never probes a device-held source and an iframe's ready is not
-		// evidence. So no entry for it is recorded. It still ends any other
-		// source's play run, as every entry for another source does.
-		s.endRun()
-		return false
+		// conclude a verdict, which would skip it. Nothing heals one either:
+		// L0 never probes a device-held source. So nothing is recorded.
+		return
 	}
-	var count bool
-	switch {
-	case o.Kind == OutcomeFail && s.kioskServedAfter(o):
-		// The kiosk's own GET of this document was served at or after this
-		// content-type check, in the same play: the HEAD's refusal is not
-		// the document's (the GET outranks it) — history only, and it must
-		// not mark the play's ready as an error page; uncounted, it never
-		// becomes an open run's last failure either (the store's rule).
-	case o.Kind == OutcomeFail && !countableFailure(o):
-		// History only, and it must not touch the run: an uncountable
-		// entry that OPENED the run made every failure after it in that
-		// play "the same play", so a work that failed its content-type
-		// check on the network and then timed out three times counted
-		// nothing, play after play (ipfs.infura.io on the office FF1, 6
-		// plays, 0 counted).
-	case o.Kind == OutcomeFail:
-		// Offline, the entry neither counts nor touches the play run: an
-		// offline failure must not open a run that swallows the first
-		// failure once back online (samePlay is not even consulted).
-		if online {
-			same := s.samePlay(o)
-			if same && s.runWithdrawn {
-				// The play's counted refusal was overruled (runWithdrawn):
-				// this failure is the play's first real one.
-				same, s.runWithdrawn = false, false
-			}
-			count = !same
-		}
-		if definiteRefusal(o) {
-			s.runRefused = true
-		}
-	case o.Stage == StageFrame:
-		// A rendered frame belongs to the play already on screen: it
-		// neither ends nor restarts the run the player's entries
-		// describe. Whether it may count as a success against that
-		// play's content-type check is the store's call
-		// (renderedFrame: a definite absence wins) — unless the kiosk's
-		// own document answer of this mount failed: then the frame is
-		// that error page, and the store neither heals nor counts on it.
-		if status, failed := s.kioskDocFailedInMount(o); failed {
-			o.errorPage = true
-			o.frame.MainStatus = status
-		}
-	default:
-		o.errorPage = o.Kind == OutcomeOK && s.runRefused &&
-			o.Source == s.runSource && !readyIsEvidence(o)
-		s.samePlay(o)
-	}
-	if _, err := s.store.ApplyOutcome(o, count); err != nil && !errors.Is(err, ErrLowDisk) {
+	if _, err := s.store.ApplyOutcome(o, online); err != nil && !errors.Is(err, ErrLowDisk) {
 		s.logger.Warn("media health: recording play outcome failed", zap.String("stage", o.Stage), zap.Error(err))
 	}
-	return count
-}
-
-// kioskFailure is one failed document navigation the kiosk observer saw.
-type kioskFailure struct {
-	at     time.Time
-	status int
-}
-
-// kioskDocFailedInMount reports a wall frame whose mount's latest document
-// navigation failed (kioskFailed, not since cleared by a 2xx) at or after
-// the mount began: the frame is the error page. It returns the status.
-// Caller holds s.mu.
-func (s *Service) kioskDocFailedInMount(o Outcome) (int, bool) {
-	if o.Stage != StageFrame || o.frame == nil {
-		return 0, false
-	}
-	f, ok := s.kioskFailed[o.Source]
-	if !ok || f.at.Before(o.frame.MountedAt) {
-		return 0, false
-	}
-	return f.status, true
-}
-
-// kioskServedAfter reports a content-type check refusal (the player's HEAD,
-// with an attempt) that the kiosk's own GET of the same document overruled:
-// served 2xx at or after it, within headGetWindow. Caller holds s.mu.
-func (s *Service) kioskServedAfter(o Outcome) bool {
-	if o.Stage != StageDetect || o.Attempt == 0 || o.Code == CodeNetwork {
-		return false
-	}
-	served, ok := s.kioskServed[o.Source]
-	if !ok {
-		return false
-	}
-	at := outcomeTime(o, s.now())
-	return !served.Before(at) && served.Sub(at) <= headGetWindow
-}
-
-// samePlay reports whether a failing outcome continues the play run already
-// counted, and advances the run. Rules: a success, a skip, or another
-// source ends the run; an exhausted entry ends it after itself (the next
-// entry for that source is a new mount); a failing entry whose attempt
-// counter did not go backwards continues it. Errs toward "same play", the
-// safe direction — an undercounted failure delays a verdict, an overcounted
-// one hides a work.
-func (s *Service) samePlay(o Outcome) bool {
-	if o.Kind != OutcomeFail {
-		s.endRun()
-		return false
-	}
-	// An observed navigation (Attempt 0) carries no attempt counter: it
-	// belongs to whatever play of that source is open, and when it opens
-	// one, the player's own entries for that play (attempt >= 1) continue
-	// it — the frame request happens after the player's content-type
-	// check, but the ring is drained only every poll, so the two can
-	// arrive in either order.
-	same := o.Source == s.runSource && !s.runEnded && (o.Attempt == 0 || o.Attempt >= s.runAttempt) &&
-		(!s.runFramed || o.Attempt == 0) // after a frame, the player's entry is the next mount (runFramed)
-	if !same {
-		s.runRefused, s.runWithdrawn = false, false
-	}
-	s.runFramed = o.Stage == StageFrame || (same && s.runFramed)
-	s.runSource, s.runEnded = o.Source, o.Stage == StageExhausted
-	if !same || o.Attempt > 0 {
-		s.runAttempt = o.Attempt
-	}
-	return same
-}
-
-// endRun closes the open play run, if any. Caller holds s.mu.
-func (s *Service) endRun() {
-	s.runSource, s.runAttempt, s.runEnded, s.runRefused = "", 0, false, false
-	s.runFramed, s.runWithdrawn = false, false
 }
 
 // Reset closes the store and removes its directory (factory reset). The

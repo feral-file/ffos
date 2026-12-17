@@ -428,7 +428,7 @@ void Playback::defer_input_release(bool defer) {
   if (!defer && pending) release_input();
 }
 void Playback::clear_recovery() {
-  recovery_attempt_=0;recovery_at_=0;recovery_error_.clear();recovery_occurrence_.clear();
+  recovery_attempt_=0;recovery_device_fault_=false;recovery_at_=0;recovery_error_.clear();recovery_occurrence_.clear();
 }
 void Playback::finish_offline_capture(bool restore_selection) {
   const auto saved_hold = offline_capture_saved_autoplay_hold_;
@@ -1381,6 +1381,7 @@ Json Playback::snapshot(bool references) const {
           // Document indices of the current playlist that playback passes over
           // because their source is broken.
           {"skippedIndices", skipped_indices()},
+          {"playOutcomes", play_outcomes_},
           {"context", state_["context"]}, {"overlay", overlay()}, {"online", online_}, {"connectivityKnown",connectivity_known_}, {"media",media_status_}, {"mediaPaused",media_paused()}, {"liveObserved", live_observed_},
           {"schedule",std::move(schedule)},{"scheduleOutcome",state_.value("scheduleOutcome",Json(nullptr))},
           {"pendingUpdate",state_.value("pendingUpdate",Json(nullptr)).is_null()?Json(nullptr):Json{
@@ -1401,7 +1402,7 @@ void Playback::runtime_notice(const std::string& id,const std::string& message){
  if(notice!=runtime_notice_){runtime_notice_=std::move(notice);++revision_;}
 }
 void Playback::media_status(const std::string& id,const Json& status) {
-  if(!selected_||selected_->id!=id||now_-media_status_at_<1000)return;
+  if(!selected_||selected_->id!=id||(!media_status_.is_null()&&now_-media_status_at_<1000))return;
   media_status_=status;media_status_["occurrence"]=id;media_status_["sampledAtMs"]=wall_ms();
   ++revision_;media_status_at_=now_;
 }
@@ -1453,6 +1454,7 @@ void Playback::presented(const std::string& id) {
   if (offline_capture_active_) return;
   if (!selected_ || selected_->id != id || !selected_->navigation_committed || selected_->stage == "failed" || (presented_ && presented_->id == id)) return;
   selected_->stage = "presented"; presented_ = selected_; presented_at_ = now_; ++revision_;
+  record_play(true);
   presentation_failure_=nullptr;
   if (state_["paused"] == true) {
     // A replacement may present during a pause. Count the prior paused time
@@ -1468,7 +1470,24 @@ void Playback::presented(const std::string& id) {
   while (next["history"].size() > 100 || next["history"].dump().size()>1024*1024) next["history"].erase(next["history"].end() - 1);
   try { persist(std::move(next)); } catch (const Error&) { state_["historyIncomplete"] = true; }
 }
-void Playback::failed(const std::string& id, std::string reason) {
+void Playback::record_play(bool ok, const SourceFault& fault) {
+  const auto& source = selected_->item.at("source").get_ref<const std::string&>();
+  // Every snapshot carries the list, so a huge inline source is left out.
+  if (source.size() > play_outcome_source_limit) return;
+  Json play = {{"seq", ++play_outcome_sequence_}, {"atMs", wall_ms()}, {"source", source}, {"ok", ok}};
+  if (ok) {
+    // A decoded frame proves the work rendered. A web page's frame does not,
+    // so it is reported without a media type.
+    if (media_status_.is_object() && media_status_.value("backend", "") == "native-media")
+      play["mediaType"] = native_raster(selected_->item) ? "image" : "video";
+  } else {
+    play["stage"] = fault.stage.empty() ? "other" : fault.stage;
+    if (!fault.code.empty()) play["code"] = fault.code;
+  }
+  play_outcomes_.push_back(std::move(play));
+  if (play_outcomes_.size() > play_outcome_limit) play_outcomes_.erase(play_outcomes_.begin());
+}
+void Playback::failed(const std::string& id, std::string reason, SourceFault fault) {
   if(presented_&&presented_->id==id&&(!selected_||selected_->id!=id)){
     // The outgoing frame has its own lifecycle while its replacement loads.
     // Retire it without retrying over, or charging the budget of, that newer
@@ -1485,6 +1504,10 @@ void Playback::failed(const std::string& id, std::string reason) {
   }
   recovery_error_=selected_->error;recovery_occurrence_=id;
   recovery_at_=recovery_attempt_<3?now_+(1000<<recovery_attempt_):0;
+  // One play is one entry however often it was retried, and it is the
+  // artwork's fault only if every attempt was, on a healthy online device.
+  if (fault.stage.empty() || !online_ || connectivity_assumed_ || service_failure_) recovery_device_fault_ = true;
+  if (recovery_attempt_ >= 3) record_play(false, recovery_device_fault_ ? SourceFault{} : fault);
   if(!media_status_.is_null())media_status_["workerResponsive"]=false;
   if (presented_ && presented_->id == id) presented_.reset();
   ++revision_;

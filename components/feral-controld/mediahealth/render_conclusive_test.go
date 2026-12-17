@@ -3,7 +3,6 @@ package mediahealth
 import (
 	"context"
 	"encoding/json"
-	"image/color"
 	"path/filepath"
 	"testing"
 	"time"
@@ -157,24 +156,6 @@ func TestRenderConclusive_BothLayersReportTheFetchReason(t *testing.T) {
 	assert.Equal(t, ReasonRenderDetect, rec.Reason)
 	assert.Equal(t, CategorySourceMissing, rec.Category)
 	assert.Equal(t, 404, rec.HTTPStatus)
-}
-
-// One play is one failure: a HEAD 404, its error page's ready, and a
-// failing frame of that error page count once.
-func TestRenderConclusive_OnePlayCountsOnce(t *testing.T) {
-	clock := &testClock{t: time.Now()}
-	page := &WallFrame{Image: uniform(color.White), Clipped: true}
-	cap := &fakeWall{frames: []*WallFrame{page}}
-	svc, w := newConclusiveWallRig(t, clock, cap)
-	src := "https://o/gone"
-	seedSoftware(t, svc.Store(), src)
-	playOnce(t, svc, w, clock, src, 2, Outcome{Seq: 1, Source: src, Kind: OutcomeFail, Stage: StageDetect, Code: "404", Attempt: 1, At: "t"})
-	rec, err := svc.Store().Get(src)
-	require.NoError(t, err)
-	assert.Equal(t, 1, rec.Plays.ConsecutiveFail, "the frame of the error page is the same play")
-	assert.NotEqual(t, StateBroken, rec.State)
-	require.NotNil(t, rec.Wall)
-	assert.Equal(t, RenderBlank, rec.Wall.Verdict, "what the wall showed is recorded")
 }
 
 // A render verdict keeps the gateway route: the work is retried through the
@@ -360,7 +341,7 @@ func TestRenderEvidence_ALegacyRunKeepsItsFetchFailure(t *testing.T) {
 	require.NoError(t, err)
 	at := clock.Now().Add(-time.Hour)
 	rec.Plays.Fail, rec.Plays.ConsecutiveFail = 1, 1
-	rec.Plays.LastFail = &PlayFailure{Stage: StageDetect, Code: "404", Attempt: 1, At: at}
+	rec.Plays.LastFail = &PlayFailure{Stage: StageDetect, Code: "404", At: at}
 	rec.Plays.LastFailAt = &at
 	raw, err := json.Marshal(rec)
 	require.NoError(t, err)

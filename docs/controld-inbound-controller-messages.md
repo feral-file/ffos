@@ -3615,8 +3615,8 @@ acted on) or `unknown` (never observed). `category` is the closed app-facing
 set — `source_missing`, `source_unreachable`, `source_blocked`, `not_media`, `corrupt_file`,
 `unsupported`, `render_failed`, `render_blank`, `device_limit` — and `reason`
 the detail code beneath it; `layer` says which probe set the state (`l0`,
-`play`, `l1`). `castSeq` echoes the player's outcome-ring display sequence when
-the player declares the `mediaHealth` contract.
+`play`, `l1`). `castSeq` is the player's selection counter, present when
+the player reports how its plays ended.
 
 `issue` is the latest real attempt's problem when there is no verdict to say
 so — `no_answer`, `dns`, `server_error`, `rate_limited`, `access_denied`,
@@ -3833,7 +3833,7 @@ Rules:
   them:
   - **`checkStatus` (reply).** A direct `checkStatus` is answered with the
     player's own status: the full `playlist` and every `items[].source`.
-    controld sanitizes only the showing key and the outcome ring. This is the
+    controld removes only the showing key and the player's list of recent plays. This is the
     widest surface: everything on screen.
   - **`getOfflineCacheStatus` (reply).** The source of each work someone asked
     to keep.

@@ -1,3 +1,4 @@
+#include "ff/media_kind.hpp"
 #include "ff/playback.hpp"
 #include <algorithm>
 #include <filesystem>
@@ -30,11 +31,14 @@ struct Wall {
   std::string selected() const { return p->desired() ? p->desired()->item["id"].get<std::string>() : ""; }
   std::string show() { auto id = p->desired()->id; p->committed(id); p->presented(id); return id; }
   void later(int64_t ms = 1100) { now += ms; p->tick(now, now); }
-  // Fails the selected work until its recovery budget is gone.
-  void exhaust() {
+  // Fails the selected work until its recovery budget is gone. Attempt
+  // `device_fault` is this device's doing.
+  void exhaust(const ff::SourceFault& fault = {}, int device_fault = -1) {
     const auto work = p->desired()->index;
-    for (int i = 0; i < 4 && p->desired()->index == work; ++i) { p->failed(p->desired()->id, "dead"); later(5000); }
+    for (int i = 0; i < 4 && p->desired()->index == work; ++i) { p->failed(p->desired()->id, "dead", i == device_fault ? ff::SourceFault{} : fault); later(5000); }
   }
+  void online(bool value) { p->command("connectivity.set", {{"online", value}}); }
+  ff::Json plays() const { return p->snapshot()["playOutcomes"]; }
   ff::Json skipped() const { return p->snapshot()["skippedIndices"]; }
 };
 using Names = std::vector<std::string>;
@@ -228,6 +232,88 @@ int main() {
       w.cast(names);
       check(w.selected() == names.back() && w.skipped().size() == names.size() - 1, "The largest list resolves");
     }
+    const ff::SourceFault gone{"detect", "404"};
+    {
+      // One entry per finished play, naming its own work.
+      Wall w(directory);
+      check(w.plays() == ff::Json::array(), "playOutcomes is always present");
+      w.online(true);
+      w.cast({"a", "b", "c"});
+      w.show(); w.later();
+      for (int i = 0; i < 3; ++i) { w.p->failed(w.p->desired()->id, "dead", gone); w.p->failed(w.p->desired()->id, "again", gone); w.later(5000); }
+      check(w.plays().size() == 1, "A failure that will be retried is not a finished play");
+      w.p->failed(w.p->desired()->id, "dead", gone); w.later(5000);
+      check(w.plays().size() == 2, "One bad mount is one entry");
+      w.show();
+      const auto plays = w.plays();
+      check(plays.size() == 3, "A play that presents is an entry");
+      for (int i = 0; i < 3; ++i) check(plays[i]["seq"] == i + 1 && plays[i]["source"] == url(Names{"a", "b", "c"}[i]), "An entry has the wrong work or sequence");
+      check(plays[1]["ok"] == false && plays[1]["stage"] == "detect" && plays[1]["code"] == "404", "The failure keeps its evidence");
+      check(plays[0]["ok"] == true && !plays[0].contains("mediaType"), "A web page's frame does not prove the work rendered");
+      w.later(); w.show(); w.later(); w.exhaust(gone);
+      check(w.plays().size() == 5 && w.plays()[4]["source"] == url("b") && w.plays()[4]["seq"] == 5, "The next round is a play of its own");
+      w.start();
+      check(w.plays() == ff::Json::array(), "A restarted player starts an empty list");
+      w.online(true); w.show();
+      check(w.plays().size() == 1 && w.plays()[0]["seq"] == 1, "A restarted player numbers from one");
+    }
+    {
+      // Anything that may be this device's doing is reported as such.
+      auto stage = [&](auto&& prepare, int device_fault = -1, const ff::SourceFault& fault = ff::SourceFault{"detect", "403"}) {
+        Wall w(directory);
+        w.online(true);
+        w.cast({"a", "b"});
+        prepare(w);
+        w.exhaust(fault, device_fault);
+        check(w.plays().size() == 1, "An exhausted work is one entry");
+        return w.plays()[0]["stage"].get<std::string>();
+      };
+      auto nothing = [](Wall&) {};
+      check(stage(nothing) == "detect", "A source that answered an error is named");
+      check(stage(nothing, -1, {}) == "other", "An unexplained failure is not the source's");
+      for (int attempt = 0; attempt < 4; ++attempt) check(stage(nothing, attempt) == "other", "One device failure clears the source");
+      check(stage([](Wall& w) { w.online(false); }) == "other", "An offline failure is not the source's");
+      check(stage([](Wall& w) { w.p->command("health.set", {{"serviceFailure", true}}); }) == "other", "A failure during a service hold is not the source's");
+      Wall w(directory);
+      w.cast({"a", "b"});
+      w.later(16000);
+      w.exhaust(gone);
+      check(w.plays()[0]["stage"] == "other", "Assumed connectivity is not evidence");
+      w.online(true);
+      w.exhaust(gone);
+      check(w.plays().size() == 2 && w.plays()[1]["stage"] == "detect", "A device failure does not clear the next play");
+    }
+    {
+      // A decoded frame carries its media type, however soon it presents.
+      Wall w(directory);
+      w.online(true);
+      w.p->command("playback.replace", {{"playlist", {{"items", {{{"id", "p"}, {"source", url("p.png")}, {"duration", 1}}, {{"id", "v"}, {"source", url("v.mp4")}, {"duration", 1}}, {{"id", "w"}, {"source", url("w")}}}}}}});
+      for (const bool native : {true, true, false}) {
+        const auto id = w.p->desired()->id;
+        if (native) w.p->media_status(id, {{"backend", "native-media"}});
+        w.p->committed(id); w.later(600); w.p->presented(id); w.later(401);
+        // A fresh sample of the outgoing work must not hold back the next one's.
+        if (native) w.p->media_status(id, {{"backend", "native-media"}});
+        w.later(600);
+      }
+      const auto plays = w.plays();
+      check(plays.size() == 3 && plays[0]["mediaType"] == "image" && plays[1]["mediaType"] == "video" && !plays[2].contains("mediaType"), "Media types are wrong");
+    }
+    {
+      // Bounded by count and by source size.
+      Wall w(directory);
+      w.cast({"a", "b"});
+      for (int i = 0; i < 40; ++i) { w.show(); w.later(); }
+      check(w.plays().size() == 32 && w.plays()[0]["seq"] == 9 && w.plays()[31]["seq"] == 40, "The newest 32 plays are kept");
+      w.p->command("playback.replace", {{"playlist", {{"items", {{{"id", "big"}, {"source", "data:text/html," + std::string(5000, 'x')}}}}}}});
+      w.show();
+      check(w.plays()[31]["seq"] == 40, "A huge inline source is left out");
+    }
+    for (const int status : {400, 401, 403, 404, 410, 429, 451}) check(ff::source_refused(status), "A refusal was missed");
+    for (const int status : {0, 200, 301, 405, 408, 416, 500, 502, 503, 504}) check(!ff::source_refused(status), "Not a refusal of the work");
+    check(ff::refused_status("HTTP error 404\n") == "404" && ff::refused_status("http: HTTP error 403 Forbidden") == "403", "A refusal line has a status");
+    for (const auto* log : {"", "HTTP error ", "HTTP error 40", "HTTP error 502", "Connection refused", "HTTP error 4x4"})
+      check(ff::refused_status(log).empty(), "Only a refusal line has a status");
     std::filesystem::remove_all(directory);
     std::cout << "Broken source tests passed\n";
     return 0;

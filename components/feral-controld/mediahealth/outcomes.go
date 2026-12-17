@@ -2,16 +2,12 @@ package mediahealth
 
 import (
 	"sort"
-	"strconv"
-	"time"
 )
 
-// Outcomes is the `outcomes` field of the player's checkStatus reply under
-// the `mediaHealth` v1 manifest contract: a bounded ring of the most recent
-// per-item play outcomes, failures AND successes. Live-only on the player
-// (boot and hydrate strip it); CastSeq increments on every display request and Seq on
-// every entry, so a reader can tell a new display request from a continuation and a
-// dropped entry from a quiet wall.
+// Outcomes is the player's bounded list of how its recent plays ended,
+// failures AND successes (snapshot `playOutcomes`, feral-display
+// protocol/README.md). It lives in player memory: Seq increments on every
+// entry and restarts with the player. CastSeq changes when the selection does.
 type Outcomes struct {
 	CastSeq int64     `json:"castSeq"`
 	Entries []Outcome `json:"entries"`
@@ -21,101 +17,42 @@ type Outcomes struct {
 type Outcome struct {
 	Seq    int64  `json:"seq"`
 	Source string `json:"source"`
-	// Kind is ok | fail | skip.
+	// Kind is ok | fail.
 	Kind string `json:"kind"`
 	// Stage names where the outcome was observed (see the Stage constants).
 	Stage string `json:"stage"`
-	// Code is stage-specific: the HEAD status or "network" for detect, the
-	// element kind for load, the MediaError name for decode, the deadline
-	// for watchdog.
-	Code      string `json:"code,omitempty"`
+	// Code is stage-specific: the HTTP status for detect, the classifier's
+	// verdict for frame.
+	Code string `json:"code,omitempty"`
+	// MediaType is set on an ok whose renderer proves the work rendered
+	// (readyIsEvidence).
 	MediaType string `json:"mediaType,omitempty"`
-	Attempt   int    `json:"attempt,omitempty"`
-	ElapsedMs int64  `json:"elapsedMs,omitempty"`
 	// At is the player's own ISO timestamp, kept as reported.
 	At string `json:"at,omitempty"`
 
 	// frame is set by the Service for a StageFrame entry: what the capture
 	// of the wall classified (wall.go). Never on the wire.
 	frame *FrameEvidence
-	// errorPage is set by the Service, never by the player: this `ready`
-	// is an opaque embed that loaded AFTER the same play's content-type
-	// check got a definite refusal (definiteRefusal), so what reached
-	// ready is the origin's or Chromium's error page. The store neither
-	// counts it as a success nor lets it reset the failure run. On a frame
-	// outcome it is the kiosk's own document response of this mount that
-	// failed (frame.MainStatus): the frame shows that error page, never
-	// the work — it heals nothing and is stored as stalled, like an L1
-	// render whose main document was not 2xx.
-	errorPage bool
-}
-
-// countableFailure reports whether a failing entry can ever advance the
-// corroboration count: it has a reason, and its stage is not device-local
-// (webgl, a content-type check that failed on the network). Only such
-// entries take part in play runs (Service.samePlay); the rest are history.
-func countableFailure(o Outcome) bool {
-	return o.Kind == OutcomeFail && reasonForStage(o.Stage) != "" && !deviceLocal(o)
-}
-
-// definiteRefusal reports whether a content-type check's HTTP status is an
-// answer the iframe fallback cannot override: the origin refused or does
-// not have the resource, so the embed that loads next shows the error page.
-// 4xx only, minus the statuses that are about the check rather than the
-// resource — 405 (some servers refuse HEAD and serve GET), 408 (the
-// request timed out) and 416 (a range artifact). 5xx stays out: server
-// trouble is routinely transient and the fallback GET may well succeed.
-func definiteRefusal(o Outcome) bool {
-	if o.Kind != OutcomeFail || o.Stage != StageDetect {
-		return false
-	}
-	status, err := strconv.Atoi(o.Code)
-	if err != nil || status < 400 || status >= 500 {
-		return false
-	}
-	switch status {
-	case 405, 408, 416:
-		return false
-	}
-	return true
 }
 
 const (
 	OutcomeOK   = "ok"
 	OutcomeFail = "fail"
-	OutcomeSkip = "skip"
 
-	// Stages. StageInferred is controld's own: a renderStatus==3 sighting on
-	// a player without the contract.
-	StageDetect    = "detect"
-	StageLoad      = "load"
-	StageDecode    = "decode"
-	StageWatchdog  = "watchdog"
-	StageWebGL     = "webgl"
-	StageExhausted = "exhausted"
-	StageHint      = "hint"
-	StageReady     = "ready"
-	StageInferred  = "inferred"
+	// Stages. The player reports ready; detect, the source refused the
+	// work with the HTTP status in Code; decode, its bytes are no known media
+	// format; and other for every failure it does not blame on the source, kept
+	// for the support bundle and never counts (reasonForStage).
+	StageDetect = "detect"
+	StageDecode = "decode"
+	StageReady  = "ready"
+	StageOther  = "other"
 	// StageFrame is controld's own too: a capture of the wall, classified
 	// (wall.go). Kind ok with code ok, or kind fail with code blank or
 	// known_bad. Render-layer evidence for an HTML work.
 	StageFrame = "frame"
-
-	// CodeNetwork is the detect-stage code the player reports when its
-	// content-type HEAD failed at the transport layer (no HTTP answer at
-	// all). The player raises it only once it has corroborated that the
-	// device is offline, so it describes the device's network, not the
-	// source.
-	CodeNetwork = "network"
 )
 
-// deviceLocal reports whether a failing outcome describes the device rather
-// than the source: a lost WebGL context, or a detect-stage transport failure
-// (the device is offline). Such outcomes are recorded on the play stats for
-// the app and the support bundle but never advance a verdict — counting
-// them would let an outage mark every work on the wall broken, and a
-// conclusive broken record is skipped before it is mounted, so the play
-// layer could never heal it once the network returned.
 // readyIsEvidence reports whether a `ready` outcome proves the source
 // rendered. Only renderers that report their own load or decode failures
 // count (image, video, audio, model). Opaque embeds (iframe, object, pdf)
@@ -129,32 +66,14 @@ func readyIsEvidence(o Outcome) bool {
 	return false
 }
 
-func deviceLocal(o Outcome) bool {
-	switch o.Stage {
-	case StageWebGL:
-		return true
-	case StageDetect:
-		return o.Code == CodeNetwork
-	}
-	return false
-}
-
 // reasonForStage maps a failing stage to the record reason; "" for a stage
-// that is not a failure of the source (hint, ready) or unknown.
+// that is not a failure of the source (ready, other) or unknown.
 func reasonForStage(stage string) Reason {
 	switch stage {
 	case StageDetect:
 		return ReasonRenderDetect
-	case StageLoad:
-		return ReasonRenderLoad
 	case StageDecode:
 		return ReasonRenderDecode
-	case StageWatchdog:
-		return ReasonRenderWatchdog
-	case StageExhausted, StageInferred:
-		return ReasonRenderExhausted
-	case StageWebGL:
-		return ReasonWebGLLost
 	case StageFrame:
 		return ReasonRenderBlank
 	}
@@ -180,73 +99,52 @@ type FrameEvidence struct {
 	Label    string
 	// Clipped is false when the capture fell back to the whole screen.
 	Clipped bool
-	// MountedAt bounds the mount the frame was taken in: the status poll
-	// before the item was first seen on screen. A document navigation the
-	// kiosk observer saw after it belongs to this mount (Service.
-	// kioskDocFailedInMount).
-	MountedAt time.Time
-	// MainStatus is set by the Service when the kiosk's latest document
-	// navigation of this mount failed: the frame is a picture of that
-	// response (an error page), and errorPage is set with it.
-	MainStatus int
 }
 
-// Drainer tracks what has already been read from the ring so each outcome
-// is applied once. One per poller; not safe for concurrent use.
+// Drainer tracks what has already been read from the player's list so each
+// outcome is applied once. One per poller; not safe for concurrent use.
 //
-// The player numbers entries for the lifetime of its page, NOT per display request:
-// a display request bumps castSeq but the ring keeps its entries and seq keeps
-// counting, so the cursor must survive a display request — resetting it there would
-// re-apply the entries still in the ring and let an ordinary display request
-// manufacture its own corroboration. The cursor resets only when the
-// numbering may have restarted: a player-session generation bump (Reset)
-// or a ring whose highest seq is below the cursor (a restart the daemon
-// did not see).
+// The player numbers entries for its own lifetime, NOT per display request, so
+// the cursor must survive one: resetting it there would re-apply the entries
+// still in the list and let a display request corroborate itself. It resets
+// only when the numbering may have restarted: a new player session (Reset) or
+// a list whose highest seq is below the cursor (a restart nobody reported).
 //
-// A generation bump is not proof of a new page: a CDP transport reconnect
-// bumps too, and the session re-stamps the document on every generation,
-// so it cannot tell a surviving page from a replaced one. The drainer
-// therefore also remembers the identity of every entry it consumed from
-// the last ring's worth (seen). After a Reset, an entry still in the ring
-// with a remembered identity is the same page talking and is skipped;
-// only a ring holding none of them is a new page. Without this, a
-// reconnect re-applied one failed play as a second failure in a distinct
-// play — corroboration manufactured by the transport (PR #438 review,
-// round 2, F1).
+// A new session is not proof of a restarted player: a reconnect starts one
+// too. The drainer therefore remembers the identity of the entries it
+// consumed (seen). After a Reset, a list that still holds one is the same
+// player talking, and what it consumed is skipped; only a list holding none of
+// them is a restarted player.
 type Drainer struct {
 	castSeq int64
 	lastSeq int64
 	// resetPending is set by Reset and cleared by the first Drain that
-	// sees a non-empty ring and can classify it (same page or new page).
+	// sees a non-empty list and can classify it (same player or restarted).
 	resetPending bool
 	// seen holds the identities of consumed entries, FIFO-bounded at
-	// seenCap (two rings' worth, so one ring of fresh entries can never
-	// evict the ring the reconnect still shows).
+	// seenCap, so one list of fresh entries can never evict the list a
+	// reconnect still shows.
 	seen  map[outcomeIdentity]struct{}
 	order []outcomeIdentity
 }
 
-// outcomeIdentity is what makes one ring entry distinguishable from the
-// same seq on a later page: the player's own timestamp (At) differs
-// across pages. A player omitting At degrades to (seq, source, stage,
-// attempt): a new page repeating exactly that tuple would be skipped once,
-// which undercounts — the conservative side.
+// outcomeIdentity is what makes one entry distinguishable from the same seq of
+// a restarted player: the player's own timestamp (At) differs.
 type outcomeIdentity struct {
-	Seq     int64
-	Source  string
-	Kind    string
-	Stage   string
-	Attempt int
-	At      string
+	Seq    int64
+	Source string
+	Kind   string
+	Stage  string
+	At     string
 }
 
-// seenCap bounds the identity memory: the player keeps the last 64
-// entries, so two rings' worth guarantees the ring shown after a reconnect
-// is still remembered whatever was consumed meanwhile.
+// seenCap bounds the identity memory: the player keeps the last 32
+// entries, so the list shown after a reconnect is still remembered
+// whatever was consumed meanwhile.
 const seenCap = 128
 
-// Reset marks the cursor as possibly stale: the player-session generation
-// bumped. Whether the page actually restarted is decided by the next Drain
+// Reset marks the cursor as possibly stale: a player session
+// started. Whether the player actually restarted is decided by the next Drain
 // against the remembered identities.
 func (d *Drainer) Reset() {
 	d.lastSeq = 0
@@ -254,11 +152,10 @@ func (d *Drainer) Reset() {
 }
 
 // Drain returns the entries not yet seen, in seq order, and advances the
-// cursor. gap is how many entries were lost between polls (the ring
-// wrapped). restarted is true when this drain established that the page
-// restarted its numbering (a sequence rollback, or a reset followed by a
-// ring holding nothing remembered), so the caller's per-page state (the
-// play run) should start over.
+// cursor. gap is how many entries were lost between polls (the list
+// wrapped). restarted is true when this drain established that the player
+// restarted its numbering: a sequence rollback, or a reset followed by a
+// list holding nothing remembered.
 func (d *Drainer) Drain(o *Outcomes) (fresh []Outcome, gap int64, restarted bool) {
 	if o == nil {
 		return nil, 0, false
@@ -273,8 +170,8 @@ func (d *Drainer) Drain(o *Outcomes) (fresh []Outcome, gap int64, restarted bool
 		}
 	}
 	if len(o.Entries) > 0 && maxSeq < d.lastSeq {
-		// Sequence rollback: nothing in the ring is at or past the cursor,
-		// so the page restarted its numbering. Everything present is new.
+		// Sequence rollback: nothing in the list is at or past the cursor,
+		// so the player restarted its numbering. Everything present is new.
 		d.lastSeq = 0
 		restarted = true
 	}
@@ -308,7 +205,7 @@ func (d *Drainer) Drain(o *Outcomes) (fresh []Outcome, gap int64, restarted bool
 		}
 	}
 	if len(o.Entries) > 0 {
-		// Everything at or below the ring's top is now either consumed or
+		// Everything at or below the list's top is now either consumed or
 		// remembered, so the cursor can skip past it even when the fresh
 		// set was empty (the reconnect case, where lastSeq was 0).
 		d.lastSeq = max(d.lastSeq, maxSeq)
@@ -332,5 +229,5 @@ func (d *Drainer) remember(id outcomeIdentity) {
 }
 
 func identityOf(e Outcome) outcomeIdentity {
-	return outcomeIdentity{Seq: e.Seq, Source: e.Source, Kind: e.Kind, Stage: e.Stage, Attempt: e.Attempt, At: e.At}
+	return outcomeIdentity{Seq: e.Seq, Source: e.Source, Kind: e.Kind, Stage: e.Stage, At: e.At}
 }

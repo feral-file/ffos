@@ -138,11 +138,10 @@ func installedControldVersion() string {
 	return build.Version
 }
 
-// mediaHealthCursorReconciler flags the outcome-ring cursor on every
-// player-session generation. A generation can be a new page (numbering
-// restarts) or a CDP reconnect to the surviving page (the session cannot
-// tell: it re-stamps the document either way), so the service decides
-// from the ring itself which it was (see mediahealth.Drainer).
+// mediaHealthCursorReconciler flags the play cursor on every player session.
+// A session can be a restarted player (numbering starts over) or a reconnect
+// to the same one, so the service decides from the list itself which it was
+// (see mediahealth.Drainer).
 func mediaHealthCursorReconciler(svc *mediahealth.Service) func(context.Context) {
 	return func(context.Context) { svc.ResetOutcomeCursor() }
 }
@@ -261,14 +260,13 @@ func (k kioskWall) CaptureWall(ctx context.Context) (*mediahealth.WallFrame, err
 	return &mediahealth.WallFrame{Image: frame.Image, Masks: frame.Masks, Clipped: frame.Clipped}, nil
 }
 
-// observeMediaHealth feeds svc each polled status. The failure it may infer
-// is charged to the item at Index, hence ItemRenderStatus.
+// observeMediaHealth feeds svc each polled status.
 func observeMediaHealth(svc *mediahealth.Service) func(*status.PlayerStatus) {
 	return func(st *status.PlayerStatus) {
 		if st == nil || (st.Command != string(commands.CMD_DISPLAY_PLAYLIST) && st.Command != string(commands.CMD_DISPLAY_DEFAULT_PLAYLIST)) || st.Items == nil || st.Index == nil {
 			svc.ObservePlayback(nil, 0, nil, nil)
 			return
 		}
-		svc.ObservePlayback(*st.Items, *st.Index, st.ItemRenderStatus(), st.Outcomes)
+		svc.ObservePlayback(*st.Items, *st.Index, st.RenderStatus, st.Outcomes)
 	}
 }

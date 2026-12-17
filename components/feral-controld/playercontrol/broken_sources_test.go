@@ -167,6 +167,7 @@ func TestBrokenSourcesAgainstTheRealPlayer(t *testing.T) {
 	state := snapshot()
 	require.Equal(t, 1, state.Selected.Index, "the broken first work is never mounted")
 	require.Equal(t, []int{0, 2}, state.SkippedIndices)
+	require.NotNil(t, state.PlayOutcomes)
 
 	// The player restarts: it skips nothing until the set is sent again.
 	before := state.Instance

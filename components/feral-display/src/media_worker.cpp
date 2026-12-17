@@ -1,6 +1,7 @@
 #include "ff/display.hpp"
 #include "ff/raster_filter.hpp"
 #include "ff/media_ipc.hpp"
+#include "ff/media_kind.hpp"
 #include "ff/presentation_feedback.hpp"
 #include <mpv/client.h>
 #include <mpv/render_gl.h>
@@ -183,12 +184,23 @@ class Worker {
           auto log=static_cast<mpv_event_log_message*>(event->data);std::string text=log->text;
           for(size_t at=text.find("http");at!=std::string::npos;at=text.find("http",at+4)){auto query=text.find('?',at),end=text.find_first_of(" \t\r\n",at);if(query!=std::string::npos&&(end==std::string::npos||query<end))text.replace(query,(end==std::string::npos?text.size():end)-query,"?<redacted>");}
           if(std::string(log->level)=="error")last_error_=text.substr(0,384);
+          if(auto status=ff::refused_status(text);!status.empty())refused_status_=status;
+          if(std::string(log->prefix)=="curl")transfer_trouble_=true;
           std::cerr<<"media "<<log->prefix<<": "<<text.substr(0,512);
         }
         if(event->event_id==MPV_EVENT_PLAYBACK_RESTART)ff::send_media(channel,{{"event","loaded"}});
         if(event->event_id==MPV_EVENT_END_FILE){auto end=static_cast<mpv_event_end_file*>(event->data);
           if(end->reason==MPV_END_FILE_REASON_EOF)ff::send_media(channel,{{"event","ended"}});
-          if(end->reason==MPV_END_FILE_REASON_ERROR)ff::send_media(channel,{{"event","error"},{"message",std::string(mpv_error_string(end->error))+(last_error_.empty()?"":": "+last_error_)}});
+          if(end->reason==MPV_END_FILE_REASON_ERROR){
+            ff::Json failure={{"event","error"},{"message",std::string(mpv_error_string(end->error))+(last_error_.empty()?"":": "+last_error_)}};
+            // Only these two are the source's doing. A decoder that does not
+            // start can be this device's memory or hardware, a load that got
+            // no refusal can be its network, and so can bytes that stopped
+            // before the format was recognized.
+            if(end->error==MPV_ERROR_UNKNOWN_FORMAT&&!transfer_trouble_)failure["stage"]="decode";
+            if(end->error==MPV_ERROR_LOADING_FAILED&&!refused_status_.empty()){failure["stage"]="detect";failure["code"]=refused_status_;}
+            ff::send_media(channel,failure);
+          }
         }
         if(event->event_id==MPV_EVENT_PROPERTY_CHANGE){auto value=static_cast<mpv_event_property*>(event->data);
           if(value->format==MPV_FORMAT_NODE&&value->data){auto node=static_cast<mpv_node*>(value->data);ff::Json v=nullptr;
@@ -414,7 +426,8 @@ class Worker {
   bool leaving_direct_=false;uint64_t leave_sequence_=0;
   std::chrono::steady_clock::time_point leave_started_;
   bool direct() const { return feedback_ && !leaving_direct_; }
-  std::string last_error_;
+  std::string last_error_, refused_status_;
+  bool transfer_trouble_=false;
   int cached_fd_=-1;
   int width_=0,height_=0;GLuint texture_=0,fbo_=0;
   int pending_width_=0,pending_height_=0;

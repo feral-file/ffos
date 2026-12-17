@@ -52,96 +52,101 @@ func (f *playFeed) record() *Record {
 	return rec
 }
 
-func failed(stage, code string, attempt int) Outcome {
-	return Outcome{Kind: OutcomeFail, Stage: stage, Code: code, Attempt: attempt, MediaType: "iframe"}
+var webReady = Outcome{Kind: OutcomeOK, Stage: StageReady}
+
+func sourceFailure(code string) Outcome {
+	return Outcome{Kind: OutcomeFail, Stage: StageDetect, Code: code}
 }
 
-var iframeReady = Outcome{Kind: OutcomeOK, Stage: StageReady, MediaType: "iframe", Attempt: 1}
-
-// infuraPlay is one play of a dead iframe host on the office FF1: the
-// content-type check fails on the network, three 45 s load timeouts, then
-// the retry budget is spent.
-func infuraPlay() []Outcome {
-	return []Outcome{
-		{Kind: OutcomeFail, Stage: StageDetect, Code: CodeNetwork, Attempt: 1},
-		failed(StageWatchdog, "fixed", 1), failed(StageWatchdog, "fixed", 2), failed(StageWatchdog, "fixed", 3),
-		failed(StageExhausted, "3", 3),
-	}
-}
-
-// Fix 1: an uncountable entry must not open the play run.
-func TestRules_UncountableEntryNoLongerSwallowsThePlay(t *testing.T) {
+// One bad mount is one entry, however often the player retried it, and is
+// recorded without a verdict; the next failed play concludes.
+func TestRules_OneBadMountCountsOnce(t *testing.T) {
 	f := newPlayFeed(t, true)
-	f.emit(infuraPlay()...)
+	f.emit(sourceFailure("503"))
+	for range 5 { // the list still shows the play on every poll
+		f.emit()
+	}
 	rec := f.record()
-	assert.Equal(t, 1, rec.Plays.Fail, "the first load timeout counts the play")
+	assert.Equal(t, 1, rec.Plays.Fail)
 	assert.NotEqual(t, StateBroken, rec.State, "one failed play is recorded, not concluded")
+	assert.Empty(t, f.s.BrokenSources())
 
-	f.emit(infuraPlay()...)
+	f.emit(sourceFailure("503"))
 	rec = f.record()
-	assert.Equal(t, 2, rec.Plays.Fail)
 	assert.Equal(t, StateBroken, rec.State, "the second failed play concludes")
 	assert.Equal(t, LayerPlay, rec.Layer)
-	assert.Equal(t, CategoryRenderFailed, rec.Category)
+	assert.Equal(t, []string{f.src}, f.s.BrokenSources())
 }
 
-func TestRules_NetworkCheckThenWorkingIframeNeverCounts(t *testing.T) {
+// Each entry names its own work, so the works that play between two failures
+// neither hide them nor share them.
+func TestRules_ARotatingListChargesOnlyTheDeadWork(t *testing.T) {
 	f := newPlayFeed(t, true)
-	for range 6 {
-		f.emit(Outcome{Kind: OutcomeFail, Stage: StageDetect, Code: CodeNetwork, Attempt: 1}, iframeReady)
+	const b, c = "https://o/b", "https://o/c"
+	for range 2 {
+		f.emit(webReadyOf(b), sourceFailure("404"), webReadyOf(c))
+	}
+	assert.Equal(t, []string{f.src}, f.s.BrokenSources())
+	for _, src := range []string{b, c} {
+		rec, err := f.s.Store().Get(src)
+		require.NoError(t, err)
+		assert.Zero(t, rec.Plays.Fail)
+		assert.Equal(t, 2, rec.Plays.OK)
+	}
+}
+
+func webReadyOf(source string) Outcome {
+	o := webReady
+	o.Source = source
+	return o
+}
+
+func TestRules_ASuccessBetweenTwoFailuresEndsTheRun(t *testing.T) {
+	f := newPlayFeed(t, true)
+	for range 3 {
+		f.emit(sourceFailure("503"), webReady)
 	}
 	rec := f.record()
-	assert.Zero(t, rec.Plays.Fail, "a CORS-blocked check before a working iframe is never evidence")
+	assert.Equal(t, 3, rec.Plays.Fail)
+	assert.Zero(t, rec.Plays.ConsecutiveFail)
 	assert.NotEqual(t, StateBroken, rec.State)
+	assert.Empty(t, f.s.BrokenSources())
 }
 
-func TestRules_GPULossDoesNotSplitAPlay(t *testing.T) {
+func TestRules_ADeviceFailureNeverCounts(t *testing.T) {
 	f := newPlayFeed(t, true)
-	f.emit(failed(StageWatchdog, "fixed", 1), Outcome{Kind: OutcomeFail, Stage: StageWebGL, Code: "context_lost"}, failed(StageWatchdog, "fixed", 2))
-	assert.Equal(t, 1, f.record().Plays.Fail, "one play, one count")
+	device := Outcome{Kind: OutcomeFail, Stage: StageOther}
+	f.emit(device, device, device)
+	rec := f.record()
+	assert.Zero(t, rec.Plays.Fail)
+	assert.Empty(t, rec.Issue)
+	assert.Equal(t, StageOther, rec.Plays.LastFail.Stage, "kept for the support bundle")
+	// Nor does it stand in for one of two real failures.
+	f.emit(sourceFailure("404"), device)
+	assert.Equal(t, 1, f.record().Plays.ConsecutiveFail)
+	assert.Empty(t, f.s.BrokenSources())
 }
 
 func TestRules_OfflineNeverCounts(t *testing.T) {
 	f := newPlayFeed(t, false)
-	f.emit(infuraPlay()...)
-	f.emit(infuraPlay()...)
+	f.emit(sourceFailure("503"), sourceFailure("503"))
 	rec := f.record()
 	assert.Zero(t, rec.Plays.Fail)
 	assert.NotEqual(t, StateBroken, rec.State)
 }
 
-// Fix 2: an iframe ready after a definite refusal is the error page.
-func TestRules_ErrorPageReadyDoesNotEraseTheRefusal(t *testing.T) {
+// A restarted player numbers its plays from one again. Its first failure is
+// a new play even when the list is as long as the one before it.
+func TestRules_APlayerRestartStartsAFreshList(t *testing.T) {
 	f := newPlayFeed(t, true)
-	refusedPlay := []Outcome{{Kind: OutcomeFail, Stage: StageDetect, Code: "429", Attempt: 1}, iframeReady}
-	f.emit(refusedPlay...)
-	rec := f.record()
-	assert.Equal(t, 1, rec.Plays.Fail)
-	assert.Zero(t, rec.Plays.OK, "the error page is not a successful play")
-	f.emit(refusedPlay...)
-	rec = f.record()
-	assert.Equal(t, StateBroken, rec.State, "two refused plays conclude")
-	assert.Equal(t, CategorySourceBlocked, rec.Category, "the kiosk itself was refused")
-	assert.Equal(t, 429, rec.HTTPStatus)
-}
-
-func TestRules_RefusalStatusesThatAreAboutTheCheckStillHeal(t *testing.T) {
-	for _, code := range []string{"405", "408", "416", "500", "503"} {
-		t.Run(code, func(t *testing.T) {
-			f := newPlayFeed(t, true)
-			for range 4 {
-				f.emit(Outcome{Kind: OutcomeFail, Stage: StageDetect, Code: code, Attempt: 1}, iframeReady)
-			}
-			assert.NotEqual(t, StateBroken, f.record().State, "the fallback GET may serve the work: the iframe ready keeps resetting the run")
-		})
-	}
-}
-
-func TestRules_RefusalThenRealRendererReadyHeals(t *testing.T) {
-	f := newPlayFeed(t, true)
-	f.emit(Outcome{Kind: OutcomeFail, Stage: StageDetect, Code: "404", Attempt: 1}, Outcome{Kind: OutcomeOK, Stage: StageReady, MediaType: "image", Attempt: 1})
-	rec := f.record()
-	assert.Equal(t, StateOK, rec.State, "a decoded image is the work, whatever HEAD said")
+	f.emit(sourceFailure("503"))
+	f.s.ResetOutcomeCursor()
+	f.seq, f.ring = 0, nil
+	f.emit()
+	assert.Equal(t, 1, f.record().Plays.Fail)
+	f.emit(sourceFailure("503"))
+	assert.Equal(t, 2, f.record().Plays.Fail)
+	assert.Equal(t, []string{f.src}, f.s.BrokenSources())
 }
 
 // Fix 3: a probe cut short by the CALLER's context records nothing.
@@ -269,20 +274,20 @@ func TestRules_LegacyDNSStreakIsMigrated(t *testing.T) {
 // Fix 5: the play layer backs off like L0.
 func TestRules_PlayVerdictBacksOffAfterAWeekOfReconclusions(t *testing.T) {
 	f := newPlayFeed(t, true)
-	f.emit(infuraPlay()...)
-	f.emit(infuraPlay()...)
+	f.emit(sourceFailure("503"))
+	f.emit(sourceFailure("503"))
 	rec := f.record()
 	require.Equal(t, StateBroken, rec.State)
 	assert.Equal(t, 1, rec.ConsecutiveBroken)
 	assert.WithinDuration(t, rec.CheckedAt.Add(RecheckBroken), rec.RecheckAfter, time.Second)
 
 	// Inside the window a replay (repeat-one) does not advance the backoff.
-	f.emit(infuraPlay()...)
+	f.emit(sourceFailure("503"))
 	assert.Equal(t, 1, f.record().ConsecutiveBroken)
 
 	for day := 2; day <= BrokenBackoffAfter; day++ {
 		f.clock.Advance(RecheckBroken + time.Minute)
-		f.emit(infuraPlay()...)
+		f.emit(sourceFailure("503"))
 		rec = f.record()
 		assert.Equal(t, day, rec.ConsecutiveBroken, "day %d", day)
 	}

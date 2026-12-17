@@ -101,63 +101,36 @@ func TestIssue_AVerdictReplacesTheIssue(t *testing.T) {
 
 func TestIssue_PlayFailedThenVerdictOrHeal(t *testing.T) {
 	f := newPlayFeed(t, true)
-	f.emit(infuraPlay()...)
+	f.emit(sourceFailure("503"))
 	rec := f.record()
 	assert.Equal(t, IssuePlayFailed, rec.Issue, "one counted failed play")
-	f.emit(infuraPlay()...)
+	f.emit(sourceFailure("503"))
 	rec = f.record()
 	assert.Equal(t, StateBroken, rec.State)
 	assert.Empty(t, rec.Issue, "the verdict replaces it")
 
 	g := newPlayFeed(t, true)
-	g.emit(infuraPlay()...)
-	g.emit(Outcome{Kind: OutcomeOK, Stage: StageReady, MediaType: "image", Attempt: 1})
+	g.emit(sourceFailure("503"))
+	g.emit(Outcome{Kind: OutcomeOK, Stage: StageReady, MediaType: "image"})
 	assert.Empty(t, g.record().Issue, "a real success clears it")
 
 	// An iframe ready on a later play cannot heal a verdict, but it ends the
 	// failure run, and play_failed goes with the run: kept, it never cleared
 	// (PENDING #37 on the office FF1 showed it through ten good plays).
 	h := newPlayFeed(t, true)
-	h.emit(infuraPlay()...)
-	h.emit(iframeReady)
+	h.emit(sourceFailure("503"))
+	h.emit(webReady)
 	rec = h.record()
 	assert.Empty(t, rec.Issue, "the run ended: the issue goes with it")
 	assert.Equal(t, 0, rec.Plays.ConsecutiveFail)
 	assert.Empty(t, rec.State, "an iframe ready still never writes ok")
 
-	// The error page the iframe fallback shows after a refused content-type
-	// check is not a play that went through: run and issue both stand.
-	e := newPlayFeed(t, true)
-	e.emit(Outcome{Kind: OutcomeFail, Stage: StageDetect, Code: "404", Attempt: 1}, iframeReady)
-	rec = e.record()
-	assert.Equal(t, IssuePlayFailed, rec.Issue, "an error page's ready is not a success")
-	assert.Equal(t, 1, rec.Plays.ConsecutiveFail)
 }
 
 func TestIssue_OfflinePlaysWriteNoIssue(t *testing.T) {
 	f := newPlayFeed(t, false)
-	f.emit(infuraPlay()...)
+	f.emit(sourceFailure("503"))
 	assert.Empty(t, f.record().Issue)
-}
-
-// The kiosk's own evidence wins over the probe's.
-func TestIssue_KioskServedDocumentClearsProbeSideIssues(t *testing.T) {
-	f := newPlayFeed(t, true)
-	f.emit()
-	for _, res := range []ProbeResult{transient(403, "", false), transient(0, UnreachableNoAnswer, true)} {
-		_, err := f.s.Store().ApplyProbe(f.src, res)
-		require.NoError(t, err)
-		f.s.ObserveNavigation(Navigation{URL: f.src + "?display_mode=crop", Status: 200})
-		rec := f.record()
-		assert.Empty(t, rec.Issue, "the origin served the kiosk")
-		assert.Nil(t, rec.UnreachableSince, "and the unreachable streak ends")
-		assert.NotEqual(t, StateOK, rec.State, "a 200 is not a success: the work may still fail to render")
-	}
-
-	f.emit(infuraPlay()...)
-	require.Equal(t, IssuePlayFailed, f.record().Issue)
-	f.s.ObserveNavigation(Navigation{URL: f.src, Status: 200})
-	assert.Equal(t, IssuePlayFailed, f.record().Issue, "a play failure is about rendering: a 200 does not clear it")
 }
 
 // The display request's 5 s deadline is not a real attempt.
@@ -229,7 +202,7 @@ func TestIssue_Surfaces(t *testing.T) {
 
 func TestIssue_FailedPlaysOnTheReport(t *testing.T) {
 	f := newPlayFeed(t, true)
-	f.emit(infuraPlay()...)
+	f.emit(sourceFailure("503"))
 	rows, err := f.s.Report(items(f.src), nil)
 	require.NoError(t, err)
 	assert.Equal(t, 1, rows[0].FailedPlays)
@@ -259,7 +232,7 @@ func TestIssue_UnnamedAnswerClearsAProbeSideIssue(t *testing.T) {
 	assert.Equal(t, IssueNoAnswer, rec.Issue, "an outage neither confirms nor clears")
 
 	f := newPlayFeed(t, true)
-	f.emit(infuraPlay()...)
+	f.emit(sourceFailure("503"))
 	require.Equal(t, IssuePlayFailed, f.record().Issue)
 	_, err = f.s.Store().ApplyProbe(f.src, transient(406, "", false))
 	require.NoError(t, err)

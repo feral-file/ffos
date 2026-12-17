@@ -1636,8 +1636,8 @@ func initializeApp(
 		devicectl.SetVerdictInvalidator(executor, activeVerdict.ClearCurrent, logger)
 	}
 	if mediaHealthSvc != nil {
-		// A new player page restarts the outcome ring's numbering; forget
-		// the cursor so nothing in the fresh ring is mistaken for seen.
+		// A restarted player numbers its plays from one again; forget the
+		// cursor so nothing in the fresh list is mistaken for seen.
 		session.RegisterReconciler("media-health-cursor", mediaHealthCursorReconciler(mediaHealthSvc))
 	}
 	session.RegisterReconciler("status-force-refresh", statusForceRefreshReconciler(poller))

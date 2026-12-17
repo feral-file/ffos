@@ -30,7 +30,7 @@ func TestReport_LastObservedAtIsTheLatestLook(t *testing.T) {
 	seedSoftware(t, st, rendered)
 
 	clock.Advance(4 * time.Hour)
-	_, err = st.ApplyOutcome(Outcome{Seq: 1, Source: played, Kind: OutcomeFail, Stage: StageWatchdog, Code: "transfer", Attempt: 1, MediaType: "video"}, true)
+	_, err = st.ApplyOutcome(Outcome{Seq: 1, Source: played, Kind: OutcomeFail, Stage: StageDecode, Code: "transfer", MediaType: "video"}, true)
 	require.NoError(t, err)
 	failedAt := clock.Now()
 
@@ -127,9 +127,9 @@ func TestReport_ANewRecordWithOnlyNonLooksHasNoFreshness(t *testing.T) {
 	outage, webgl, offline := "https://o/outage", "https://o/webgl", "https://o/offline"
 	_, err := st.ApplyProbe(outage, transient(0, UnreachableNoAnswer, false))
 	require.NoError(t, err)
-	_, err = st.ApplyOutcome(Outcome{Seq: 1, Source: webgl, Kind: OutcomeFail, Stage: StageWebGL, Code: "context_lost", Attempt: 1}, true)
+	_, err = st.ApplyOutcome(Outcome{Seq: 1, Source: webgl, Kind: OutcomeFail, Stage: StageOther, Code: "context_lost"}, true)
 	require.NoError(t, err)
-	_, err = st.ApplyOutcome(Outcome{Seq: 2, Source: offline, Kind: OutcomeFail, Stage: StageLoad, Code: "image", Attempt: 1}, false)
+	_, err = st.ApplyOutcome(Outcome{Seq: 2, Source: offline, Kind: OutcomeFail, Stage: StageDecode, Code: "image"}, false)
 	require.NoError(t, err)
 	rows, err := s.Report(items(outage, webgl, offline), nil)
 	require.NoError(t, err)
@@ -192,8 +192,8 @@ func TestReport_AValidProbeOverARenderBrokenIsALook(t *testing.T) {
 	assert.True(t, rec.lastObservedAt().Equal(clock.Now()))
 }
 
-// What is not a look: an answer served from the store, a player skip on a
-// hint, a device-local failure, and an attempt with no answer during an
+// What is not a look: an answer served from the store, a device-local
+// failure, and an attempt with no answer during an
 // outage.
 func TestReport_NotALook(t *testing.T) {
 	clock := &testClock{t: time.Date(2026, 11, 10, 2, 0, 0, 0, time.UTC)}
@@ -206,9 +206,7 @@ func TestReport_NotALook(t *testing.T) {
 	clock.Advance(time.Hour)
 	_, err = st.ApplyProbe(src, ProbeResult{Verdict: VerdictAlive, FromStore: true})
 	require.NoError(t, err)
-	_, err = st.ApplyOutcome(Outcome{Seq: 1, Source: src, Kind: OutcomeSkip, Stage: StageHint}, true)
-	require.NoError(t, err)
-	_, err = st.ApplyOutcome(Outcome{Seq: 2, Source: src, Kind: OutcomeFail, Stage: StageWebGL, Code: "context_lost", Attempt: 1}, true)
+	_, err = st.ApplyOutcome(Outcome{Seq: 2, Source: src, Kind: OutcomeFail, Stage: StageOther, Code: "context_lost"}, true)
 	require.NoError(t, err)
 	_, err = st.ApplyProbe(src, transient(0, UnreachableNoAnswer, false)) // the device's own network is down
 	require.NoError(t, err)
@@ -216,46 +214,4 @@ func TestReport_NotALook(t *testing.T) {
 	rec, err := st.Get(src)
 	require.NoError(t, err)
 	assert.True(t, rec.lastObservedAt().Equal(verdictAt), "got %v", rec.lastObservedAt())
-}
-
-// A kiosk document load served 2xx is a look: it advances lastObservedAt
-// (for a player without the outcome ring, the only success it reports),
-// leaves the verdict and counters alone, and gives an unrecorded source a
-// record holding just that look. Repeated loads within a minute write
-// nothing more (PR #451 review, F4).
-func TestStore_AKioskDocumentLoadIsALook(t *testing.T) {
-	clock := &testClock{t: time.Date(2026, 11, 10, 2, 0, 0, 0, time.UTC)}
-	st := openTestStore(t, clock)
-	src := "https://o/work"
-	_, err := st.ApplyProbe(src, ProbeResult{Verdict: VerdictAlive, Status: 200, Declared: "text/html", Sniffed: "text/html"})
-	require.NoError(t, err)
-	verdictAt := clock.Now()
-
-	clock.Advance(time.Hour)
-	_, err = st.ApplyKioskAnswer(src)
-	require.NoError(t, err)
-	rec, err := st.Get(src)
-	require.NoError(t, err)
-	assert.True(t, rec.lastObservedAt().Equal(clock.Now()), "got %v", rec.lastObservedAt())
-	assert.True(t, rec.CheckedAt.Equal(verdictAt), "the verdict's age is unchanged")
-	assert.Equal(t, StateOK, rec.State)
-	assert.Equal(t, LayerL0, rec.Layer, "a fetched document is not render evidence")
-	assert.Zero(t, rec.Plays.OK)
-
-	loadedAt := clock.Now()
-	clock.Advance(30 * time.Second)
-	_, err = st.ApplyKioskAnswer(src) // the frame reloads
-	require.NoError(t, err)
-	rec, err = st.Get(src)
-	require.NoError(t, err)
-	assert.True(t, rec.ObservedAt.Equal(loadedAt), "within a minute: no write")
-
-	fresh := "https://o/unrecorded"
-	_, err = st.ApplyKioskAnswer(fresh)
-	require.NoError(t, err)
-	rec, err = st.Get(fresh)
-	require.NoError(t, err)
-	require.NotNil(t, rec, "a record holding just the look")
-	assert.Equal(t, State(""), rec.State)
-	assert.True(t, rec.lastObservedAt().Equal(clock.Now()))
 }

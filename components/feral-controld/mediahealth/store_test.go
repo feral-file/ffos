@@ -138,11 +138,11 @@ func TestStore_ApplyOutcome_SingleFailCorroboratedByL0(t *testing.T) {
 	const src = "https://origin.example/a"
 	_, err := s.ApplyProbe(src, ProbeResult{Verdict: VerdictDead, Status: 404, Reason: ReasonHTTPStatus})
 	require.NoError(t, err)
-	rec, err := s.ApplyOutcome(Outcome{Source: src, Kind: OutcomeFail, Stage: StageExhausted, Attempt: 3}, true)
+	rec, err := s.ApplyOutcome(Outcome{Source: src, Kind: OutcomeFail, Stage: StageDecode}, true)
 	require.NoError(t, err)
 	assert.Equal(t, StateBroken, rec.State)
 	assert.Equal(t, LayerPlay, rec.Layer, "one play failure plus a standing L0 verdict is corroborated")
-	assert.Equal(t, ReasonRenderExhausted, rec.Reason)
+	assert.Equal(t, ReasonRenderDecode, rec.Reason)
 }
 
 func TestStore_ApplyOutcome_DetectStatusCategories(t *testing.T) {
@@ -185,43 +185,31 @@ func TestStore_ApplyOutcome_GatewayDetect404IsUnreachable(t *testing.T) {
 	}
 }
 
-func TestStore_ApplyOutcome_DeviceLocalAndSkipNeverConclude(t *testing.T) {
+func TestStore_ApplyOutcome_DeviceFailuresNeverConclude(t *testing.T) {
 	clock := &testClock{t: time.Date(2026, 11, 4, 10, 0, 0, 0, time.UTC)}
 	s := openTestStore(t, clock)
 	const src = "https://origin.example/a"
 	for i := 0; i < 5; i++ {
-		rec, err := s.ApplyOutcome(Outcome{Source: src, Kind: OutcomeFail, Stage: StageWebGL}, true)
+		rec, err := s.ApplyOutcome(Outcome{Source: src, Kind: OutcomeFail, Stage: StageOther}, true)
 		require.NoError(t, err)
 		assert.Empty(t, rec.State)
-		assert.Equal(t, 0, rec.Plays.Fail, "webgl is recorded on lastFail only")
-		assert.Equal(t, StageWebGL, rec.Plays.LastFail.Stage)
+		assert.Equal(t, 0, rec.Plays.Fail, "recorded on lastFail only")
+		assert.Equal(t, StageOther, rec.Plays.LastFail.Stage)
 	}
-	rec, err := s.ApplyOutcome(Outcome{Source: src, Kind: OutcomeSkip, Stage: StageHint}, true)
-	require.NoError(t, err)
-	assert.Equal(t, 1, rec.Plays.Skipped)
-	assert.Empty(t, rec.State)
 }
 
-func TestStore_ApplyOutcome_OfflineAndDetectNetworkNeverConclude(t *testing.T) {
+func TestStore_ApplyOutcome_OfflineNeverConcludes(t *testing.T) {
 	clock := &testClock{t: time.Date(2026, 11, 4, 10, 0, 0, 0, time.UTC)}
 	s := openTestStore(t, clock)
 	const src = "https://origin.example/a"
 
-	// detect/network is the device's own outage, whatever online says.
-	for i := 0; i < 3; i++ {
-		rec, err := s.ApplyOutcome(Outcome{Source: src, Kind: OutcomeFail, Stage: StageDetect, Code: CodeNetwork}, true)
-		require.NoError(t, err)
-		assert.Empty(t, rec.State)
-		assert.Equal(t, 0, rec.Plays.Fail)
-		assert.Equal(t, CodeNetwork, rec.Plays.LastFail.Code)
-	}
 	// Any failure observed offline is recorded, never counted.
 	for i := 0; i < 3; i++ {
-		rec, err := s.ApplyOutcome(Outcome{Source: src, Kind: OutcomeFail, Stage: StageLoad, Code: "image"}, false)
+		rec, err := s.ApplyOutcome(Outcome{Source: src, Kind: OutcomeFail, Stage: StageDecode, Code: "image"}, false)
 		require.NoError(t, err)
 		assert.Empty(t, rec.State)
 		assert.Equal(t, 0, rec.Plays.Fail)
-		assert.Equal(t, StageLoad, rec.Plays.LastFail.Stage)
+		assert.Equal(t, StageDecode, rec.Plays.LastFail.Stage)
 	}
 	// A success while offline (cache, LAN origin) is still a success.
 	rec, err := s.ApplyOutcome(Outcome{Source: src, Kind: OutcomeOK, Stage: StageReady, MediaType: "image"}, false)
@@ -230,7 +218,7 @@ func TestStore_ApplyOutcome_OfflineAndDetectNetworkNeverConclude(t *testing.T) {
 	// A standing L0 verdict is not corroborated by an offline failure either.
 	_, err = s.ApplyProbe(src, ProbeResult{Verdict: VerdictDead, Status: 404, Reason: ReasonHTTPStatus})
 	require.NoError(t, err)
-	rec, err = s.ApplyOutcome(Outcome{Source: src, Kind: OutcomeFail, Stage: StageExhausted}, false)
+	rec, err = s.ApplyOutcome(Outcome{Source: src, Kind: OutcomeFail, Stage: StageDecode}, false)
 	require.NoError(t, err)
 	assert.Equal(t, LayerL0, rec.Layer, "the L0 verdict stands on its own; the offline failure adds nothing")
 }

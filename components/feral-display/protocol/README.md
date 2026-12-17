@@ -425,7 +425,8 @@ this failure. It must never be reported as the incoming work's failure.
 
 ## Broken sources
 
-`brokenSources.v1` adds `brokenSources.set` and `skippedIndices`. Controld owns
+`brokenSources.v1` adds `brokenSources.set`, `skippedIndices` and
+`playOutcomes`. Controld owns
 the verdicts and sends every source it currently holds broken, whatever
 playlist it is in; each call replaces the set. The host applies it wherever it
 selects a work: a cast, an advance, an explicit move, a refresh, a schedule, a
@@ -447,6 +448,28 @@ where it landed.
 `skippedIndices` lists, in ascending order, the document indices of the current
 playlist that are being passed over. It is always present and never contains
 the work being played.
+
+`playOutcomes` is the evidence controld decides from: the last 32 finished
+plays, oldest first, each `{seq,atMs,source,ok}`. A play is finished when the
+work presents (`ok: true`) or when its retries run out (`ok: false`), so one bad
+mount is one entry however often it was retried. A work that is still being
+retried, or that was left before either, has none.
+
+- A success has `mediaType` (`image` or `video`) when a decoded frame proves
+  the work rendered. A web page's frame proves nothing about the work and has
+  none.
+- A failure has `stage`. `detect` means the source refused the work with the HTTP
+  status in `code`: 4xx except 405, 408 and 416. `decode` means its bytes,
+  received without a transfer error, are no known media format. `other` is
+  every other failure, because it may be this device's doing or pass on its own:
+  a server error, no HTTP answer, a crash, the GPU, memory, storage, a timeout,
+  a kept copy, or an unknown cause. One such attempt, or one made
+  offline, before connectivity was reported or during a service hold, makes the
+  whole play `other`.
+- The list is in memory. A restarted host starts empty and numbers from one, so
+  `seq` identifies an entry only together with `atMs`.
+- A source longer than 4,096 bytes is left out.
+- The entries hold source URLs. Controld keeps them from every controller.
 
 ## Setup overlay capability
 

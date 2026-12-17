@@ -253,18 +253,6 @@ func TestGateways_OverrideIndexSurvivesReopen(t *testing.T) {
 	assert.False(t, ok, "confirmed missing clears the override")
 }
 
-// A request loaded through the fallback gateway reports that gateway's
-// URL to the observer: it still belongs to the wall source.
-func TestGateways_ObserverMatchesAnOverriddenRequest(t *testing.T) {
-	f := newPlayFeed(t, true)
-	f.src = "https://arweave.net/" + txA
-	f.emit()
-	f.s.ObserveNavigation(Navigation{URL: "https://ar-io.dev/" + txA + "?display_mode=crop", Status: 404})
-	rec := f.record()
-	require.NotNil(t, rec)
-	assert.Equal(t, 1, rec.Plays.Fail)
-}
-
 func TestGateways_ReportShowsTheServingHost(t *testing.T) {
 	clock := &testClock{t: time.Now()}
 	s := newTestService(t, newTableFetcher(), clock)
@@ -667,10 +655,10 @@ func TestGateways_BrokenPlayVerdictDropsTheRoute(t *testing.T) {
 	_, routed := f.s.Store().GatewayOverride(f.src, "")
 	require.True(t, routed)
 
-	f.emit(infuraPlay()...)
+	f.emit(sourceFailure("503"))
 	_, routed = f.s.Store().GatewayOverride(f.src, "")
 	assert.True(t, routed, "one failed play is recorded only")
-	f.emit(infuraPlay()...)
+	f.emit(sourceFailure("503"))
 	rec := f.record()
 	require.Equal(t, StateBroken, rec.State)
 	assert.Equal(t, LayerPlay, rec.Layer)

@@ -191,8 +191,7 @@ func TestWallCapture_ARenderedFrameNeverOverrulesA404(t *testing.T) {
 	src := "https://o/gone"
 	seedSoftware(t, svc.Store(), src)
 	svc.ObservePlayback(items(src), 0, ready(), &Outcomes{CastSeq: 1, Entries: []Outcome{
-		{Seq: 1, Source: src, Kind: OutcomeFail, Stage: StageDetect, Code: "404", Attempt: 1, At: "t"},
-		{Seq: 2, Source: src, Kind: OutcomeOK, Stage: StageReady, MediaType: "iframe", At: "t"},
+		{Seq: 1, Source: src, Kind: OutcomeFail, Stage: StageDetect, Code: "404", At: "t"},
 	}})
 	clock.Advance(DefaultWallSettle)
 	require.True(t, w.Step(context.Background()))

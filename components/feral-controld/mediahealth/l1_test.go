@@ -779,7 +779,7 @@ func TestL1_RenderedFrameHealsOnlyTheRenderLayer(t *testing.T) {
 	renderBroken := "https://o/watchdog"
 	seedSoftware(t, store, renderBroken)
 	for i := 1; i <= 2; i++ {
-		_, err := store.ApplyOutcome(Outcome{Seq: int64(i), Source: renderBroken, Kind: OutcomeFail, Stage: StageWatchdog, Code: "45s", At: "t"}, true)
+		_, err := store.ApplyOutcome(Outcome{Seq: int64(i), Source: renderBroken, Kind: OutcomeFail, Stage: StageDecode, Code: "45s", At: "t"}, true)
 		require.NoError(t, err)
 	}
 	fetchBroken := "https://o/gone"

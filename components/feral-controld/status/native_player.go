@@ -5,8 +5,10 @@ import (
 	"encoding/json"
 	"slices"
 	"sync"
+	"time"
 
 	"github.com/feral-file/ffos-user/components/feral-controld/dp1"
+	"github.com/feral-file/ffos-user/components/feral-controld/mediahealth"
 	"github.com/feral-file/ffos-user/components/feral-controld/playerlink"
 )
 
@@ -64,18 +66,6 @@ type RuntimeStatus struct {
 	PendingUpdate       *playerlink.PendingUpdate       `json:"pendingUpdate,omitempty"`
 	UpdateOutcome       *playerlink.UpdateOutcome       `json:"updateOutcome,omitempty"`
 	MetadataError       string                          `json:"metadataError,omitempty"`
-}
-
-// ItemRenderStatus is the render status of the work at Items[Index].
-// RenderStatus differs while a requested work has failed for good behind the
-// frame of the work before it: it then reports that failure, and the work at
-// Index is the healthy one still on screen.
-func (s *PlayerStatus) ItemRenderStatus() *int {
-	if r := s.Runtime; r != nil && r.Selected != nil && r.Presented != nil && r.Selected.ID != r.Presented.ID {
-		presented := 2
-		return &presented
-	}
-	return s.RenderStatus
 }
 
 type OccurrenceStatus struct {
@@ -182,6 +172,7 @@ func nativePlayerStatus(s playerlink.Snapshot, decode func(json.RawMessage, *pla
 	// Global intent remains readable when stopped/asleep, but it must not create
 	// a showing key or manufacture successful rendering after restart.
 	// reference follows document: it names the same playlist, for the decode memo.
+	out.Outcomes = playOutcomes(s)
 	document, reference, playlistURL, occurrence := s.Playlist, s.PlaylistRef, s.PlaylistURL, s.Selected
 	out.ContentContext = s.Context
 	if s.Selected == nil && s.Presented == nil && s.WaitingSource != nil {
@@ -272,4 +263,22 @@ func nativePlayerStatus(s playerlink.Snapshot, decode func(json.RawMessage, *pla
 		out.Error = &s.Notice.Message
 	}
 	return out, nil
+}
+
+// playOutcomes hands the player's finished plays to the media health store.
+// nil stays nil: a player that reports none.
+func playOutcomes(s playerlink.Snapshot) *mediahealth.Outcomes {
+	if s.PlayOutcomes == nil {
+		return nil
+	}
+	out := &mediahealth.Outcomes{CastSeq: int64(s.Generation), Entries: make([]mediahealth.Outcome, 0, len(s.PlayOutcomes))} //nolint:gosec // a selection counter
+	for _, p := range s.PlayOutcomes {
+		o := mediahealth.Outcome{Seq: p.Seq, Source: p.Source, Kind: mediahealth.OutcomeFail, Stage: p.Stage, Code: p.Code,
+			At: time.UnixMilli(p.AtMs).UTC().Format(time.RFC3339Nano)}
+		if p.OK {
+			o.Kind, o.Stage, o.MediaType = mediahealth.OutcomeOK, mediahealth.StageReady, p.MediaType
+		}
+		out.Entries = append(out.Entries, o)
+	}
+	return out
 }

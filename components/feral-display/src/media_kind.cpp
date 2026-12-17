@@ -15,6 +15,21 @@ bool virtual_cache_source(const std::string& source) {
   return host.ends_with(".onchfs.invalid");
 }
 
+bool source_refused(int status) {
+  return status >= 400 && status < 500 && status != 405 && status != 408 && status != 416;
+}
+std::string refused_status(std::string_view log) {
+  constexpr std::string_view prefix = "HTTP error ";
+  const auto at = log.find(prefix);
+  if (at == std::string_view::npos) return {};
+  const auto digits = log.substr(at + prefix.size(), 3);
+  int status = 0;
+  for (const char c : digits) {
+    if (c < '0' || c > '9') return {};
+    status = status * 10 + (c - '0');
+  }
+  return source_refused(status) ? std::string(digits) : std::string{};
+}
 bool native_raster(const Json& item) {
   auto mime=item.value("mimeType","");
   std::transform(mime.begin(),mime.end(),mime.begin(),[](unsigned char c){return std::tolower(c);});
