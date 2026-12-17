@@ -103,10 +103,11 @@ type setupNarrationUI interface {
 	ShowSoftAPQRRetry(ssid, psk, portalURL, reason string)
 	ShowJoinFailed(reason string)
 	ShowConnecting(message string)
-	// ShowConnectingOrHide is the ap-recheck flavor: its manifest downgrade is
-	// a HIDE, never join_failed — the blink recurs unboundedly on claimed
-	// frames and a false failure title over exhibition artwork is the one
-	// downgrade worse than a blank overlay (the delivery-skew posture).
+	// ShowConnectingOrHide is the ap-recheck flavor. It used to hide the
+	// overlay on a player without `connecting`, because the blink recurs
+	// unboundedly on claimed frames and a false failure title over exhibition
+	// artwork is worse than a blank overlay. The player now ships in the same
+	// image and always has the state, so this is ShowConnecting.
 	ShowConnectingOrHide(message string)
 	ShowSetupError(reason string)
 	ShowJoining()

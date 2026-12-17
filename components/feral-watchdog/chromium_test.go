@@ -814,11 +814,12 @@ func okLocalHTTPEndpoint(t *testing.T) (string, func()) {
 	return server.URL, server.Close
 }
 
-// TestChromiumMonitorFallbackUnavailableRebootsImmediately pins the version-skew
-// path: the watchdog ships on the package rail, the fallback unit on the image
-// rail, so on an image that predates the unit `systemctl start` fails. The
-// kiosk has already been stopped by then, so the monitor must reboot at once
-// (the pre-fallback behavior) instead of holding 15 minutes on a black screen.
+// TestChromiumMonitorFallbackUnavailableRebootsImmediately pins the path where
+// `systemctl start` of the fallback unit fails. It was written for a watchdog
+// package newer than its image, which no longer happens: both ship in one
+// image. The kiosk has already been stopped by then, so the monitor must
+// reboot at once (the pre-fallback behavior) instead of holding 15 minutes on
+// a black screen.
 func TestChromiumMonitorFallbackUnavailableRebootsImmediately(t *testing.T) {
 	restartFile, stopFile, fallbackFile, rebootFile := installFallbackStubs(t)
 	if err := os.WriteFile(fallbackFile+".fail", nil, 0o600); err != nil {

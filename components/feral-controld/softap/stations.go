@@ -48,8 +48,8 @@ type stationQuery interface {
 // alternatives because of who controld runs as: the daemon is a user service
 // (feralfile), the system bus policy denies that user every wpa_supplicant
 // method AND signal (dbus-wpa_supplicant.conf, root only), and the image
-// ships no `iw`. nl80211 reads need no privilege, so this works as-is on the
-// package rail — field-verified on FF1 (kernel 6.18) 2026-09-08.
+// ships no `iw`. nl80211 reads need no privilege, so this works as-is —
+// field-verified on FF1 (kernel 6.18) 2026-09-08.
 type nl80211Stations struct {
 	logger *zap.Logger
 	open   func() (stationQuery, error)

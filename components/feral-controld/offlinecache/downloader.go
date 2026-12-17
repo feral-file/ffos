@@ -111,13 +111,14 @@ const (
 // capture Chromium via a transient systemd scope (`systemd-run --user
 // --scope`) plus an argv wrapper (captureWrapperArgv). The zero value
 // disables the cap entirely (plain spawn — pre-limits behavior);
-// OptionsFromConfig enables it with the defaults above. Applying limits
-// through a RUNTIME transient scope rather than unit-file properties is
-// deliberate: unit files ship on the full-image rail (users/**), and this
-// must stay a package-rail change. The two capabilities are probed once at
-// first use and INDEPENDENTLY (see ensureCaptureSupport), so losing one
-// never surrenders the other, and a broken environment degrades with a
-// warning naming what is left rather than blocking captures outright.
+// OptionsFromConfig enables it with the defaults above. The limits are
+// applied through a RUNTIME transient scope rather than unit-file properties:
+// they come from the config at spawn time and cap this Chromium alone, not
+// the daemon that starts it. (The first reason was to keep this a package
+// update; that separate update is now removed.) The two capabilities are
+// probed once at first use and INDEPENDENTLY (see ensureCaptureSupport), so
+// losing one never surrenders the other, and a broken environment degrades
+// with a warning naming what is left rather than blocking captures outright.
 type HeadlessLimits struct {
 	Enabled bool
 	// CPUQuotaPercent caps total CPU cycles (systemd CPUQuota=; 100 = one
@@ -487,8 +488,9 @@ func (d *downloader) start(ctx context.Context, fresh bool) error {
 	if d.usesFeralDisplay() {
 		args = append(args, "--cef", "--ffos-headless", "--ozone-platform=headless")
 	} else {
-		// Older full images may still run a package-updated controld with
-		// their existing Chromium configuration.
+		// Plain Chromium, only when headlessBinaryPath names one. This was
+		// for a controld package updated on an older image, an update path
+		// now removed.
 		args = append(args, "--headless=new", "about:blank")
 	}
 

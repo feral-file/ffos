@@ -85,7 +85,7 @@ func TestRegisterDeviceStateExportsRetirementGauges(t *testing.T) {
 
 // vmagentRemoteWriteLabelNames reads the label names run-vmagent.sh stamps on
 // every pushed sample, so reservedRemoteWriteLabels cannot drift from the
-// script that defines them (the script ships on the other release rail).
+// script that defines them.
 func vmagentRemoteWriteLabelNames(t *testing.T) []string {
 	t.Helper()
 	script, err := os.ReadFile(filepath.Join("..", "..", "..", "users", "feralfile", "scripts", "run-vmagent.sh"))

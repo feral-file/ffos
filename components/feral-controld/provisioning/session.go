@@ -878,9 +878,8 @@ func (m *Machine) runRecheckBlink(ctx context.Context) {
 	}
 	// Narrate the blink BEFORE the radio work: both claim states — the QR
 	// just vanished, and a watching user needs to know it returns shortly.
-	// The push downgrades to a HIDE (never join_failed) on player manifests
-	// lacking `connecting` — this is the recurring push the delivery-skew
-	// posture's hide-fallback exists for.
+	// The push is always `connecting`, never join_failed: it recurs on every
+	// blink.
 	m.transition(ctx, StateOfflineRetrying, Detail{
 		Reason:  ReasonAPRecheck,
 		Message: "Checking for your Wi-Fi network… Setup mode will return in a moment.",

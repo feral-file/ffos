@@ -128,12 +128,11 @@ func (c *CommandHandler) restartKiosk(ctx context.Context) {
 // first: cage holds DRM master and plymouth cannot draw beside it, and a
 // kiosk left in Restart=always would tear the screen down again on its next
 // attempt. kioskFallbackUnavailable means the caller must fall back to the
-// immediate reboot (the unit is absent on images that predate it — the
-// watchdog ships on the package rail independently of the image — or sudo
-// refused); the kiosk has already been stopped by then, so holding for 15
-// minutes on a black screen would be strictly worse than the old behavior.
-// A failed kiosk stop is also unavailable: cage would still own DRM.
-// kioskFallbackBusy means nothing was done: a RAM/GPU restart held the lock.
+// immediate reboot (the unit did not start, or sudo refused); the kiosk has
+// already been stopped by then, so holding for 15 minutes on a black screen
+// would be strictly worse than the old behavior. A failed kiosk stop is also
+// unavailable: cage would still own DRM. kioskFallbackBusy means nothing was
+// done: a RAM/GPU restart held the lock.
 func (c *CommandHandler) showKioskFallback(ctx context.Context) kioskFallbackResult {
 	c.mu.Lock()
 	if c.kioskOpInFlight {

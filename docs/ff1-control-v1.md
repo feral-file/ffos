@@ -1029,8 +1029,8 @@ and neither has the code a released device paints (§5.5
 
 **Dual-stack transport config.** The v2 endpoint is its own `controld.json`
 key, `relayV2.endpoint`; `relayer.endpoint` and `relayer.apiKey` keep their
-legacy meaning. `controld.json` changes only with a full image (the package
-rail never rewrites it), so a controld updated on an old image keeps a
+legacy meaning. `controld.json` changes only with a full image, so on images up
+to 3.2.5, which also update packages between images, a newer controld keeps a
 working legacy relayer. The device dials v2 only when **all** hold:
 `relayV2.endpoint` is configured, a control authority exists (control state
 on disk forces one whatever `control.enabled` says; a device without state,

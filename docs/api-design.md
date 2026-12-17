@@ -354,12 +354,11 @@ Machine states: `online`, `offline_retrying`, `unprovisioned`, `ap_active`, `joi
 
 `wifictl` wraps `nmcli` for saved-profile enumeration, scanning (with a pre-AP scan cache, because NM serializes Wi-Fi operations on the single radio and the driver rejects every scan while the setup AP holds it: the portal reads the cache at any age and never scans live (#261); an empty refresh never replaces the list, at any age, the device's own setup SSID is dropped before that test, and the picker shows the list's age (#404)), and joining. A hidden-network join passes `hidden yes` and skips the scan-visibility wait; an open network omits the `password` argument entirely; the pre-join stale-profile purge matches the profile's **target SSID** (not its name) and deletes only PSK/open profiles — never 802.1X (D9). Join errors are classified as auth / SSID-not-found / timeout / unknown and mapped to portal messages.
 
-### Setup narration (`setupDisplay`) extension states and send-time downgrades
+### Setup narration states
 
-The player manifest's `setupDisplay` **required** state set is frozen at seven states (`softap_qr`, `joining`, `join_failed`, `updating`, `claim_qr`, `ready`, `hidden`) — growing it would latch narration off entirely on every device that takes the controld package before the player bundle (the delivery-skew posture). Everything newer is an **extension state**, in two classes:
+`setupui` sends one of twelve states to the native player with `overlay.set`: `softap_qr`, `joining`, `join_failed`, `updating`, `claim_qr`, `ready`, `hidden`, `scanning`, `finalizing`, `factory_reset`, `connecting` and `setup_error`. The player ships in the same image as `feral-controld` and accepts all of them (`components/feral-display/protocol/schema.json`), so no state has a fallback for an older player.
 
-- **No-op-tolerant** (`scanning`, `finalizing`, `factory_reset`): older players accept them as `{ok:true}` and render nothing; no fallback needed.
-- **Downgradeable** (`connecting`, `setup_error`): these narrations are the only thing between a stuck device and a silent or lying screen, so a send against a manifest that PROVABLY lacks the state (a decoded manifest whose state list omits it — read/decode failures keep the last real verdict, never latch) substitutes a fallback at send time via one shared table (`setupui.sendFallbacks`). Both currently fall back to `join_failed` (degraded title, prose intact in `reason`); the table's value shape also admits a hide-operation fallback for pushes whose false-failure title would be worse than clearing the screen. `setup_error` carries its prose in `reason`, matching the `connecting` convention, and narrates the §4.6 escalation latches (persistent AP raise/teardown failure).
+`connecting` and `setup_error` are the only thing between a stuck device and a silent or lying screen. `setup_error` carries its prose in `reason`, matching the `connecting` convention, and narrates the §4.6 escalation latches (persistent AP raise/teardown failure).
 
 ### Claim QR (`device_connect` URL)
 

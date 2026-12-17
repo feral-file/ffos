@@ -1257,8 +1257,8 @@ func TestCommandHandler_GetOfflineCacheStatus_RejectsInvalidArguments(t *testing
 // offlineCache.enabled), so there is no fielded caller to preserve — see
 // docs/api-design.md's current-v1 posture, whose rule 2 allows a rename
 // through a coordinated release that updates all callers. This test is
-// what stops a future package release from quietly loosening that
-// rejection into a silent misread.
+// what stops a future release from quietly loosening that rejection into a
+// silent misread.
 func TestCommandHandler_OfflineCache_LegacyItemIDShapeIsRejectedLoudly(t *testing.T) {
 	tests := []struct {
 		name string

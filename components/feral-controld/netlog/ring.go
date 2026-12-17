@@ -15,12 +15,14 @@ import (
 const (
 	// DefaultDir is the on-device ring location. Under ~/.logs deliberately
 	// (plan branch B1): uploadLogs already walks it recursively, so segments
-	// ride every support bundle with zero uploader change, and the whole path
-	// ships on the package rail. log-rotation.sh cannot copy-truncate these
-	// files — it rotates only the exact paths listed in log_paths.conf, and
-	// this subdirectory is not one of them (verified against the script).
-	// Cost, accepted for the first release: /home is discarded on OTA
-	// subvolume promotion (plan branch B2 is the deferred alternative).
+	// ride every support bundle with zero uploader change. log-rotation.sh
+	// cannot copy-truncate these files — it rotates only the exact paths
+	// listed in log_paths.conf, and this subdirectory is not one of them
+	// (verified against the script). Cost, accepted for the first release:
+	// /home is discarded on OTA subvolume promotion. Plan branch B2, a
+	// directory under /var/log, would survive it; it was deferred because it
+	// needs an image change, when this could ship as a package update. That
+	// update path is now removed.
 	DefaultDir = "/home/feralfile/.logs/netlog"
 
 	// DefaultMaxTotalBytes caps the whole ring. Far below uploadLogs'

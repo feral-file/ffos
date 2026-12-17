@@ -53,9 +53,8 @@ The monitord will send a metric every 2s.
 During an update (see "Updates are exempt" above) the resource policies wait
 too. Every reboot goes through `rebootSystem`, which defers it with a
 rate-limited Warn. The disk policy sits the update out entirely: no reboot,
-and no `pacman -Scc` either, since that can delete packages a concurrent
-pacman update has downloaded but not yet installed; it resumes where it
-stood once the lock is released. The RAM policy still restarts the kiosk
+and no `pacman -Scc` either (that protected the separate package update, now
+removed); it resumes where it stood once the lock is released. The RAM policy still restarts the kiosk
 (that frees memory without touching the update) but its reboot step waits.
 The GPU reboot is one-shot and is dropped if it fires mid-update.
 

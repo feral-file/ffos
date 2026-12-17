@@ -17,12 +17,11 @@ import (
 // exclusive) for the whole of every update it runs: the nightly timer
 // (feral-updater@.service) and the boot OTA gate (controld's
 // feral-updater-run@.service) both go through it, and it stays held across
-// both children — feral-system-update.sh (full image) and
-// feral-service-update.sh (pacman) — until each one has requested its
-// reboot. That makes it the one signal that covers every update path.
-// (`systemctl reboot` returns at once, so the lock is released while shutdown
-// is still running; a gated reboot attempted in that gap is redundant, and
-// the Chromium monitor's re-anchored grace outlasts the shutdown.)
+// its child, feral-system-update.sh, until that has requested its reboot. That
+// makes it the one signal that covers every update path. (`systemctl reboot`
+// returns at once, so the lock is released while shutdown is still running; a
+// gated reboot attempted in that gap is redundant, and the Chromium monitor's
+// re-anchored grace outlasts the shutdown.)
 //
 // It is a package variable (not a const) so tests can point it at a fixture;
 // TestMain points it at a path that does not exist.
@@ -30,7 +29,7 @@ import (
 // Contract with the updater (ffos#124): the path and the "held for the whole
 // update" property live in archiso-ff1/airootfs/root/scripts/
 // feral-updater.sh. If that script moves the lock or stops holding it
-// across its children, this gate goes silently inert — recovery would just
+// across its child, this gate goes silently inert — recovery would just
 // behave as it did before the gate existed, never worse.
 var updaterLockFile = "/run/feral-updater.lock"
 
@@ -50,8 +49,8 @@ var procLocksFile = "/proc/locks"
 // one Error (Sentry) so stuck updates are visible across the fleet.
 const UPDATE_GATE_MAX_HOLD = 8 * time.Hour
 
-// updateGate reports whether an OTA or package update currently holds
-// updaterLockFile, so recovery actions can wait for it.
+// updateGate reports whether an update currently holds updaterLockFile, so
+// recovery actions can wait for it.
 //
 // Why it exists: an update is the one time this daemon's recovery actions do
 // harm. The rsync/mkinitcpio IO storm can starve Chromium's /json/version

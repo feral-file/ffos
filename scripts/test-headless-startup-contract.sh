@@ -3,9 +3,9 @@
 # revised 2026-07: "unknown" now counts as no-display, see invariant 4).
 #
 # The headless boot fix spans files that no cargo/go test reads: user session
-# scripts and systemd user units. These ship ONLY via the full-image rsync rail
-# (see AGENTS.md "Release guardrail"), and a regression here deadlocks boot on
-# real devices, so the invariants are pinned at the file level:
+# scripts and systemd user units. They ship in the full image (see AGENTS.md
+# "Release guardrail"), and a regression here deadlocks boot on real devices,
+# so the invariants are pinned at the file level:
 #
 #   1. Every user shell script parses (bash -n).
 #   2. feral-controld runs unconditionally: started --no-block by
@@ -234,7 +234,7 @@ unset gate_fn
 
 # The fallback screen unit (ffos feral-kiosk-fallback.service, plymouth) holds
 # DRM master; every kiosk start must clear it or cage cannot come up after the
-# watchdog has shown it. Tolerant (`-`): the unit is absent on older images.
+# watchdog has shown it. Tolerant (`-`): a failed stop must not block the kiosk.
 assert_contains "$units_dir/chromium-kiosk.service" \
   'ExecStartPre=-/usr/bin/sudo -n /usr/bin/systemctl stop feral-kiosk-fallback.service'
 
