@@ -17,7 +17,7 @@
 # because root has no logind session here; the script also writes its status
 # there.
 [Unit]
-Description=FF1 factory test (ffos-user ff1-burnin.sh)
+Description=FF1 factory test (ff1-burnin.sh)
 ConditionKernelCommandLine=ff1.burnin
 Wants=plymouth-quit.service plymouth-quit-wait.service user@1000.service systemd-user-sessions.service seatd.service NetworkManager.service bluetooth.service
 After=plymouth-quit.service plymouth-quit-wait.service user@1000.service systemd-user-sessions.service systemd-logind.service seatd.service NetworkManager.service bluetooth.service
