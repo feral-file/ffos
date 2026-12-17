@@ -334,10 +334,15 @@ reported in hello. A version 1 snapshot (hello, `state.get`, `health.get`,
 fit the 4 MiB frame a released version 1 peer reads; past that it carries the
 version 2 references instead, since an inline one could not be read at all. A version 1 connection, whose snapshots carry every
 playlist whole in frames its released peer caps at 4 MiB, is held to the
-earlier 1 MiB and 4,096 items for what it casts. Sources are at most 16 KiB.
+earlier 1 MiB and 4,096 items for what it casts. Sources are at most 16 KiB,
+except a `data:` source: it carries the work itself, so only the document bounds
+it, and the 64 KiB counts the rest of its item. The `selected` and `presented`
+occurrences cut such a source to its declaration (`data:text/html;base64,`) and
+history does not retain the work, which sets `incomplete`; the whole item is in
+the playlist.
 History retains at most 100 entries and 1 MiB. Durable writes are
 transactional; the saved state is bounded to 4 MiB, not counting playlist
-documents over 1 MiB or 4,096 items, which are stored once each beside it
+documents over 1 MiB or 4,096 items, or holding a carried work, which are stored once each beside it
 (`include/ff/store.hpp`). These explicit limits are transport/
 resource policy, not claims that an entry document makes software offline-ready.
 

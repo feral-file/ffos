@@ -257,7 +257,7 @@ func (s *Store) GetMany(sources []string) (map[string]*Record, error) {
 	err := s.db.View(func(tx *bolt.Tx) error {
 		items := tx.Bucket(bucketItems)
 		for _, src := range sources {
-			if _, done := out[src]; done {
+			if _, done := out[src]; done || CarriesWork(src) {
 				continue
 			}
 			rec, derr := s.decode(items.Get([]byte(Key(src))))
@@ -944,7 +944,7 @@ func (s *Store) ApplyProbes(writes []ProbeWrite) error {
 	bySource := make(map[string]ProbeResult, len(writes))
 	order := make([]string, 0, len(writes))
 	for _, w := range writes {
-		if !probeWritesRecord(w.Result) {
+		if !probeWritesRecord(w.Result) || CarriesWork(w.Source) {
 			continue
 		}
 		if _, dup := bySource[w.Source]; !dup {
@@ -1210,6 +1210,9 @@ func transientDetail(res ProbeResult) string {
 //     gateways on a 404 or 410 alone, so a work refused with any other
 //     status, such as a 403, is never concluded and never skipped.
 func (s *Store) ApplyOutcome(o Outcome, count bool) (*Record, error) {
+	if CarriesWork(o.Source) {
+		return nil, nil
+	}
 	if err := s.checkDisk(); err != nil {
 		return nil, err
 	}

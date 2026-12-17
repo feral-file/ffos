@@ -59,4 +59,9 @@ std::string uuid() {
 int64_t wall_ms() {
   return std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::system_clock::now().time_since_epoch()).count();
 }
+std::string utf8_prefix(const std::string& text, size_t limit) {
+  if (text.size() <= limit) return text;
+  while (limit && (static_cast<unsigned char>(text[limit]) & 0xc0) == 0x80) --limit;
+  return text.substr(0, limit);
+}
 }

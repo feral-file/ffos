@@ -287,9 +287,12 @@ extern "C" int ff_host(int argc, char** argv) {
         resolution.inbox->active = false;
         resolution = {};
       }
-      if (auto desired = playback.desired();
-          desired && playback.connectivity_known() && desired->stage != "failed" &&
-          !clients.contains(desired->id) && !media.contains(desired->id)) {
+      if (const auto& next = playback.desired();
+          next && playback.connectivity_known() && next->stage != "failed" &&
+          !clients.contains(next->id) && !media.contains(next->id)) {
+        // A copy, taken only here: a carried work is megabytes, and failed()
+        // below changes the selection.
+        const auto desired = next;
         try {
           artwork_cache.stop_warming();
           const bool live_capture = playback.offline_capture_active();
@@ -319,7 +322,7 @@ extern "C" int ff_host(int argc, char** argv) {
         }
       }
       for (auto& [id, client] : clients) client->poll();
-      if (auto desired = playback.desired(); desired) {
+      if (const auto& desired = playback.desired(); desired) {
         auto it = clients.find(desired->id);
         if (it != clients.end() && it->second->needs_software_video()) {
           // Remember the work before the rebuild so the same occurrence, and
@@ -386,14 +389,14 @@ extern "C" int ff_host(int argc, char** argv) {
       }
       ff::Surface* surface = nullptr;
       std::string commit;
-      if (auto desired = playback.desired(); desired) {
+      if (const auto& desired = playback.desired(); desired) {
         auto it = clients.find(desired->id);
         if (it != clients.end() && it->second->has_ready_frame() && desired->stage != "failed") {
           surface = &it->second->frames.latest();
           commit = desired->id;
         }
       }
-      if (auto desired = playback.desired(); desired) {
+      if (const auto& desired = playback.desired(); desired) {
         auto it = media.find(desired->id);
         if (it != media.end() && it->second->ready && desired->stage != "failed" &&
             (!stage_requested || transition)) {

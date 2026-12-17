@@ -435,7 +435,7 @@ extern "C" int ff_decode(int, char**) {
     Worker worker;worker.initialize(first->body,first->descriptors.empty()?-1:first->descriptors.at(0));worker.run();return 0;
   }catch(const std::exception& error){
     std::cerr<<"media worker: "<<error.what()<<'\n';
-    try{ff::send_media(channel,{{"event","error"},{"message",std::string(error.what()).substr(0,512)}});}catch(...){}
+    try{ff::send_media(channel,{{"event","error"},{"message",ff::utf8_prefix(error.what(),512)}});}catch(...){}
     return 1;
   }
 }

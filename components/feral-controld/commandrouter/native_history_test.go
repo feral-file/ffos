@@ -148,15 +148,22 @@ func TestNativeHistoryRestartDoesNotMarkRetainedRecordActive(t *testing.T) {
 	require.NotContains(t, row, "artist")
 }
 
-func TestNativeHistoryUnrecordedPresentationRemainsUnknown(t *testing.T) {
+// A work on screen that history does not retain is an answer, not a wait: the
+// app would show a loading view over every retained work while it plays
+// (feral-file/ff-player#317).
+func TestNativeHistoryUnrecordedPresentationIsKnown(t *testing.T) {
 	ts := setup(t)
-	commandrouter.SetNativeControls(ts.handler, &historyPlayer{value: map[string]any{"records": []any{}, "incomplete": true, "activeOccurrence": "write-failed"}})
+	commandrouter.SetNativeControls(ts.handler, &historyPlayer{value: map[string]any{
+		"records":    []any{map[string]any{"recordId": "earlier", "playedAtMs": 17, "item": map[string]any{"source": "https://private"}}},
+		"incomplete": true, "activeOccurrence": "carried-work",
+	}})
 	result, err := ts.handler.Process(ts.ctx, commands.Command{Type: commands.CMD_GET_RECENTLY_PLAYED})
 	require.NoError(t, err)
 	message := result.(map[string]any)["message"].(map[string]any)
-	require.Equal(t, false, message["activeOccurrenceKnown"])
+	require.Equal(t, true, message["activeOccurrenceKnown"])
 	require.Equal(t, true, message["incomplete"])
-	require.Equal(t, "empty", message["status"])
+	require.Equal(t, "ok", message["status"])
+	require.Equal(t, false, message["records"].([]any)[0].(map[string]any)["isActive"])
 }
 
 // Read-only: querying history must not change the user's current presentation.

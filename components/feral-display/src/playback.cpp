@@ -13,10 +13,29 @@
 
 namespace ff {
 namespace {
+// Whether the source is a work carried in a `data:` URL over the URL bound.
+bool carries_work(const Json& item) {
+  const auto source = item.find("source");
+  if (source == item.end() || !source->is_string()) return false;
+  const auto& url = source->get_ref<const std::string&>();
+  return url.size() > max_source_url_bytes && url.starts_with("data:");
+}
+// Snapshots are read about once a second while a work plays and name both
+// occurrences, so a carried work is not repeated there: its source is cut to
+// the declaration. The whole item is in the playlist the snapshot refers to.
+Json snapshot_item(const Json& item) {
+  if (!carries_work(item)) return item;
+  Json cut = Json::object();
+  for (const auto& [key, value] : item.items())
+    if (key != "source") cut[key] = value;
+  const auto& url = item["source"].get_ref<const std::string&>();
+  cut["source"] = utf8_prefix(url, std::min<size_t>(url.find(',') + 1, 256));
+  return cut;
+}
 Json occurrence_json(const std::optional<Occurrence>& occurrence) {
   if (!occurrence) return nullptr;
   const auto& o = *occurrence;
-  return {{"id", o.id}, {"generation", o.generation}, {"index", o.index}, {"item", o.item},
+  return {{"id", o.id}, {"generation", o.generation}, {"index", o.index}, {"item", snapshot_item(o.item)},
           {"castId", o.cast_id}, {"display", o.display}, {"displayRevision",o.display_revision}, {"stage", o.stage}, {"error", o.error}, {"navigationCommitted", o.navigation_committed},
           {"context",o.context},{"exhibition",o.playlist_title},{"curator",o.curator}};
 }
@@ -258,19 +277,20 @@ void Playback::write(const Json& state) {
   // the reference layout once one is larger than it accepts, or the state
   // with its documents inline would not fit one row (store.hpp).
   std::vector<DocumentPtr> documents;
-  bool released = true;
+  bool released = true, carried = false;
   each_document_slot(state, [&](const Json& slot) {
     const auto document = documents_.of(slot);
     if (!document) return;
     documents.push_back(document);
     const auto& items = document->json["items"];
     if (document->text.size() > released_playlist_bytes || items.size() > released_playlist_items) released = false;
+    carried = carried || std::any_of(items.begin(), items.end(), carries_work);
   });
-  if (released) {
+  if (released && !carried) {
     auto text = serialized(state);
     if (text.size() <= max_state_bytes) { store_.save_text(text); return; }
   }
-  store_.save_references(state.dump(), documents);
+  store_.save_references(state.dump(), documents, !carried);
 }
 void Playback::load_documents(const Json& state) {
   each_document_slot(state, [&](const Json& slot) {
@@ -366,7 +386,7 @@ void validate_playlist_document(const Json& playlist, bool restoring, size_t ser
   require(serialized_bytes<=max_playlist_bytes,"playlist_invalid","Playlist exceeds 16 MiB");
   // An item cannot be larger than the document that holds it, so a small
   // document needs no per-item serialization.
-  const bool measure_items = serialized_bytes > 65536;
+  const bool measure_items = serialized_bytes > max_item_bytes;
   for(auto key:{"id","title","curator","dpVersion","slug","created"})optional_text(playlist,key);
   const bool planned = playlist.contains("ffPlanV1");
   // The saved row and presentation history are also read by legacy peers.
@@ -374,7 +394,12 @@ void validate_playlist_document(const Json& playlist, bool restoring, size_t ser
   if(playlist.contains("defaults"))validate_layer(playlist["defaults"], restoring);
   for (const auto& item : playlist["items"]) {
     require(item.is_object(), "playlist_invalid", "Every item must be an object");
-    require(!measure_items || item.dump().size()<=65536,"playlist_invalid","Artwork item exceeds 64 KiB");
+    const bool carried = carries_work(item);
+    if (measure_items) {
+      size_t bytes = carried ? 0 : item.dump().size();
+      if (carried) for (const auto& [key, value] : item.items()) if (key != "source") bytes += key.size() + value.dump().size() + 4;
+      require(bytes <= max_item_bytes, "playlist_invalid", "Artwork item exceeds 64 KiB");
+    }
     optional_text(item,"mimeType",256);
     for(auto key:{"id","title","slug","license","ref","refHash"})optional_text(item,key);
     if (item.contains("ffCapsuleId")) {
@@ -382,7 +407,7 @@ void validate_playlist_document(const Json& playlist, bool restoring, size_t ser
       require(digest.size() == 64 && digest.find_first_not_of("0123456789abcdef") == digest.npos,
               "playlist_invalid", "Invalid offline capsule digest");
     }
-    auto source = string_field(item, "source", 16384);
+    auto source = string_field(item, "source", carried ? max_playlist_bytes : max_source_url_bytes);
     require(source.starts_with("https://") || source.starts_with("http://") || source.starts_with("data:") || source.starts_with("ipfs://") || source.starts_with("onchfs://") || (!local_artwork_name(source).empty() && native_media(item)), "playlist_invalid", "Unsupported artwork URL scheme");
     if (item.contains("contentRating")) require(item["contentRating"].is_string(), "playlist_invalid", "contentRating must be a string");
     if (item.contains("contentReasons")) {
@@ -1412,7 +1437,7 @@ Json Playback::snapshot(bool references) const {
 }
 void Playback::runtime_notice(const std::string& id,const std::string& message){
  if(!selected_||selected_->id!=id)return;
- Json notice={{"occurrence",id},{"category","offline_dependencies"},{"message",message.substr(0,1024)}};
+ Json notice={{"occurrence",id},{"category","offline_dependencies"},{"message",utf8_prefix(message,1024)}};
  if(notice!=runtime_notice_){runtime_notice_=std::move(notice);++revision_;}
 }
 void Playback::media_status(const std::string& id,const Json& status) {
@@ -1476,7 +1501,15 @@ void Playback::presented(const std::string& id) {
     if (offline_slot_started_at_) *offline_slot_started_at_ += now_ - pause_at_;
     pause_at_ = now_;
   }
+  // A carried work is not retained: one could take the whole history budget,
+  // and a released player would refuse to start on the record.
   auto next = state_;
+  if (carries_work(selected_->item)) {
+    if (next["historyIncomplete"] == true) return;
+    next["historyIncomplete"] = true;
+    try { persist(std::move(next)); } catch (const Error&) { state_["historyIncomplete"] = true; }
+    return;
+  }
   Json record = {{"recordId", id}, {"playedAtMs", wall_ms()}, {"item", selected_->item}, {"context", selected_->context}, {"defaults", selected_->defaults}};
   record["index"] = selected_->index;
   record["castId"] = selected_->cast_id;

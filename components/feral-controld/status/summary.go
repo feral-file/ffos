@@ -4,7 +4,9 @@ import (
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/json"
+	"hash"
 	"io"
+	"slices"
 	"strings"
 	"sync"
 
@@ -61,10 +63,22 @@ func ItemsDigest(items []dp1playlist.PlaylistItem) string {
 	for i := range items {
 		_, _ = io.WriteString(h, items[i].ID)
 		_, _ = io.WriteString(h, "\n")
-		_, _ = io.WriteString(h, items[i].Source)
+		hashSource(h, items[i].Source)
 		_, _ = io.WriteString(h, "\n")
 	}
 	return base64.RawURLEncoding.EncodeToString(h.Sum(nil))
+}
+
+// hashSource writes source to h in pieces. These digests are taken on every
+// status poll, a work carried in a data: source can be megabytes, and
+// io.WriteString would copy all of it each time.
+func hashSource(h hash.Hash, source string) {
+	var piece [4096]byte
+	for len(source) > 0 {
+		n := copy(piece[:], source)
+		_, _ = h.Write(piece[:n])
+		source = source[n:]
+	}
 }
 
 // ItemIdsDigest identifies "the same works in the same order": base64url
@@ -92,7 +106,7 @@ func ItemIdsDigest(items []dp1playlist.PlaylistItem) string {
 			_, _ = io.WriteString(h, id)
 		} else {
 			_, _ = io.WriteString(h, "s:")
-			_, _ = io.WriteString(h, items[i].Source)
+			hashSource(h, items[i].Source)
 		}
 		_, _ = io.WriteString(h, "\n")
 	}
@@ -171,6 +185,13 @@ type healthRevision struct {
 // revision.
 func (r *healthRevision) observe(items []dp1playlist.PlaylistItem, health []mediahealth.ItemHealth) uint64 {
 	h := sha256.New()
+	items = slices.Clone(items)
+	for i := range items {
+		if mediahealth.CarriesWork(items[i].Source) {
+			hashSource(h, items[i].Source)
+			items[i].Source = ""
+		}
+	}
 	// Both are plain data; an encoding failure cannot happen. If it did,
 	// bumping is the safe answer: a spurious re-read costs a page, a missed
 	// one shows a stale row.

@@ -137,7 +137,7 @@ bool ArtworkClient::OnProcessMessageReceived(CefRefPtr<CefBrowser>,CefRefPtr<Cef
     return true;
   }
   if(name=="renderer.ended"){playback_.ended(id);return true;}
-  if(name=="renderer.error"){failed(message->GetArgumentList()->GetString(0).ToString().substr(0,512));return true;}
+  if(name=="renderer.error"){failed(utf8_prefix(message->GetArgumentList()->GetString(0).ToString(),512));return true;}
   return false;
 }
 void ArtworkClient::input(const Json& p){

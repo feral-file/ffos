@@ -2582,10 +2582,20 @@
       ],
       "properties": {
         "source": {
-          "type": "string",
-          "maxLength": 16384,
-          "description": "Wire limit is 16384 UTF-8 bytes, additionally enforced by peers.",
-          "pattern": "^(https?://|data:|ipfs://|onchfs://|(?:file://)?/home/feralfile/artworks/)"
+          "anyOf": [
+            {
+              "type": "string",
+              "maxLength": 16384,
+              "description": "Wire limit is 16384 UTF-8 bytes, additionally enforced by peers.",
+              "pattern": "^(https?://|data:|ipfs://|onchfs://|(?:file://)?/home/feralfile/artworks/)"
+            },
+            {
+              "type": "string",
+              "maxLength": 16777216,
+              "description": "A work carried in the playlist, bounded by the document alone. A snapshot occurrence cuts a source over 16384 bytes to its declaration.",
+              "pattern": "^data:"
+            }
+          ]
         },
         "id": {
           "type": "string",
@@ -2652,7 +2662,7 @@
         }
       },
       "additionalProperties": true,
-      "description": "DP-1 document with extensions preserved; admission limit 64 KiB per item."
+      "description": "DP-1 document with extensions preserved; admission limit 64 KiB per item, not counting a data: source over 16384 bytes."
     },
     "receipt": {
       "type": "object",

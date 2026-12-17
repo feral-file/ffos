@@ -21,6 +21,7 @@
 #include <fstream>
 #include <iostream>
 
+#include "ff/data_url.hpp"
 #include "ff/display.hpp"
 #include "ff/media_kind.hpp"
 #include "ff/profile_gc.hpp"
@@ -106,6 +107,15 @@ PublicBrowser::PublicBrowser(Playback& p, Presentation& ui, Occurrence o,
       navigation_url_ = display_mode_url(navigation_url_, *hinted_fill_);
       // A request URL carries no fragment; compare and look up without it.
       hinted_request_ = navigation_url_.substr(0, navigation_url_.find('#'));
+    }
+    // A document opened from its data: URL has no storage, no secure context
+    // and so no WebGPU, and Chromium refuses one over 2 MB. Give the work an
+    // origin of its own instead (feral-file/feral-file#3587); work_request()
+    // answers for it, and nothing listens there. Chromium trusts *.localhost
+    // like https, but still lets the page load http:// resources.
+    if (!bundled_ && !capsule_entry && source.starts_with("data:")) {
+      work_origin_ = "http://" + uuid() + ".localhost/";
+      navigation_url_ = work_url(work_origin_, source);
     }
     if (!streams_.empty()) {
       // The launcher reads this file before entering the fresh sandbox. The
@@ -425,6 +435,7 @@ void PublicBrowser::message(const Json& m) {
         patterns.push_back({{"urlPattern", "*://" + authority + "/*"}});
         patterns.push_back({{"urlPattern", "*://" + authority + ":*/*"}});
       }
+      if (!work_origin_.empty()) patterns.push_back({{"urlPattern", work_origin_ + "*"}});
     }
     if (!patterns.empty()) send("Fetch.enable", {{"patterns", patterns}}, child);
   };
@@ -565,16 +576,16 @@ void PublicBrowser::message(const Json& m) {
       main_world_ = 0;
       missing_init_binding_ = blocked_init_script_ = false;
       main_frame_ = frame.at("id").get<std::string>();
-      document_url_ = frame.at("url").get<std::string>() + frame.value("urlFragment", "");
+      document_url_ = reported_url(frame.at("url").get<std::string>() + frame.value("urlFragment", ""));
     }
   } else if (method == "Page.navigatedWithinDocument" && session == session_ &&
              p.value("frameId", "") == main_frame_) {
-    document_url_ = p.at("url").get<std::string>();
+    document_url_ = reported_url(p.at("url").get<std::string>());
   } else if (method == "Fetch.requestPaused") {
     auto request = p.at("requestId").get<std::string>();
     auto network = p.at("request");
     auto url = network.value("url", "");
-    if (bundled_request(p, session)) return;
+    if (bundled_request(p, session) || work_request(p, session)) return;
     if (!url.starts_with("http://") && !url.starts_with("https://")) {
       send("Fetch.continueRequest", {{"requestId", request}}, session);
       return;
@@ -796,6 +807,32 @@ bool PublicBrowser::bundled_request(const Json& p, const std::string& session) {
        session);
   return true;
 }
+// The origin of a work carried in a data: URL holds that document and nothing
+// else. It may ask again: a work can reload, fetch or frame itself.
+bool PublicBrowser::work_request(const Json& p, const std::string& session) {
+  const auto url = p.at("request").value("url", "");
+  if (work_origin_.empty() || !url.starts_with(work_origin_)) return false;
+  work_requests_.add({session, p.at("requestId").get<std::string>(),
+                      url.size() == work_origin_.size() || url[work_origin_.size()] == '?'},
+                     session == session_ && p.value("resourceType", "") == "Document" &&
+                         p.value("frameId", "") == main_frame_);
+  return true;
+}
+void PublicBrowser::answer_work_request() {
+  const auto request = work_requests_.next(queued_bytes_);
+  if (!request) return;
+  Json params = {{"requestId", request->id}, {"responseCode", request->document ? 200 : 404}};
+  if (request->document) {
+    const auto document = parse_data_url(occurrence_.item.at("source").get_ref<const std::string&>());
+    require(document.has_value(), "media_source", "Artwork data URL is malformed");
+    // A data: document sent no Referer; keep it that way for its own requests.
+    params["responseHeaders"] = Json::array({{{"name", "Content-Type"}, {"value", document->mime}},
+                                             {{"name", "Cache-Control"}, {"value", "no-store"}},
+                                             {{"name", "Referrer-Policy"}, {"value", "no-referrer"}}});
+    params["body"] = base64(document->body);
+  }
+  send("Fetch.fulfillRequest", std::move(params), request->session);
+}
 void PublicBrowser::poll() {
   if (failed_) return;
   try {
@@ -827,8 +864,9 @@ void PublicBrowser::poll() {
       buffer_.erase(0, end + 1);
       message(value);
     }
+    answer_work_request();
     const auto probe = health_.poll(std::chrono::steady_clock::now(), loaded_);
-    if (!offline_ && !capture_ && !bundled_ && !decoration_ && loaded_ && !live_observed_emitted_ &&
+    if (!offline_ && !capture_ && !bundled_ && !decoration_ && work_origin_.empty() && loaded_ && !live_observed_emitted_ &&
         (!observed_resources_.empty() || observed_incomplete_)) {
       const auto now = std::chrono::steady_clock::now();
       const auto quiet = last_observed_at_ > loaded_at_ ? now - last_observed_at_ : now - loaded_at_;

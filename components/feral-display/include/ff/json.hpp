@@ -18,6 +18,11 @@ inline constexpr size_t max_playlist_bytes = 16 * 1024 * 1024;
 // receives whole documents in every snapshot, is held to them.
 inline constexpr size_t released_playlist_items = 4096;
 inline constexpr size_t released_playlist_bytes = 1024 * 1024;
+// An artwork URL, and a whole item. A `data:` source carries the work itself,
+// so only the document bounds it (feral-file/feral-file#3587); the rest of its
+// item keeps the item bound. Released players refuse a source over this size.
+inline constexpr size_t max_source_url_bytes = 16 * 1024;
+inline constexpr size_t max_item_bytes = 64 * 1024;
 // One message on the control socket: a playlist of max_playlist_bytes plus
 // the request or reply around it. Reported in hello as maxFrameBytes.
 inline constexpr size_t max_frame = 24 * 1024 * 1024;
@@ -33,4 +38,7 @@ int64_t wall_ms();
 void require(bool condition, std::string_view code, std::string_view detail);
 void fields(const Json& value, std::initializer_list<std::string_view> allowed);
 std::string string_field(const Json& value, const char* name, size_t maximum = 4096);
+// At most `limit` bytes of `text`, never ending inside a character: half of one
+// is not UTF-8, and writing the JSON that holds it throws.
+std::string utf8_prefix(const std::string& text, size_t limit);
 }

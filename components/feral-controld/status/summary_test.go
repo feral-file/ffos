@@ -4,6 +4,8 @@ import (
 	"context"
 	"encoding/json"
 	"os"
+	"runtime"
+	"slices"
 	"strings"
 	"testing"
 
@@ -267,4 +269,23 @@ func TestPollPlayerStatus_OversizeStillPublishesFull(t *testing.T) {
 	encoded, err := json.Marshal(SummaryForm(message))
 	require.NoError(t, err)
 	assert.Less(t, len(encoded), 16<<10, "the summary form is small whatever the list")
+}
+
+// The digests run on every status poll. A work carried in a data: source can
+// be 16 MiB; copying it each time left 45 MB of garbage every five seconds.
+func TestPlaylistDigestsDoNotCopyACarriedWork(t *testing.T) {
+	const size = 4 << 20
+	list := []dp1playlist.PlaylistItem{{ID: "a", Source: "data:text/html," + strings.Repeat("x", size)}, {Source: "data:text/html," + strings.Repeat("y", size)}}
+	var r healthRevision
+	first := r.observe(list, nil)
+	var before, after runtime.MemStats
+	runtime.ReadMemStats(&before)
+	_, _, same := ItemsDigest(list), ItemIdsDigest(list), r.observe(list, nil)
+	runtime.ReadMemStats(&after)
+	assert.Equal(t, first, same)
+	assert.Less(t, after.TotalAlloc-before.TotalAlloc, uint64(size/4))
+	changed := slices.Clone(list)
+	changed[0].Source += "z"
+	assert.Equal(t, first+1, r.observe(changed, nil), "a changed work still raises the revision")
+	assert.NotEqual(t, list[0].Source, "", "the caller's list is untouched")
 }

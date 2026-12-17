@@ -89,7 +89,7 @@ func parseDisplayedSelector(args map[string]any) (displayedSelector, map[string]
 //     reach its record by. The cost: clearPlaylistCache for that playlist id
 //     does not include this work; clearPlaylistItemCache by source does.
 //
-// The reply carries the item's real source on purpose: it is how a
+// The reply carries a queued item's real source on purpose: it is how a
 // controller that never held the document learns the cache identity every
 // other offline-cache command keys on. Sources still never go onto the
 // player_status broadcast. The reply widens nothing: a direct checkStatus
@@ -137,20 +137,19 @@ func (h *handler) handleDownloadDisplayedItem(ctx context.Context, args map[stri
 		return errorResponse("busy",
 			"a clear for this playlist or item landed while it was being read, so nothing was queued", true), nil
 	}
-	status := "queued"
 	if err := h.offlineCache.DownloadItem(ctx, item); err != nil {
 		if !errors.Is(err, offlinecache.ErrItemInlineNotQueued) {
 			return offlineCacheErrorResponse(err), nil
 		}
-		// A data: source carries its own bytes, and the reply hands it
-		// back, so there is nothing to download. Unlike the existing
+		// A data: source carries its own bytes, so there is nothing to
+		// download. Unlike the existing
 		// inline outcome (handleDownloadPlaylistItem), there is also no
 		// playlist body to persist: this path never writes a record, and
 		// the bytes do not depend on one. Do not "align" the two paths
 		// by adding a save here (see AGENTS.md, the displayed selector).
-		status = "not_queued_inline"
+		return inlineNotQueuedReply(), nil
 	}
-	return map[string]any{"ok": true, "status": status, "source": item.Source}, nil
+	return map[string]any{"ok": true, "status": "queued", "source": item.Source}, nil
 }
 
 // displayedItem is the item sel names in playerStatus, if it is on display.

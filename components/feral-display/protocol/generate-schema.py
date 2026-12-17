@@ -43,11 +43,12 @@ policy=obj({'version':{'const':1},'showMatureContent':boolean,'strictPersonal':b
 display={'type':'object','properties':{'scaling':enum('fit','fill','stretch','auto'),
     'margin':{'anyOf':[number(0,16384),{'type':'string','maxLength':96,'description':'One to four nonnegative CSS lengths, parsed and range-checked by the host.'}]},
     'background':text(64),'autoplay':boolean,'loop':boolean,'imageRendering':enum('auto','pixelated'),'userOverrides':{'anyOf':[boolean,{'type':'object','additionalProperties':boolean}]}},'additionalProperties':True}
-item={'type':'object','required':['source'],'properties':{'source':{**text(16384),'pattern':'^(https?://|data:|ipfs://|onchfs://|(?:file://)?/home/feralfile/artworks/)'},
+item={'type':'object','required':['source'],'properties':{'source':{'anyOf':[{**text(16384),'pattern':'^(https?://|data:|ipfs://|onchfs://|(?:file://)?/home/feralfile/artworks/)'},
+        {**text(max_playlist_bytes),'pattern':'^data:','description':'A work carried in the playlist, bounded by the document alone. A snapshot occurrence cuts a source over 16384 bytes to its declaration.'}]},
     **{key:text() for key in ('id','title','slug','license','ref','refHash')},'mimeType':text(256),'duration':{'type':'number','minimum':0},
     'contentRating':{'type':'string'},'contentReasons':{'type':'array','items':{'type':'string'}},'display':ref('display'),
     'inlineManifest':{'type':'object'},'resolvedManifest':{'type':'object'},'override':{'type':'object'},'metadata':{'type':'object'}},
-    'additionalProperties':True,'description':'DP-1 document with extensions preserved; admission limit 64 KiB per item.'}
+    'additionalProperties':True,'description':'DP-1 document with extensions preserved; admission limit 64 KiB per item, not counting a data: source over 16384 bytes.'}
 playlist={'type':'object','required':['items'],'properties':{'items':{'type':'array','maxItems':max_items,'items':ref('item')},
     **{key:text() for key in ('id','title','curator','dpVersion','slug','created')},'defaults':{'type':'object'}},'additionalProperties':True,'description':'DP-1 document, at most 1 MiB encoded.'}
 inputs=[]

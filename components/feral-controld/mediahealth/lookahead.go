@@ -275,7 +275,7 @@ func (l *Lookahead) nextOnWall(now time.Time) string {
 			// synchronously with no network (ProbeOne decodes it), and its
 			// record then keeps it off the walk until its recheck.
 			src := walkSource(sources, index, pos)
-			if src == "" {
+			if src == "" || CarriesWork(src) {
 				continue
 			}
 			candidates = append(candidates, src)
@@ -339,7 +339,7 @@ func (l *Lookahead) nextDue(now time.Time) string {
 	held := maps.Clone(l.held)
 	l.mu.Unlock()
 	skip := func(src string) bool {
-		if _, onWall := wall[src]; onWall {
+		if _, onWall := wall[src]; onWall || CarriesWork(src) {
 			return true
 		}
 		_, isHeld := held[src]

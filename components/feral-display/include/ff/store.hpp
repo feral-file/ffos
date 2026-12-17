@@ -23,6 +23,10 @@ namespace ff {
 // downgrade it resumes from that row. `state_refs` records the SHA-256 of the
 // `state` row it was saved beside; if a released player has since rewritten
 // that row, load() finds the mismatch and prefers the newer `state` row.
+//
+// Players 3.2.2 to 3.2.5 read the reference layout but refuse to start on a
+// work carried in a large `data:` source. For such a state the recorded
+// digest is prefixed, so they see the mismatch and resume from `state` too.
 class Store {
  public:
   explicit Store(const std::string& path);
@@ -41,7 +45,8 @@ class Store {
   // Saves the reference layout: `text` is the state with references, and
   // `documents` every document it refers to. New ones are inserted, the rest
   // of the table is deleted, all in one transaction.
-  void save_references(const std::string& text, const std::vector<DocumentPtr>& documents);
+  // `released_readable` is false when a released player would refuse a document.
+  void save_references(const std::string& text, const std::vector<DocumentPtr>& documents, bool released_readable = true);
   // Moves a legacy `artworkPermissions` member out of the state into the
   // policy file. `state_changed` reports that the caller must save the state.
   Json load_global_policy(Json& playback_state, bool& state_changed);

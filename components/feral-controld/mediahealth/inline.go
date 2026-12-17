@@ -47,6 +47,13 @@ func IsDeviceHeld(rawURL string) bool {
 // there is no origin to dial. It is never recorded (probeWritesRecord).
 var errDeviceHeld = errors.New("media health: source is resolved from chain by the device, not probed")
 
+// CarriesWork reports whether source is a whole work carried in a data: URI,
+// rather than a small one. Nothing on the network can change about it, and it
+// can be megabytes, so it gets no record: the store would keep it for good,
+// and every status poll would hash and decode it to find the same answer. The
+// 16 KiB is the player's bound for any other source (ff::max_source_url_bytes).
+func CarriesWork(source string) bool { return len(source) > 16<<10 && IsDataURI(source) }
+
 // IsDataURI reports whether rawURL is a data: URI (scheme case-insensitive,
 // as RFC 3986 defines it).
 func IsDataURI(rawURL string) bool {

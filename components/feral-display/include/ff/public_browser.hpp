@@ -10,6 +10,7 @@
 #include "ff/cache_client.hpp"
 #include "ff/input.hpp"
 #include "ff/presentation.hpp"
+#include "ff/work_requests.hpp"
 
 namespace ff {
 // One public browser process/profile/private compositor per occurrence. The
@@ -129,6 +130,11 @@ class PublicBrowser {
   std::string bundle_prefix_, resources_ = "/usr/share/feral-display/renderers";
   uint64_t configured_revision_ = 0, configuration_frame_ = 0;
   bool bundled_request(const Json&, const std::string&);
+  // `http://<random>.localhost/` for a work carried in a data: URL, or empty.
+  std::string work_origin_;
+  WorkRequests work_requests_;
+  bool work_request(const Json&, const std::string&);
+  void answer_work_request();
   std::string bundle_root_;
   std::shared_ptr<CacheInbox> cache_ = std::make_shared<CacheInbox>();
   uint64_t compositor_gpu_passes_ = 0;
