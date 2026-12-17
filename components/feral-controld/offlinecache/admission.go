@@ -54,10 +54,9 @@ const (
 	// The thermal berth is sized to cover a capture's own contribution:
 	// HeadlessLimits caps that capture to a CPU subset (AllowedCPUs) and
 	// a cycle quota, so the heat it can add on top of whatever the kiosk
-	// is already producing is bounded — 18°C is the budget for it, which
-	// also keeps captures out of the thermal envelope a heavy kiosk
-	// artwork needs for itself. Raising the quota/cpuset without
-	// re-examining this berth is the amendment hazard to watch.
+	// is already producing is bounded — 8°C is the budget for it. Raising
+	// the quota/cpuset without re-examining this berth is the amendment
+	// hazard to watch.
 	// Calibrated above the measured 77.8–79.2°C steady-state WebGL playback
 	// temperature on FF1 hardware while remaining 8°C below feral-watchdog's
 	// 93°C CPU hold and alongside DIMM thermal protection.

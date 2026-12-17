@@ -89,7 +89,7 @@ The installed boot menu (hold a key at power-on; `timeout 0` hides it
 otherwise) has one factory entry next to the factory reset:
 `ff1_factory.conf`, "FF1 - Factory test (factory use only)". It runs every
 factory test from one screen flow: a device QR, ten minutes of aging, then a
-menu of nine tests that all return to the menu.
+menu of eleven tests that all return to the menu.
 
 Its cmdline carries `systemd.unit=ff1-burnin.target ff1.burnin`, so the boot
 reaches `ff1-burnin.target` instead of the default target, and only the
