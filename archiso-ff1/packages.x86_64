@@ -9,7 +9,7 @@ rsync
 openssl
 openssh
 # Listed because the image relies on it directly: the burn-in's Bluetooth
-# discovery (ffos-user users/feralfile/scripts/unit-checks.sh) holds one D-Bus
+# discovery (users/feralfile/scripts/unit-checks.sh) holds one D-Bus
 # connection open from python3, since BlueZ ends a discovery when the client
 # that started it disconnects and the image has no bluetoothctl.
 python

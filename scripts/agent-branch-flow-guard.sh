@@ -35,8 +35,7 @@
 # unresolvable or unreadable keeps the full rules: the guard fails closed.
 # Details at "can this command be scoped at all?" below.
 #
-# LOCKSTEP copy: identical file in ffos and ffos-user. Pinned by
-# scripts/test-agent-branch-flow-guard.sh.
+# Pinned by scripts/test-agent-branch-flow-guard.sh.
 set -euo pipefail
 
 format="claude"

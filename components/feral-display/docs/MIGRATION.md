@@ -14,8 +14,8 @@ fresh presentation evidence for that playlist and artwork in the post-OTA succes
 The previous root and its Chromium profile are a fallback only until the
 import finishes. The import reads them and does not change them, so a failed
 import returns to a working web player. A successful import is followed, in
-the same boot, by promotion: `btrfs-subvolume-manager.sh` (in the `ffos` repo)
-deploys the new boot files, deletes the previous root subvolume and makes the
+the same boot, by promotion: `btrfs-subvolume-manager.sh` (in
+`archiso-ff1/airootfs/root/scripts/`) deploys the new boot files, deletes the previous root subvolume and makes the
 candidate the default. After that there is no root to roll back to, and the
 Chromium profile the import read is gone with it. Returning a promoted device
 to the web player means installing an older image.

@@ -26,7 +26,7 @@ class Client : public CefClient,public CefLifeSpanHandler,public CefContextMenuH
   CefRefPtr<CefContextMenuHandler> GetContextMenuHandler() override{return this;}
   // Context menus are denied (docs/ARCHITECTURE.md), as in ArtworkClient. A
   // right button reaches this view from any phone on the device's network
-  // (input is LAN-open, ffos-user control/tiers.go); CEF's default menu would
+  // (input is LAN-open, feral-controld control/tiers.go); CEF's default menu would
   // put Back, Print and View Source over the work, outside the presented work.
   void OnBeforeContextMenu(CefRefPtr<CefBrowser>, CefRefPtr<CefFrame>,
                            CefRefPtr<CefContextMenuParams>, CefRefPtr<CefMenuModel> model) override {

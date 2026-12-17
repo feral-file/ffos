@@ -37,7 +37,8 @@ var (
 // controldOTAStopMarker is created by ffos ota-control-state.sh just before
 // it stops feral-controld to carry .state/control, and removed when it
 // restarts controld; after arming it is never removed (the reboot clears
-// /run). LOCKSTEP CONTRACT with ffos: this exact path. A variable for tests.
+// /run). LOCKSTEP CONTRACT with archiso-ff1/airootfs/root/scripts/
+// ota-control-state.sh: this exact path. A variable for tests.
 var controldOTAStopMarker = "/run/feral-controld-ota-stop"
 
 func controldStopExpected() bool {

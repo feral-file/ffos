@@ -161,8 +161,8 @@ log "Checking OTA control-state carry"
 ./scripts/test-ota-control-state.sh
 
 log "Checking OTA free-space precheck contract"
-# Free-space precheck (ffos#124): feral-controld's otagate/classify.go
-# (ffos-user) matches this message prefix to classify the failure as
+# Free-space precheck (ffos#124): components/feral-controld/otagate/
+# classify.go matches this message prefix to classify the failure as
 # permanent. A reworded message would still fail the update, but under
 # whatever the classifier's default happens to be, silently.
 grep -q 'log_error "Not enough free disk space for the update' "$OTA_UPDATE_SCRIPT" || {

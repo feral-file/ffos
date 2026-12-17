@@ -96,7 +96,7 @@ patch against a different engine and assume its behavior survived.
    against the previous engine on the same hardware. Repeat the overnight run.
 6. Update evidence and the patch manifest, run fresh-context review, and prepare
    the coordinated full-image release declaration. Promotion/publishing remains
-   human-operated under ffos/ffos-user rules. Retain the old package, old runtime
+   human-operated under the AGENTS.md release guardrails. Retain the old package, old runtime
    and pre-cutover state export for the documented rollback.
 
 ## Diagnostics and licenses

@@ -21,7 +21,7 @@
 # restart a nearly finished one. The cost of a refusal is bounded to the one
 # window that triggered it.
 #
-# Wording is load-bearing: feral-controld's otagate/classify.go (ffos-user)
+# Wording is load-bearing: components/feral-controld/otagate/classify.go
 # matches "Failed to download OTA image." and "Failed to download recovery
 # ISO." exactly and treats them as transient. Keep "Failed to download
 # $label." with the labels the two callers pass.
