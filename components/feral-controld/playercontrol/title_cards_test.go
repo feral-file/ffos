@@ -128,8 +128,9 @@ func TestTitleCardsAdmissionCompatibility(t *testing.T) {
 	// The player bounds an item without the work a data: source carries
 	// (feral-file/feral-file#3587); an ordinary URL that long still has no plan.
 	for source, planned := range map[string]bool{
-		"data:text/html;base64," + strings.Repeat("A", 80<<10): true,
-		"https://example.org/" + strings.Repeat("A", 80<<10):   false,
+		"data:text/html;base64," + strings.Repeat("A", 80<<10):  true,
+		"data:text/html," + strings.Repeat("<b>a&b</b>", 1<<20): true,
+		"https://example.org/" + strings.Repeat("A", 80<<10):    false,
 	} {
 		params := map[string]any{}
 		attachPlaybackPlan(params, map[string]any{"items": []any{map[string]any{"source": source}}}, nil)

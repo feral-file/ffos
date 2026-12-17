@@ -166,14 +166,12 @@ func (h *handler) handleDownloadPlaylistItem(ctx context.Context, args map[strin
 		downloadErr = h.offlineCache.DownloadEdition(ctx, item, resolved.raw, sourceURL, resolved.editions, barrier)
 	}
 
-	status := "queued"
 	inline := false
 	switch {
 	case downloadErr == nil:
 	case errors.Is(downloadErr, offlinecache.ErrItemInlineNotQueued):
 		// Reported distinctly so a client does not wait for a progress
 		// notification that will never arrive.
-		status = "not_queued_inline"
 		inline = true
 	case errors.Is(downloadErr, offlinecache.ErrPlaylistSaveClearedRace):
 		return errorResponse("busy", downloadErr.Error(), true), nil
@@ -185,8 +183,11 @@ func (h *handler) handleDownloadPlaylistItem(ctx context.Context, args map[strin
 		return offlineCacheErrorResponse(downloadErr), nil
 	}
 
+	if !listed && inline {
+		return inlineNotQueuedReply(), nil
+	}
 	if !listed {
-		return map[string]any{"ok": true, "status": status, "source": source}, nil
+		return map[string]any{"ok": true, "status": "queued", "source": source}, nil
 	}
 
 	// For a listed item the order is the reverse. Best-effort, and deliberately
@@ -225,7 +226,17 @@ func (h *handler) handleDownloadPlaylistItem(ctx context.Context, args map[strin
 		return errorResponse("internal", "inline item not persisted: "+err.Error(), true), nil
 	}
 
-	return map[string]any{"ok": true, "status": status, "source": source}, nil
+	if inline {
+		return inlineNotQueuedReply(), nil
+	}
+	return map[string]any{"ok": true, "status": "queued", "source": source}, nil
+}
+
+// inlineNotQueuedReply answers for a data: item. It leaves out `source`, which
+// the other download replies carry: the work is the source, up to 16 MiB, and
+// the relay refuses a message over 4 MiB.
+func inlineNotQueuedReply() map[string]any {
+	return map[string]any{"ok": true, "status": "not_queued_inline"}
 }
 
 // indexResolvedPlaylistForOfflineDisplay persists the playlist and its

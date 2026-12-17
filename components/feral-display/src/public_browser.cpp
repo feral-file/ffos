@@ -115,8 +115,7 @@ PublicBrowser::PublicBrowser(Playback& p, Presentation& ui, Occurrence o,
     // like https, but still lets the page load http:// resources.
     if (!bundled_ && !capsule_entry && source.starts_with("data:")) {
       work_origin_ = "http://" + uuid() + ".localhost/";
-      const auto fragment = source.find('#');
-      navigation_url_ = work_origin_ + (fragment == std::string::npos ? "" : source.substr(fragment));
+      navigation_url_ = work_url(work_origin_, source);
     }
     if (!streams_.empty()) {
       // The launcher reads this file before entering the fresh sandbox. The
@@ -577,11 +576,11 @@ void PublicBrowser::message(const Json& m) {
       main_world_ = 0;
       missing_init_binding_ = blocked_init_script_ = false;
       main_frame_ = frame.at("id").get<std::string>();
-      document_url_ = frame.at("url").get<std::string>() + frame.value("urlFragment", "");
+      document_url_ = reported_url(frame.at("url").get<std::string>() + frame.value("urlFragment", ""));
     }
   } else if (method == "Page.navigatedWithinDocument" && session == session_ &&
              p.value("frameId", "") == main_frame_) {
-    document_url_ = p.at("url").get<std::string>();
+    document_url_ = reported_url(p.at("url").get<std::string>());
   } else if (method == "Fetch.requestPaused") {
     auto request = p.at("requestId").get<std::string>();
     auto network = p.at("request");

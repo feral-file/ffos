@@ -2579,7 +2579,8 @@ was queued, and **no `offline_cache_status` notification will ever be
 emitted for it**, so a client must not wait on one. This is reported
 distinctly rather than as `"queued"` precisely because a client cannot
 otherwise tell the difference between "in progress" and "already done,
-nothing coming".
+nothing coming". This reply has no `source`: the source is the whole work, and
+the relay refuses a message over 4 MiB.
 
 When the request was resolved via `playlistUrl` (not `dp1_call`) and the
 item is queued successfully, `feral-controld` also best-effort indexes the
@@ -2632,7 +2633,7 @@ position instead (feral-file/feral-file#3633):
     result, `clearPlaylistCache` for that playlist does not include a work kept
     this way, while `clearPlaylistItemCache` by its source does. A `data:` item
     answers `not_queued_inline` and nothing is saved: the source carries its
-    own bytes, and the reply returns it.
+    own bytes.
 
 Errors:
 
@@ -3263,7 +3264,9 @@ survives a player restart; a selected-but-never-rendered item produces no
 record. The reply carries only the bounded label snapshot — `recordId`,
 `playedAtMs`, `isActive`, `itemId`, `title`, `artist`, `thumbnailUrl` (query
 string stripped, like any other URL the device hands out), plus
-`status`, `activeOccurrenceKnown` and `incomplete`. Item source and the full
+`status`, `activeOccurrenceKnown` and `incomplete`. `activeOccurrenceKnown` is
+`true` while a work is on screen, also one history does not retain (a work
+carried in a large `data:` source): no row is then `isActive`. Item source and the full
 DP-1 item stay device-local and are never sent to a controller.
 
 Controld rebuilds a successful reply from that allow-list rather than

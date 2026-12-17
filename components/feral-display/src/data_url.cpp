@@ -28,8 +28,21 @@ bool take_base64(std::string& mime) {
   mime.erase(separator);
   return true;
 }
-// Anything that is not `type/subtype` is read as US-ASCII text. Parameters
-// pass through for the renderer to read, unless they could not be a header.
+// A parameter that could not be sent in a header is ignored, as a browser
+// ignores one it cannot read; the type and the other parameters stand.
+void drop_unsendable_parameters(std::string& mime) {
+  for (auto at = mime.find(';'); at != std::string::npos;) {
+    const auto next = mime.find(';', at + 1);
+    const auto end = next == std::string::npos ? mime.size() : next;
+    if (std::all_of(mime.begin() + at, mime.begin() + end, [](unsigned char c) { return c >= 0x20 && c < 0x7f; })) {
+      at = next;
+    } else {
+      mime.erase(at, end - at);
+      at = mime.find(';', at);
+    }
+  }
+}
+// Anything that is not `type/subtype` is read as US-ASCII text.
 bool valid_mime(const std::string& mime) {
   auto essence = mime.substr(0, mime.find(';'));
   trim(essence);
@@ -40,8 +53,7 @@ bool valid_mime(const std::string& mime) {
   };
   return slash != std::string::npos && slash && slash + 1 < essence.size() &&
          std::all_of(essence.begin(), essence.begin() + slash, token) &&
-         std::all_of(essence.begin() + slash + 1, essence.end(), token) &&
-         std::all_of(mime.begin(), mime.end(), [](unsigned char c) { return c >= 0x20 && c < 0x7f; });
+         std::all_of(essence.begin() + slash + 1, essence.end(), token);
 }
 // Forgiving base64: ASCII whitespace is ignored and padding is optional.
 bool decode_base64(std::string& text) {
@@ -96,7 +108,17 @@ std::optional<DataUrl> parse_data_url(const std::string& source) {
     trim(result.mime);
   }
   if (result.mime.starts_with(';')) result.mime.insert(0, "text/plain");
+  drop_unsendable_parameters(result.mime);
   if (!valid_mime(result.mime)) result.mime = "text/plain;charset=US-ASCII";
   return result;
+}
+std::string work_url(const std::string& origin, const std::string& source) {
+  const auto fragment = source.find('#');
+  if (fragment == std::string::npos || source.size() - fragment > 512 * 1024) return origin;
+  return origin + source.substr(fragment);
+}
+std::string reported_url(std::string url) {
+  if (url.size() > 2048) url.resize(2048);
+  return url;
 }
 }  // namespace ff

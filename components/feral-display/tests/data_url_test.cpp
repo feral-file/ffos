@@ -27,7 +27,10 @@ int main() {
     expect("data:;charset=utf-8,x", "text/plain;charset=utf-8", "x");
     expect("data:;base64,aGk=", "text/plain;charset=US-ASCII", "hi");
     expect("data:nonsense,x", "text/plain;charset=US-ASCII", "x");
-    expect("data:text/html;a=\xc3\xa9,x", "text/plain;charset=US-ASCII", "x");
+    // A parameter that cannot be a header is dropped; the type stands.
+    expect("data:text/html;name=\xc3\xa9;charset=utf-8,x", "text/html;charset=utf-8", "x");
+    expect("data:text/html;charset=utf-8;name=\xc3\xa9;base64,aGk=", "text/html;charset=utf-8", "hi");
+    expect("data:text/h\xc3\xa9,x", "text/plain;charset=US-ASCII", "x");
     // `base64` counts only as the last parameter.
     expect("data:text/html;base64;charset=utf-8,aGk=", "text/html;base64;charset=utf-8", "aGk=");
     // A `#` ends the document, a `?` and a later comma do not.
@@ -41,6 +44,17 @@ int main() {
     for (const auto& source : {"data:text/html", "data:text/html;base64,A", "data:text/html;base64,a=k=", "data:text/html;base64,aG*k",
                                "data:text/html#,x", "https://example.org/,x", ""})
       ff::require(!ff::parse_data_url(source), "test", std::string("Must be refused: ") + source);
+    // HTML written with raw `#` colors: the work opens at its first part, and
+    // neither the URL nor the status carries megabytes.
+    const std::string origin = "http://a.localhost/";
+    ff::require(ff::work_url(origin, "data:text/html,x#seed=1") == origin + "#seed=1", "test", "A work keeps its fragment");
+    ff::require(ff::work_url(origin, "data:text/html,x") == origin, "test", "A work without a fragment opens at its origin");
+    const auto colors = "data:text/html,<p>a</p><b style='color:#" + std::string(2500000, ' ');
+    ff::require(ff::work_url(origin, colors) == origin, "test", "A fragment Chromium would refuse is dropped");
+    expect(colors, "text/html", "<p>a</p><b style='color:");
+    ff::require(ff::reported_url(origin + "#seed=1") == origin + "#seed=1" &&
+                    ff::reported_url(origin + "#" + std::string(400000, 'f')).size() == 2048,
+                "test", "The status reports a bounded URL");
     std::cout << "data: URL media type, base64, escape, fragment and refusal checks passed\n";
   } catch (const std::exception& e) {
     std::cerr << e.what() << '\n';

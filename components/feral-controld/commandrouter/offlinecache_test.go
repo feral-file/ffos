@@ -215,6 +215,7 @@ func TestCommandHandler_DownloadPlaylistItem_InlineItemPersistsBody(t *testing.T
 	require.NoError(t, err)
 	resp := assertOkResponse(t, result)
 	require.Equal(t, "not_queued_inline", resp["status"])
+	require.NotContains(t, resp, "source", "the source is the whole work")
 }
 
 // TestCommandHandler_DownloadPlaylistItem_IndexingFailureStillReportsSuccess
@@ -1431,7 +1432,7 @@ func TestCommandHandler_DownloadPlaylistItem_InlineItemIsNotReportedQueued(t *te
 	resp := assertOkResponse(t, result)
 	assert.Equal(t, "not_queued_inline", resp["status"],
 		"an inline item is accepted but nothing is queued; saying otherwise promises a notification that never arrives")
-	assert.Equal(t, item.Source, resp["source"])
+	assert.NotContains(t, resp, "source", "the source is the whole work; the relay refuses a reply over 4 MiB")
 }
 
 // TestCommandHandler_DownloadPlaylistItem_InlinePersistFailureIsAnError

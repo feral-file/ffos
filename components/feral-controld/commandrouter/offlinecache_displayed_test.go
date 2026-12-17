@@ -125,7 +125,7 @@ func TestCommandHandler_DownloadPlaylistItem_Displayed_InlineDataItemIsNotQueued
 	require.NoError(t, err)
 	resp := assertOkResponse(t, result)
 	assert.Equal(t, "not_queued_inline", resp["status"])
-	assert.Equal(t, item.Source, resp["source"])
+	assert.NotContains(t, resp, "source", "the source is the whole work; the relay refuses a reply over 4 MiB")
 }
 
 // A clear that lands while the status is being read wins: the barrier is

@@ -94,10 +94,13 @@ func (h *handler) listNativeHistory(ctx context.Context) map[string]any {
 		status = "empty"
 	}
 	// Preserve the external allowlist and byte limits, including URL sanitation.
-	// The external flag means a retained row is currently displayed. Phones
-	// keep polling while false, including restart and a failed history write.
+	// The external flag means the device can say whether a retained row is on
+	// screen. The player records a work as it presents it, so a work on screen
+	// without a row (one carried in a data: source, or a failed write) never
+	// gets one: known, with no row active. Phones show a loading view and ask
+	// again every 2 s while false, which is nothing on screen yet.
 	return boundedRecentlyPlayedReply(map[string]any{"message": map[string]any{
-		"ok": true, "status": status, "activeOccurrenceKnown": active != nil && seen[*active],
+		"ok": true, "status": status, "activeOccurrenceKnown": active != nil,
 		"incomplete": *history.Incomplete, "records": rows,
 	}})
 }
