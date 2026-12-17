@@ -30,8 +30,8 @@ bool take_base64(std::string& mime) {
 }
 // The type and its charset, the only parameter a page is affected by. Read as
 // Chromium reads a data: URL: split at every `;`, quotes included, and the first
-// charset that has a value counts. A header parser would read some of these
-// differently, and the rest may not be sendable in one.
+// charset that has a value counts. One with a space in it names no encoding to
+// Chromium there, but could in a header, so it is not sent.
 std::string type_and_charset(const std::string& mime) {
   constexpr std::string_view name = "charset=";
   auto end = std::min(mime.find(';'), mime.size());
@@ -44,9 +44,9 @@ std::string type_and_charset(const std::string& mime) {
         !std::equal(name.begin(), name.end(), mime.begin() + at, [](char a, char b) { return a == (b >= 'A' && b <= 'Z' ? b | 0x20 : b); }))
       continue;
     auto charset = mime.substr(at + name.size(), end - at - name.size());
-    trim(charset);
+    charset.erase(charset.find_last_not_of(' ') + 1);
     if (charset.empty()) continue;
-    if (std::all_of(charset.begin(), charset.end(), [](unsigned char c) { return c >= 0x20 && c < 0x7f; }))
+    if (std::all_of(charset.begin(), charset.end(), [](unsigned char c) { return c > 0x20 && c < 0x7f; }))
       type += ";charset=" + charset;
     break;
   }
@@ -91,12 +91,11 @@ bool decode_base64(std::string& text) {
 }  // namespace
 
 std::optional<DataUrl> parse_data_url(const std::string& source) {
-  // The URL parser drops trailing spaces, the fragment, and tabs and line
-  // breaks anywhere.
+  // The URL parser drops trailing spaces and the fragment. Chromium keeps tabs
+  // and line breaks in a data: URL: a script needs the end of its `//` comments.
   size_t end = source.size();
   while (end && static_cast<unsigned char>(source[end - 1]) <= ' ') --end;
-  auto url = source.substr(0, std::min(end, source.find('#')));
-  std::erase_if(url, [](char c) { return c == '\t' || c == '\n' || c == '\r'; });
+  const auto url = source.substr(0, std::min(end, source.find('#')));
   const auto comma = url.find(',');
   if (!url.starts_with("data:") || comma == std::string::npos) return std::nullopt;
   DataUrl result{url.substr(5, comma - 5), {}};

@@ -39,14 +39,21 @@ int main() {
     expect("data:text/html;charset=;charset=utf-8,x", "text/html;charset=utf-8", "x");
     expect("data:text/html;charset=\xc3\xa9;charset=utf-8,x", "text/html", "x");
     expect("data:text/html;xcharset=utf-8;charset,x", "text/html", "x");
+    // A charset with a space in it names no encoding.
+    for (const std::string charset : {" utf-8", "\" utf-8\"", "\tutf-8", "utf\n-8"})
+      expect("data:text/html;charset=" + charset + ",x", "text/html", "x");
+    // Only spaces may stand around a parameter.
+    expect("data:text/html;  charset=utf-8 ,x", "text/html;charset=utf-8", "x");
+    expect("data:text/html;\tcharset=utf-8,x", "text/html", "x");
     expect("data:text/h\xc3\xa9,x", "text/plain;charset=US-ASCII", "x");
     // `base64` counts only as the last parameter.
     expect("data:text/html;base64;charset=utf-8,aGk=", "text/html;charset=utf-8", "aGk=");
     // A `#` ends the document, a `?` and a later comma do not.
     expect("data:text/html,<a href='?a,b'>#top", "text/html", "<a href='?a,b'>");
     expect("data:text/html,a%23b#c", "text/html", "a#b");
-    // The URL parser drops tabs and line breaks; escaped ones are content.
-    expect("data:text/html,a\r\n\tb%0Ac  ", "text/html", "ab\nc");
+    // Tabs and line breaks are content, escaped or not; only trailing ones go.
+    expect("data:text/html,a\r\n\tb%0Ac \n ", "text/html", "a\r\n\tb\nc");
+    expect("data:text/html,<script>\n// note\nrun()</script>", "text/html", "<script>\n// note\nrun()</script>");
     // An escape that is not one stays as written.
     expect("data:text/html,100% %zz %4", "text/html", "100% %zz %4");
     expect("data:text/html;base64,PHA+#frag", "text/html", "<p>");
