@@ -4,6 +4,7 @@
 #include <iostream>
 
 #include "ff/json.hpp"
+#include "ff/work_requests.hpp"
 
 // Expected values follow the Fetch standard's "data: URL processor", checked
 // against what Chromium loads (feral-file/feral-file#3587).
@@ -67,6 +68,16 @@ int main() {
     ff::require(ff::reported_url(origin + "#seed=1") == origin + "#seed=1" &&
                     ff::reported_url(origin + "#" + std::string(400000, 'f')).size() == 2048,
                 "test", "The status reports a bounded URL");
+    // A page asking for itself hundreds of times costs one answer a pass.
+    ff::WorkRequests requests;
+    for (int i = 0; i < 200; ++i) requests.add({"page", std::to_string(i), true}, false);
+    const auto first = requests.next(0);
+    ff::require(first && first->id == "0" && !requests.next(16 * 1024 * 1024) && requests.next(0)->id == "1", "test",
+                "Requests are answered in order, and none while the last answer is still being sent");
+    requests.add({"page", "reload", true}, true);
+    requests.add({"page", "missing", false}, false);
+    ff::require(requests.next(0)->id == "reload" && !requests.next(0)->document && !requests.next(0), "test",
+                "A navigation of the main frame drops what the page before it asked for");
     std::cout << "data: URL media type, base64, escape, fragment and refusal checks passed\n";
   } catch (const std::exception& e) {
     std::cerr << e.what() << '\n';

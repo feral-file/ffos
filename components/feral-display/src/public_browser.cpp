@@ -806,25 +806,30 @@ bool PublicBrowser::bundled_request(const Json& p, const std::string& session) {
   return true;
 }
 // The origin of a work carried in a data: URL holds that document and nothing
-// else. It may ask again: a work can reload itself, with its own query too.
+// else. It may ask again: a work can reload, fetch or frame itself.
 bool PublicBrowser::work_request(const Json& p, const std::string& session) {
   const auto url = p.at("request").value("url", "");
   if (work_origin_.empty() || !url.starts_with(work_origin_)) return false;
-  std::optional<DataUrl> document;
-  if (url.size() == work_origin_.size() || url[work_origin_.size()] == '?') {
-    document = parse_data_url(occurrence_.item.at("source").get_ref<const std::string&>());
+  work_requests_.add({session, p.at("requestId").get<std::string>(),
+                      url.size() == work_origin_.size() || url[work_origin_.size()] == '?'},
+                     session == session_ && p.value("resourceType", "") == "Document" &&
+                         p.value("frameId", "") == main_frame_);
+  return true;
+}
+void PublicBrowser::answer_work_request() {
+  const auto request = work_requests_.next(queued_bytes_);
+  if (!request) return;
+  Json params = {{"requestId", request->id}, {"responseCode", request->document ? 200 : 404}};
+  if (request->document) {
+    const auto document = parse_data_url(occurrence_.item.at("source").get_ref<const std::string&>());
     require(document.has_value(), "media_source", "Artwork data URL is malformed");
-  }
-  Json params = {{"requestId", p.at("requestId")}, {"responseCode", document ? 200 : 404}};
-  if (document) {
     // A data: document sent no Referer; keep it that way for its own requests.
     params["responseHeaders"] = Json::array({{{"name", "Content-Type"}, {"value", document->mime}},
                                              {{"name", "Cache-Control"}, {"value", "no-store"}},
                                              {{"name", "Referrer-Policy"}, {"value", "no-referrer"}}});
     params["body"] = base64(document->body);
   }
-  send("Fetch.fulfillRequest", std::move(params), session);
-  return true;
+  send("Fetch.fulfillRequest", std::move(params), request->session);
 }
 void PublicBrowser::poll() {
   if (failed_) return;
@@ -857,6 +862,7 @@ void PublicBrowser::poll() {
       buffer_.erase(0, end + 1);
       message(value);
     }
+    answer_work_request();
     const auto probe = health_.poll(std::chrono::steady_clock::now(), loaded_);
     if (!offline_ && !capture_ && !bundled_ && !decoration_ && work_origin_.empty() && loaded_ && !live_observed_emitted_ &&
         (!observed_resources_.empty() || observed_incomplete_)) {
