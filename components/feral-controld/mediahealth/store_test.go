@@ -226,8 +226,9 @@ func TestStore_ApplyOutcome_AnOldRunCorroboratesNothing(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			clock := &testClock{t: time.Date(2026, 11, 4, 10, 0, 0, 0, time.UTC)}
 			s := openTestStore(t, clock)
+			run := tc.run
 			_, err := s.update(tc.src, func(rec *Record, _ bool) bool {
-				rec.Plays.ConsecutiveFail, rec.Plays.RunFail = 1, &tc.run
+				rec.Plays.ConsecutiveFail, rec.Plays.RunFail = 1, &run
 				return true
 			})
 			require.NoError(t, err)
