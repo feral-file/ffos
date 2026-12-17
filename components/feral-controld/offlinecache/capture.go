@@ -44,8 +44,8 @@ const captureWindowDefault = 20 * time.Second
 // as well, which meant one healthy multi-hundred-MB asset was canceled
 // mid-stream the moment the phase hit 60s and recorded as a permanent
 // partial no matter how fast it was actually downloading — the exact
-// gigabyte-scale case docs/offline-artwork-capture.md §4.4 documents as
-// supported. One deadline cannot both "stop a pile of stalled resources
+// gigabyte-scale case (a 1.1 GB video inside a software artwork) this path
+// supports. One deadline cannot both "stop a pile of stalled resources
 // from monopolizing the worker" and "let a single huge healthy transfer
 // finish"; each transfer now bounds itself on progress instead (see
 // resourceTransfer), leaving this free to do only the first job.
@@ -97,8 +97,7 @@ const clearObservedOriginsStorageWindow = 30 * time.Second
 // unfetched rather than blindly re-issued). This is correct for the
 // static JS/CSS/HTML/image/video assets software artworks are built
 // from; it is NOT correct for cookie-gated or per-request-dynamic
-// resources. That trade-off is accepted here and documented in
-// offline-artwork-capture.md.
+// resources. That trade-off is accepted here.
 //
 //go:generate mockgen -source=capture.go -destination=../mocks/offlinecache_capture.go -package=mocks -mock_names=Capturer=MockOfflineCacheCapturer
 type Capturer interface {
@@ -1589,8 +1588,8 @@ const (
 // than we did. Closing that requires taking Chromium's egress away
 // entirely (a loopback filtering proxy it must dial through). CDP Fetch
 // also does not intercept WebSocket handshakes, so ws:// egress is
-// likewise uncovered. Both are recorded in
-// docs/offline-artwork-capture.md §9.
+// likewise uncovered. Both are accepted residuals, recorded in
+// ErrUnsafeSource's doc.
 func (c *capturer) attachSourceGuard(ctx context.Context, session CDPSession) *captureGuard {
 	return c.attachSourceGuardWithRewrite(ctx, session, nil, nil)
 }

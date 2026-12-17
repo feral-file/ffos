@@ -26,11 +26,11 @@ func gatherGaugeValue(t *testing.T, name string) (value float64, found bool) {
 }
 
 // TestInternetReachabilityGauges pins the stage-0 export contract
-// (docs/wan-outage-observability.md): the connectivity gauges are ABSENT from
-// the registry until the first applied probe — a scrape racing daemon startup
-// must not read a fabricated "offline" sample — and thereafter mirror each
-// applied verdict. Runs before Set is called anywhere else in this package's
-// tests, which is what makes the absence half assertable.
+// (see feral-controld's netlog package comment): the connectivity gauges are
+// ABSENT from the registry until the first applied probe — a scrape racing
+// daemon startup must not read a fabricated "offline" sample — and thereafter
+// mirror each applied verdict. Runs before Set is called anywhere else in this
+// package's tests, which is what makes the absence half assertable.
 func TestInternetReachabilityGauges(t *testing.T) {
 	_, found := gatherGaugeValue(t, "net_internet_reachable")
 	assert.False(t, found, "net_internet_reachable must be absent before the first applied probe")

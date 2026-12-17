@@ -65,8 +65,8 @@ func trickleHandler(t *testing.T, chunks, chunkSize int, gap time.Duration, stal
 // bound each individual fetch as well as the phase, so a healthy
 // multi-hundred-MB transfer was canceled mid-stream at the phase limit
 // and recorded as a permanent partial however fast it was downloading —
-// while docs/offline-artwork-capture.md §4.4 documents a 1.1 GB video as
-// supported on exactly this path.
+// while a 1.1 GB video inside a software artwork is supported on exactly
+// this path.
 //
 // Driven through resolveResources with a real phase deadline that
 // elapses WHILE the transfer is streaming, which is the only arrangement

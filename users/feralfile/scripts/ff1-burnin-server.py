@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """ff1-burnin-server.py: the loopback HTTP server of the factory test.
 
-ff1-burnin.sh starts it (docs/plans/factory-test-menu.md §4.5). It serves the
+ff1-burnin.sh starts it. It serves the
 test page's static tree, as `python3 -m http.server` did, and takes what the
 page has to tell the script and the thermal sampler:
 

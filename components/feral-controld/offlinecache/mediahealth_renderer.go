@@ -23,10 +23,10 @@ import (
 )
 
 // mediaHealthRenderer is the media-health L1 render probe over the offline
-// cache's headless Chromium (feral-file/ffos-user#392, docs/media-health.md
-// §6). It reuses the capturer wholesale — the same Downloader (one browser,
-// one job at a time, idle teardown) and the SAME source guard: the page is
-// untrusted artwork code, so every request it makes, child targets
+// cache's headless Chromium (feral-file/ffos-user#392,
+// mediahealth/l1.go). It reuses the capturer wholesale — the same Downloader
+// (one browser, one job at a time, idle teardown) and the SAME source guard:
+// the page is untrusted artwork code, so every request it makes, child targets
 // included, goes through the reserved-address policy exactly as a
 // capture's does, plus the kiosk's gateway policy on each request.
 //

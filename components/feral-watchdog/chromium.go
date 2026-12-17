@@ -265,11 +265,11 @@ func (m *ChromiumMonitor) checkHangState(ctx context.Context) (headless bool) {
 	// below name the same VT.
 	activeVT, vtReadable := readActiveVT(m.ttyActiveFile)
 	onKioskVT := kioskVTActive(activeVT, vtReadable)
-	// Update gate (ffos#124): while an OTA or package update holds the
-	// updater lock, its IO storm can starve the player command loop long enough to walk
-	// the restart ladder, and the fallback hold would end in a reboot that
-	// kills the update. Escalation is suppressed like the developer console:
-	// no kiosk restart, no budget accumulation, and a fresh grace when the
+	// Update gate (ffos#124): while an update holds the updater lock, its IO
+	// storm can starve the player command loop long enough to walk the restart
+	// ladder, and the fallback hold would end in a reboot that kills the
+	// update. Escalation is suppressed like the developer console: no kiosk
+	// restart, no budget accumulation, and a fresh grace when the
 	// update ends (usually it ends in its own reboot instead). Read outside
 	// m.mu for the same reason as the two reads above.
 	updating := m.commandHandler.updateInProgress()
@@ -519,8 +519,8 @@ func (m *ChromiumMonitor) restartChromium(ctx context.Context) {
 	// Budget exhausted: show the stable error screen instead of rebooting
 	// right away. No kiosk restart is issued — the fallback owns the display
 	// until the hold elapses (reboot) or a check succeeds (recovery). If the
-	// screen cannot be shown (unit absent on an older image, sudo refused),
-	// the kiosk has already been stopped, so reboot immediately exactly as
+	// screen cannot be shown (the unit did not start, sudo refused), the kiosk
+	// has already been stopped, so reboot immediately exactly as
 	// before this policy rather than hold on a black screen.
 	if m.shouldTriggerReboot() {
 		m.logger.Error("Chromium: restart budget exhausted; showing fallback screen and holding before reboot",

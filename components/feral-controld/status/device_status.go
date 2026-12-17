@@ -130,11 +130,11 @@ type NetworkHealth struct {
 }
 
 // LastOutage is the additive outage summary on getDeviceStatus / the
-// device_status feed (docs/wan-outage-observability.md stage 2b): the netlog
-// recorder's last closed episode, so the backend sees the diagnosis without
-// pulling logs. Values come from the recorder's in-memory summary — a status
-// poll never reads the ring, let alone probes. Not persisted: a daemon
-// restart clears it (the ring still holds the full history for uploadLogs).
+// device_status feed (netlog's stage 2b): the netlog recorder's last closed
+// episode, so the backend sees the diagnosis without pulling logs. Values come
+// from the recorder's in-memory summary — a status poll never reads the ring,
+// let alone probes. Not persisted: a daemon restart clears it (the ring still
+// holds the full history for uploadLogs).
 type LastOutage struct {
 	Start time.Time `json:"start"`
 	End   time.Time `json:"end"`

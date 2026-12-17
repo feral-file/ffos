@@ -10,9 +10,9 @@ import (
 	"github.com/feral-file/ffos-user/components/feral-controld/wrapper"
 )
 
-// Class is the outage taxonomy (docs/wan-outage-observability.md stage 1).
-// Every value the classifier can emit; unknown-* means the evidence did not
-// support a confident verdict — the classifier must NEVER guess.
+// Class is the outage taxonomy. Every value the classifier can emit; unknown-*
+// means the evidence did not support a confident verdict — the classifier must
+// NEVER guess.
 type Class string
 
 const (

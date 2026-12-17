@@ -59,9 +59,8 @@ const (
 	// artwork needs for itself. Raising the quota/cpuset without
 	// re-examining this berth is the amendment hazard to watch.
 	// Calibrated above the measured 77.8–79.2°C steady-state WebGL playback
-	// temperature on FF1 hardware (docs/offline-artwork-capture.md §2.1) while
-	// remaining 8°C below feral-watchdog's 93°C CPU hold and alongside DIMM
-	// thermal protection.
+	// temperature on FF1 hardware while remaining 8°C below feral-watchdog's
+	// 93°C CPU hold and alongside DIMM thermal protection.
 	softwareThermalHeadroomC          = 8.0
 	DefaultSoftwareBlockCPUTempC      = WatchdogCriticalCPUTempC - softwareThermalHeadroomC // 85°C
 	DefaultSoftwareBlockMemoryPercent = 80.0
@@ -131,9 +130,8 @@ type AdmissionOptions struct {
 // once-per-bucket deferral line and nothing else. It used to also reach
 // the client through Coverage.Reason when a deferral outlived the
 // max-defer bound, but deferral no longer fails anything, so a client
-// currently cannot see why an item is sitting queued — the known gap
-// docs/offline-artwork-capture.md §2 proposes closing with an additive
-// status field.
+// currently cannot see why an item is sitting queued — a known gap that an
+// additive status field would close.
 type AdmissionDecision struct {
 	Allowed bool
 	Reason  string

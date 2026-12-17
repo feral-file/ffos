@@ -17,13 +17,14 @@ const ContractName = "mediaHealth"
 const ContractVersion = 1
 
 // PlayerContract reports whether the installed player declares the
-// mediaHealth contract. Paired-rollout rule (docs/player-session-recovery.md
-// §9): ff-player ships first; a manifest without the entry, or with another
-// version, or that cannot be read, is "capability absent" — hints are not
-// sent and outcomes are not expected — and a failed read never latches.
+// mediaHealth contract. Paired-rollout rule: ff-player ships first; a manifest
+// without the entry, or with another version, or that cannot be read, is
+// "capability absent" — hints are not sent and outcomes are not expected — and
+// a failed read never latches.
 //
-// The manifest is re-read when its mtime changes, so a player updated on
-// the package rail under a running daemon is picked up on the next display request.
+// The manifest is re-read when its mtime changes. That was for a separate
+// package update replacing the player under a running daemon, now removed: an
+// image update reboots, so the file does not change under a running daemon.
 type PlayerContract struct {
 	Path string
 

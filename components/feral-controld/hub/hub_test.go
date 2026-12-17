@@ -142,8 +142,8 @@ func TestNew(t *testing.T) {
 
 // TestMetricsRouteServesAllRegistries pins that /metrics merges every
 // producer-owned registry: the playback counters (status) and the stage-0
-// network gauges (netmetrics, docs/wan-outage-observability.md). A regression
-// that drops one gatherer would silently blind the vmagent timeline.
+// network gauges (netmetrics). A regression that drops one gatherer would
+// silently blind the vmagent timeline.
 func TestMetricsRouteServesAllRegistries(t *testing.T) {
 	ts := setup(t)
 	defer ts.teardown()

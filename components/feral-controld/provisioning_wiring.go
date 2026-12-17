@@ -103,10 +103,11 @@ type setupNarrationUI interface {
 	ShowSoftAPQRRetry(ssid, psk, portalURL, reason string)
 	ShowJoinFailed(reason string)
 	ShowConnecting(message string)
-	// ShowConnectingOrHide is the ap-recheck flavor: its manifest downgrade is
-	// a HIDE, never join_failed — the blink recurs unboundedly on claimed
-	// frames and a false failure title over exhibition artwork is the one
-	// downgrade worse than a blank overlay (the delivery-skew posture).
+	// ShowConnectingOrHide is the ap-recheck flavor. It used to hide the
+	// overlay on a player without `connecting`, because the blink recurs
+	// unboundedly on claimed frames and a false failure title over exhibition
+	// artwork is worse than a blank overlay. The player now ships in the same
+	// image and always has the state, so this is ShowConnecting.
 	ShowConnectingOrHide(message string)
 	ShowSetupError(reason string)
 	ShowJoining()
@@ -397,8 +398,7 @@ func (n *setupNotifier) OnStateChange(s provisioning.State, d provisioning.Detai
 				n.ui.Hide()
 			}
 		case provisioning.ReasonAPRecheck:
-			// The recheck blink narrates on BOTH claim states, with the hide
-			// downgrade (see setupNarrationUI.ShowConnectingOrHide).
+			// The recheck blink narrates on BOTH claim states.
 			n.narrating = true
 			n.ui.ShowConnectingOrHide(n.withIdentity(d.Message))
 		case provisioning.ReasonBootOffline,
@@ -418,8 +418,6 @@ func (n *setupNotifier) OnStateChange(s provisioning.State, d provisioning.Detai
 			// is painted in the ~1s between CDP connect and the first online
 			// confirmation, and the previously borrowed join_failed screen
 			// flashed a false "Couldn't connect" title on every boot.
-			// ShowConnecting downgrades itself to join_failed on player
-			// bundles that predate the state (see setupui.ShowConnecting).
 			n.narrating = true
 			n.ui.ShowConnecting(n.withIdentity(d.Message))
 		default:

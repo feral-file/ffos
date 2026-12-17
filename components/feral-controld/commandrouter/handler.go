@@ -930,13 +930,13 @@ func (h *handler) Process(ctx context.Context, command commands.Command) (interf
 					// exact playlist body last saved by downloadPlaylist
 					// for this same URL, if any, rather than hard-failing
 					// a playlist that is actually fully cached and
-					// replayable offline (see docs/offline-artwork-
-					// capture.md §6 and Service.CachedPlaylistForURL's
-					// doc). This is a "last known good" copy, not a live
-					// re-resolution: it will not reflect anything
-					// published at url after it was downloaded, and it
-					// may have been rewritten. Public replies and player_status
-					// omit signatureStatus even when the stored bytes verify.
+					// replayable offline (see
+					// Service.CachedPlaylistForURL's doc). This is a "last
+					// known good" copy, not a live re-resolution: it will not
+					// reflect anything published at url after it was
+					// downloaded, and it may have been rewritten. Public
+					// replies and player_status omit signatureStatus even when
+					// the stored bytes verify.
 					cachedPlaylist, cachedPlan, cacheErr := h.loadCachedPlaylistForURL(ctx, url)
 					if cacheErr != nil {
 						return nil, err

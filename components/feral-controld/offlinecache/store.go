@@ -59,16 +59,15 @@ type Store interface {
 	// WriteBlob content-addresses data streamed from r under
 	// blobs/<sha256>. Hashing happens while copying to a temp file, not
 	// after buffering the whole body in memory — captured resources can
-	// be gigabyte-scale (see docs/offline-artwork-capture.md's 1.1GB
-	// video case), and controld runs on memory-constrained devices
-	// alongside a kiosk Chromium already under its own memory pressure.
-	// maxBytes caps how many bytes may be read from r before the write
-	// aborts with ErrBlobTooLarge and the partial temp file is discarded
-	// (<=0 means unlimited); this lets a caller reject one oversized
-	// resource mid-stream against a disk budget, rather than discovering
-	// the overrun only once the whole body has already landed on disk.
-	// Content-addressing IS the entire dedup mechanism — identical bytes
-	// from different items/playlists converge on one blob, and there is
+	// be gigabyte-scale (one sampled artwork holds a 1.1GB video), and
+	// controld runs on memory-constrained devices alongside a kiosk Chromium
+	// already under its own memory pressure. maxBytes caps how many bytes may
+	// be read from r before the write aborts with ErrBlobTooLarge and the
+	// partial temp file is discarded (<=0 means unlimited); this lets a caller
+	// reject one oversized resource mid-stream against a disk budget, rather
+	// than discovering the overrun only once the whole body has already landed
+	// on disk. Content-addressing IS the entire dedup mechanism — identical
+	// bytes from different items/playlists converge on one blob, and there is
 	// no separate refcount to maintain (GC's mark-sweep re-derives what
 	// is live from the saved records instead).
 	//

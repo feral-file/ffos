@@ -296,9 +296,9 @@ func TestUpdateGateCeiling(t *testing.T) {
 }
 
 // TestDiskPolicySitsOutUpdate pins C2/A3: during an update a disk past the
-// critical line after cleanup neither reboots, nor cleans the pacman cache
-// (it can race a pacman update), nor logs an Error every tick; once the
-// update ends the ladder resumes and reboots.
+// critical line after cleanup neither reboots, nor cleans the pacman cache,
+// nor logs an Error every tick; once the update ends the ladder resumes and
+// reboots.
 func TestDiskPolicySitsOutUpdate(t *testing.T) {
 	_, rebootFile := installCountingSystemctlWithReboot(t)
 	core, logs := observer.New(zapcore.ErrorLevel)

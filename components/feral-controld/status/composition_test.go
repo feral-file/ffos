@@ -81,8 +81,8 @@ func TestCompositionNotificationDoesNotExposeSource(t *testing.T) {
 	}
 }
 
-// A daemon update can run with an older player. Never trust that producer
-// to have adopted the source-free showing identity before broadcasting it.
+// The player is another process. Never trust that producer to send only the
+// source-free showing identity; check it before broadcasting it.
 func TestNotificationOmitsInvalidShowingKeys(t *testing.T) {
 	for _, key := range []string{"", "invalid", "0|work-a|https://cdn.example.com/work.png?signature=private-token"} {
 		t.Run(key, func(t *testing.T) {

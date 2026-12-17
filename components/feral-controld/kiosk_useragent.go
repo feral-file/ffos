@@ -29,9 +29,9 @@ type kioskUserAgent struct {
 	value      atomic.Value // string
 }
 
-// kioskUserAgentRefresh is how often the agent is re-read. A Chromium
-// upgrade arrives with an image or package update, so the interval only
-// bounds how long a probe can lag one; the first read is at start.
+// kioskUserAgentRefresh is how often the agent is re-read. That was
+// for a package update changing Chromium under a running daemon, an update
+// path now removed: an image update reboots, and the first read is at start.
 const kioskUserAgentRefresh = 10 * time.Minute
 
 func newKioskUserAgent(cdpEndpoint string, logger *zap.Logger) *kioskUserAgent {

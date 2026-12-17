@@ -409,7 +409,7 @@ expect "bluetooth read" '^== Bluetooth +READ +strongest -48 dBm, 2 devices heard
 [ "$(cat "$tmp_dir/discovery.log")" = "/org/bluez/hci0 12" ] || fail "the discovery ran on the wrong adapter or window"
 
 # Heard, but faintly: still READ. The level is the app's to judge against the
-# floor in its admin page (docs/plans/factory-hw-floors.md); no floor is in
+# floor in its admin page (ff-factory-qc docs/spec.md §5.2); no floor is in
 # the image.
 grep -q 'BT_FLOOR' "$unit_checks" && fail "a Bluetooth floor is back in the image"
 sed 's/"data":-48/"data":-78/; s/"data":-71/"data":-82/' "$tmp_dir/bluez.heard" > "$tmp_dir/bluez.faint"

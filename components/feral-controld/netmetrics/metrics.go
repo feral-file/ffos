@@ -1,5 +1,5 @@
 // Package netmetrics owns the stage-0 network-observability gauges served on
-// the hub's /metrics route (docs/wan-outage-observability.md). The gauges are
+// the hub's /metrics route (package netlog lists the stages). The gauges are
 // CACHE-ONLY by construction: a scrape reads whatever the last real probe or
 // relayer event wrote — it never triggers nmcli or network work itself (the
 // §4.7 snapshot rule extended to metrics). The values ride vmagent's offline

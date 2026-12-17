@@ -13,8 +13,8 @@ import (
 	"github.com/feral-file/ffos-user/components/feral-controld/wrapper"
 )
 
-// V2Eligible deliberately judges actual authority, not its config switch. Old
-// package-only images omit the endpoint and must retain their legacy connection.
+// V2Eligible deliberately judges actual authority, not its config switch. A
+// config without the endpoint must retain its legacy connection.
 func V2Eligible(endpoint, deviceID string, authorityPresent bool) bool {
 	return endpoint != "" && authorityPresent && regexp.MustCompile(`^FF1-[A-Z0-9]{8}$`).MatchString(deviceID)
 }

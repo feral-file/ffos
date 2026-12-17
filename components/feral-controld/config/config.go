@@ -60,7 +60,7 @@ type SourceProbeConfig struct {
 }
 
 // MediaHealthConfig tunes the device-side media observation store and its
-// L0 probe (feral-file/ffos-user#392, docs/media-health.md). Carried as RAW
+// L0 probe (feral-file/ffos-user#392, package mediahealth). Carried as RAW
 // bytes on Config and decoded permissively by MediaHealthTuning, for the
 // same reason as ContentPolicy: the block is optional and a hand-edited
 // typo must never crash-loop this recovery-critical daemon.
@@ -104,13 +104,13 @@ type MediaHealthConfig struct {
 	// serve a WHOLE large file from a device (ar-io.dev meters them).
 	IPFSGateways    []string `json:"ipfsGateways,omitempty"`
 	ArweaveGateways []string `json:"arweaveGateways,omitempty"`
-	// L1 is the nightly render probe (docs/media-health.md §6): an
-	// experiment, absent or enabled=false means it never runs.
+	// L1 is the nightly render probe (mediahealth/l1.go): an experiment,
+	// absent or enabled=false means it never runs.
 	L1 *MediaHealthL1Config `json:"l1,omitempty"`
 	// WallCapture judges the wall's own frame as play evidence for an HTML
-	// work (docs/media-health.md, "Wall capture"): an experiment that
-	// screenshots the live kiosk, so absent or enabled=false means it never
-	// runs. It classifies with the l1 block's fingerprints and threshold.
+	// work (mediahealth/wall_capture.go): an experiment that screenshots the
+	// live kiosk, so absent or enabled=false means it never runs. It
+	// classifies with the l1 block's fingerprints and threshold.
 	WallCapture *MediaHealthWallCaptureConfig `json:"wallCapture,omitempty"`
 	// RenderConclusive lets a corroborated render negative — a blank or
 	// known-bad frame from the nightly render or the wall, agreed by an
@@ -229,7 +229,8 @@ type SignatureVerificationConfig struct {
 }
 
 // OfflineCacheConfig tunes the offlinecache package (see
-// components/feral-controld/offlinecache and docs/offline-artwork-capture.md).
+// components/feral-controld/offlinecache, and "Offline Artwork Caching
+// Inbound Messages" in docs/controld-inbound-controller-messages.md).
 // All fields besides Enabled are optional; zero/empty values fall back to
 // offlinecache.OptionsFromConfig's built-in defaults, which are safe with
 // zero configuration beyond Enabled=true. The feature defaults OFF: it
@@ -336,14 +337,14 @@ type OfflineCacheResourceGateConfig struct {
 }
 
 // NetlogConfig tunes the WAN-outage flight recorder
-// (components/feral-controld/netlog, docs/wan-outage-observability.md).
-// Follows the optional-pointer-section + Disabled convention: an absent
-// section keeps the recorder ON with built-in defaults — it exists to
-// diagnose devices nobody can reach, so it must not require configuration
-// to be effective. The one exception is SelfUploadAPIKey: the stage-2a
-// automatic upload stays OFF until an operator provisions the support-logs
-// API key, because the device ships with no credential for that API (the
-// uploadLogs command receives its key from the controller per call).
+// (components/feral-controld/netlog). Follows the optional-pointer-section +
+// Disabled convention: an absent section keeps the recorder ON with built-in
+// defaults — it exists to diagnose devices nobody can reach, so it must not
+// require configuration to be effective. The one exception is
+// SelfUploadAPIKey: the stage-2a automatic upload stays OFF until an operator
+// provisions the support-logs API key, because the device ships with no
+// credential for that API (the uploadLogs command receives its key from the
+// controller per call).
 type NetlogConfig struct {
 	// Disabled turns the recorder (ring + ladder + lastOutage) off entirely.
 	Disabled bool `json:"disabled"`

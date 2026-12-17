@@ -4,12 +4,11 @@
 // copied from, AS OF the commit checked out at /Users/yehboyang/ff-player
 // when this package was written.
 //
-// This is the tracked, executable half of the controld<->ff-player wire
-// contract described in docs/player-session-recovery.md. Hand-built mocks
-// in each package's own tests exercise the SHAPE of the contract; these
-// fixtures exercise the ACTUAL BYTES a real player produces, so a drift on
-// either side of the contract fails a test instead of passing both sides'
-// independently-mocked suites.
+// This is the tracked, executable form of the controld<->ff-player wire
+// contract. Hand-built mocks in each package's own tests exercise the SHAPE of
+// the contract; these fixtures exercise the ACTUAL BYTES a real player
+// produces, so a drift on either side of the contract fails a test instead of
+// passing both sides' independently-mocked suites.
 //
 // MAINTENANCE: whenever the cited ff-player source changes in a way that
 // changes what it sends over the wire (a renamed field, a new refusal
@@ -109,8 +108,8 @@ const (
 	// PlayerStatusProtocolMismatch models a hypothetical future protocol
 	// version this build of controld does not understand. Every field past
 	// `protocol` and `route` must be treated as undecodable — route ITSELF
-	// must still gate the error-page safety check (see
-	// docs/player-session-recovery.md §3.1, §5.2).
+	// must still gate the error-page safety check: controld never
+	// navigates over /error, whatever the protocol says.
 	PlayerStatusProtocolMismatchRouteError = `{"protocol":2,"route":"/error","handlerRegistered":true,"hasArtwork":true,"bootHydration":"ok"}`
 )
 

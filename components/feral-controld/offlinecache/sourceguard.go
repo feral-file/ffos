@@ -93,8 +93,9 @@ const (
 // capturer.attachSourceGuard and enableGuardedAutoAttach.
 //
 // Two residuals remain there, and they are an ACCEPTED, recorded decision
-// rather than an oversight — see the accepted-risk record in
-// docs/offline-artwork-capture.md §9 before re-reporting either:
+// rather than an oversight. What was weighed is in §9 of the deleted design,
+// https://github.com/feral-file/ffos/blob/47f2a405120b97478aff3e34ce27e55fa435a5d2/docs/offline-artwork-capture.md;
+// read it before re-reporting either:
 //
 //   - DNS rebinding. The capture-side check is URL-time; Chromium
 //     resolves the host itself after the request is continued and may get

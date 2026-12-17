@@ -541,8 +541,7 @@ func TestActiveLinkGuardRedundantOfflinePreservesProvisionedWindow(t *testing.T)
 // StateOfflineRetrying with the AP down, and the AP never returns while the
 // association survives — every tick sights the link and disarms the window.
 // This is the accepted #233 trade-off (re-submitting credentials rejoins the
-// same dead network; recovery is physical), previously pinned only by prose in
-// docs/setup-flow.md.
+// same dead network; recovery is physical), previously pinned only by prose.
 func TestActiveLinkGuardJoinWithoutInternetKeepsAPDown(t *testing.T) {
 	fl := &fakeLink{up: false}
 	h := newLinkHarness(t, fl)

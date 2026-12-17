@@ -1,9 +1,17 @@
-// Package netlog is the WAN-outage flight recorder
-// (docs/wan-outage-observability.md stages 1-2): a JSONL ring under
+// Package netlog is the WAN-outage flight recorder: a JSONL ring under
 // ~/.logs/netlog/ recording provisioning-machine transitions, monitord
 // internet edges, relayer connect/disconnect/close-codes, and — on failure
 // edges — the rate-limited diagnosis ladder's classification of WHY the
 // device is offline.
+//
+// Comments here, in feral-controld and in feral-sys-monitord name the stages
+// this work shipped in:
+//   - stage 0: connectivity gauges for vmagent's offline spool
+//     (feral-sys-monitord's metric package and netmetrics);
+//   - stage 1: the recorder and the diagnosis ladder;
+//   - stage 2: getting the evidence off the device: 2a the log self-upload
+//     after an outage heals, 2b `lastOutage` on device_status, 2c the
+//     runNetworkDiagnostics command.
 //
 // Boundary rules (the package's reason to exist depends on them):
 //   - The recorder OBSERVES. It must never feed a recovery, AP-raise, or

@@ -23,17 +23,16 @@ import (
 
 // mediaHealthMinFreeBytes is the free-space reserve below which the media
 // observation store refuses writes: the offline cache's own default reserve
-// (docs/automatic-playback-cache.md: keep the larger of 5 GiB or 10% free),
-// so the two never fight over the last gigabytes. The store never evicts,
-// so this guard is the only thing that keeps it from being the writer that
-// fills the disk.
+// (which keeps the larger of 5 GiB or 10% free), so the two never fight over
+// the last gigabytes. The store never evicts, so this guard is the only thing
+// that keeps it from being the writer that fills the disk.
 const mediaHealthMinFreeBytes = offlinecache.DefaultMinFreeDiskBytes
 
 // wireMediaHealth builds the media observation service
-// (feral-file/ffos-user#392, docs/media-health.md): the bbolt store, the
-// L0 probe over the offline cache's guarded fetcher, the accept-time pass,
-// and the during-play lookahead. nil when disabled or when the store cannot
-// be opened — the daemon then runs exactly as before #392: display requests forwarded
+// (feral-file/ffos-user#392): the bbolt store, the L0 probe over the offline
+// cache's guarded fetcher, the accept-time pass, and the during-play
+// lookahead. nil when disabled or when the store cannot be opened — the daemon
+// then runs exactly as before #392: display requests forwarded
 // unprobed, no hints, no per-item status.
 //
 // rewriter is the kiosk's gateway policy, so the probe sees the same wire
@@ -162,8 +161,8 @@ func mediaHealthCursorReconciler(svc *mediahealth.Service) func(context.Context)
 	return func(context.Context) { svc.ResetOutcomeCursor() }
 }
 
-// wireMediaHealthL1 builds the nightly render runner (docs/media-health.md
-// §6) when mediaHealth.l1.enabled is set and the offline cache's renderer
+// wireMediaHealthL1 builds the nightly render runner (mediahealth/l1.go)
+// when mediaHealth.l1.enabled is set and the offline cache's renderer
 // exists; nil otherwise, with one log line saying why, so a device whose
 // operator expected L1 can see from the journal that it is off.
 func wireMediaHealthL1(cfg config.MediaHealthConfig, store *mediahealth.Store, renderer mediahealth.Renderer, asleepSince func() (time.Time, bool), admit func() bool, logger *zap.Logger) *mediahealth.L1 {
