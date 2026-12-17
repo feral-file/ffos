@@ -492,7 +492,7 @@ This keeps v1 devices (root at `@`) and v2 devices (root at `@snapshots/@`) work
 - Sets the environment (e.g. "live"); no getty autologin is written (see `docs/BOOT_DISPLAY_AND_CONSOLE.md`)
 - Writes `/boot/loader/loader.conf` and entries (`arch.conf`, `factory_reset.conf`, and the `ff1_factory.conf` test entry) with `ff1_write_boot_set` from `/root/scripts/ff1-boot-options.sh` (the same writer the installers use), with the correct PARTUUID and the shared kernel options
 - Configures mkinitcpio (including the btrfs-rollback hook) and runs `mkinitcpio -P`
-- Initializes pacman keys and FeralFile package key; runs `pacman -Syy`
+- Initializes pacman keys and FeralFile package key
 - Sets TPM udev rules and group membership
 - Applies systemd presets
 

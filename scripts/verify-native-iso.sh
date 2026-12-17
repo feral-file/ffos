@@ -18,7 +18,10 @@ unsquashfs -d /build/native-check /build/root.sfs etc/pacman.conf var/lib/pacman
 root=/build/native-check
 # The image knows the Arch repositories and nothing else: no package
 # repository of ours, and not the build's file:// repository.
-! grep -Eq 'native-build|native/os|TrustAll' "$root/etc/pacman.conf" || {
+# One anchored grep on the file: the stock file mentions TrustAll in a
+# commented example, and a pipe into grep -q could pass a bad file under
+# pipefail.
+! grep -Eq '^[[:space:]]*(\[native-build\]|Server[[:space:]]*=.*(native/os|native-repo)|SigLevel.*TrustAll)' "$root/etc/pacman.conf" || {
   echo "the image's pacman.conf names a build-only or retired package repository" >&2
   exit 1
 }
