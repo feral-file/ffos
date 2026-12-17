@@ -38,13 +38,13 @@ FF1_KERNEL_OPTS="ipv6.disable=1 rw quiet splash plymouth.ignore-serial-consoles 
 #                       entropy.
 #   arch.conf           FF1, the default.
 #   factory_reset.conf  rollback=factory (btrfs-rollback hook).
-#   ff1_factory.conf    the factory test (ffos-user ff1-burnin.sh): boots
+#   ff1_factory.conf    the factory test (ff1-burnin.sh): boots
 #                       ff1-burnin.target instead of the default target, so
 #                       the kiosk, controld, the watchdog and the updaters
 #                       never start; ff1.burnin is the word the updater
 #                       drop-ins and the service test. One entry runs every
 #                       test: the device QR, ten minutes of aging, then a
-#                       menu (ffos-user docs/plans/factory-test-menu.md).
+#                       menu (docs/BOOT_DISPLAY_AND_CONSOLE.md).
 #                       Menu only, like the factory reset.
 ff1_write_boot_set() {
     local boot=$1 partuuid=$2 root

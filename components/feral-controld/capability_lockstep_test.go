@@ -5,14 +5,12 @@ import (
 	"testing"
 )
 
-// LOCKSTEP with ffos (.github/workflows/build-components.yaml,
-// manual-build-components.yaml, build-image-from-tags.yml and the image
-// workflows' controld.json gate): ffos emits the package capability marker
-// provides=('feral-controld-control-v1') and keeps an image's .control block
-// only when this checkout contains components/feral-controld/control/.
-// Renaming or moving that package silently drops the marker, and every
-// device holding control state then holds feral-controld and refuses every
-// image. Change both repositories together.
+// LOCKSTEP with packages/go-service/build.sh: the recipe adds the package
+// capability marker provides=('feral-controld-control-v1') only when
+// components/feral-controld/control/ exists. Without the marker, every device
+// holding control state refuses every image (ota-control-state.sh). build.sh
+// and scripts/verify.sh also refuse a checkout that has relaywire/ but no
+// control/. Change them together when that package is renamed or moved.
 func TestControlCapabilityDirectoryLockstep(t *testing.T) {
 	fi, err := os.Stat("control")
 	if err != nil || !fi.IsDir() {

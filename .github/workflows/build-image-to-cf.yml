@@ -323,7 +323,7 @@ jobs:
           # environment secret sets its own list.
           #
           # raster is dropped: controld once read a device Raster read key
-          # from raster.apiKey (ffos-user wallet walks, feral-file#3576), but
+          # from raster.apiKey (for wallet walks, feral-file#3576), but
           # Raster's read API needs no key and controld no longer reads the
           # block (ffos-user#457). Deleting it here keeps a key still sitting
           # in an environment secret off the image, the same way .sentry is.

@@ -27,9 +27,9 @@ import (
 // It is a package variable (not a const) so tests can point it at a fixture;
 // TestMain points it at a path that does not exist.
 //
-// Cross-repo contract (ffos#124): the path and the "held for the whole
-// update" property live in ffos (archiso-ff1/airootfs/root/scripts/
-// feral-updater.sh). If that script moves the lock or stops holding it
+// Contract with the updater (ffos#124): the path and the "held for the whole
+// update" property live in archiso-ff1/airootfs/root/scripts/
+// feral-updater.sh. If that script moves the lock or stops holding it
 // across its children, this gate goes silently inert — recovery would just
 // behave as it did before the gate existed, never worse.
 var updaterLockFile = "/run/feral-updater.lock"

@@ -34,7 +34,7 @@
 - [ ] Reproducible locally? (Run on lab device per KMS Runbook.)  
 - [ ] Tied to SLO? (e.g., p90 reconnect <2s from OSS Guidance.)  
 - [ ] Scope Estimate: <e.g., "2d spike for debug + fix.">  
-- [ ] Related Issues/PRs: <Link to cross-repo issues, e.g., #123 in ffos.>  
+- [ ] Related Issues/PRs: <Link to cross-repo issues, e.g., #123 in ff-app.>  
 - [ ] Tests Needed: <e.g., Add to Firmware System Tests (OTA, Factory Reset).>  
 
 ---

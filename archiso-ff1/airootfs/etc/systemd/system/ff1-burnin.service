@@ -1,7 +1,8 @@
-# Runs ffos-user's ff1-burnin.sh on tty1 for the factory test boot
+# Runs users/feralfile/scripts/ff1-burnin.sh on tty1 for the factory test boot
 # (ff1-burnin.target): the device QR, ten minutes of aging, then a menu of
-# nine tests (ffos-user docs/plans/factory-test-menu.md). An ff1.factory= word
-# on the command line (a boot set saved before the single entry) is ignored.
+# tests (docs/BOOT_DISPLAY_AND_CONSOLE.md, "The factory test boot"). An
+# ff1.factory= word on the command line (a boot set saved before the single
+# entry) is ignored.
 #
 # Ordering:
 #   plymouth-quit, plymouth-quit-wait  Wants= as well as After=: on this boot
@@ -33,8 +34,7 @@ StandardError=journal
 TTYPath=/dev/tty1
 TTYReset=yes
 TTYVHangup=yes
-# A mismatched build (ffos image without ffos-user's script) shows why rather
-# than a black panel.
+# An image without the script shows why rather than a black panel.
 ExecStart=/usr/bin/bash -c 'if [ -r /home/feralfile/scripts/ff1-burnin.sh ]; then exec /usr/bin/bash /home/feralfile/scripts/ff1-burnin.sh; fi; clear; echo "FF1 factory test: /home/feralfile/scripts/ff1-burnin.sh is not on this image."; exec sleep infinity'
 Restart=always
 RestartSec=5

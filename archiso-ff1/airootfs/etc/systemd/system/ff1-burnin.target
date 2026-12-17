@@ -19,7 +19,7 @@
 #   nftables                   the firewall, as on every boot
 [Unit]
 Description=FF1 factory test
-Documentation=https://github.com/feral-file/ffos-user/blob/develop/docs/plans/factory-burnin.md
+Documentation=https://github.com/feral-file/ffos/blob/develop/docs/BOOT_DISPLAY_AND_CONSOLE.md
 Requires=basic.target
 After=basic.target
 Wants=NetworkManager.service bluetooth.service systemd-logind.service systemd-user-sessions.service seatd.service nftables.service ff1-burnin.service

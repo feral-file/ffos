@@ -53,8 +53,9 @@ fi
 
 # Acquire exclusive lock (non-blocking).
 #
-# Cross-repo contract (ffos#124): ffos-user's feral-watchdog reads this lock
-# from /proc/locks and defers its reboots and Chromium escalation while it is
+# Contract with feral-watchdog (ffos#124): components/feral-watchdog/
+# update_gate.go reads this lock from /proc/locks and makes the watchdog
+# defer its reboots and Chromium escalation while it is
 # held, so an update is not killed by recovery actions it provokes itself.
 # That relies on this path and on the lock staying held across the image
 # update below until it has requested its reboot (it gets 9>&- only so it
@@ -146,7 +147,7 @@ if [[ "$ENV_MODE" == "live" ]]; then
     # Nothing else to do: daemons and the player reach a device only inside
     # a full image, so units, session scripts and binaries always match.
     # The progress=100 line is the completion signal: feral-controld's OTA
-    # gate (ffos-user otagate/runner.go) ends a run only on that or on an
+    # gate (feral-controld otagate/runner.go) ends a run only on that or on an
     # [ERROR] line, and reports a run that exits without one as failed.
     echo "$(date '+%Y-%m-%dT%H:%M:%S%z') [PROGRESS] id=$UNIQUE_ID progress=100 message=\"Image already up-to-date.\""
   fi

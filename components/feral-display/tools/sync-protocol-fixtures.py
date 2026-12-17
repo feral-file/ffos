@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Copy/check the canonical conformance fixture used by both repositories."""
+"""Copy/check the conformance fixture shared by feral-display and feral-controld."""
 import argparse
 from pathlib import Path
 

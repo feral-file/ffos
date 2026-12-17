@@ -25,9 +25,9 @@ import (
 // Store is the on-device observation store: one bbolt file holding every
 // record this device has ever made about a source.
 //
-// Why bbolt: the store is PERMANENT (it survives reboot and, once the ffos
-// OTA carry includes its directory, full-image updates; only a factory reset
-// clears it) and UNBOUNDED by count — a collector wall can hold hundreds of
+// Why bbolt: the store is PERMANENT (it survives reboot and, through the
+// best-effort OTA carry, full-image updates; only a factory reset clears it)
+// and UNBOUNDED by count — a collector wall can hold hundreds of
 // thousands of works over the years. The hint path needs one point read per
 // playlist item on every display request, and the status path the same on every poll,
 // which a B+tree over an mmap answers in microseconds without loading

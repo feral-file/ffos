@@ -1,4 +1,4 @@
-# Package the exact runtime tested on FF1 by ffos-user CI.
+# Package the exact runtime that build-packages.yaml built and tested.
 pkgname=feral-display
 pkgver=@VERSION@
 pkgrel=1
