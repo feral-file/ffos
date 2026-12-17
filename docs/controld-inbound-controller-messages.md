@@ -1989,20 +1989,20 @@ Error cases:
   answer (unreachable, timed out) neither field is present and `retryable` is
   true.
 - `broker_response_invalid`: broker did not return a pairing code.
-- `display_unavailable`: Chromium/CDP did not accept the player overlay
-  display command.
+- `display_unavailable`: the player did not accept the overlay display
+  command.
 
-On success, `feral-controld` sends CDP command `mintPairingDisplay` to the
-bundled player with `state: "pairing_code"` and `pairingCode`. The player
-renders a QR overlay above active artwork playback and shows the same code in
-large text for long-distance readability. When a browser sends a mint request,
+On success, `feral-controld` sends `mintPairingDisplay` with
+`state: "pairing_code"` and `pairingCode`, which reaches the player as
+`overlay.set` with owner `pairing`. The player shows the code in large text
+over the dimmed artwork, with no QR code, and asks for it to be entered on the
+website. When a browser sends a mint request,
 `feral-controld` updates the overlay to `state: "request_received"` with the
 browser name. After an approve decision, it updates the overlay to
 `state: "creating_token"` before creating and returning the ephemeral token.
 The deployed player must accept `mintPairingDisplay` requests with states
 `pairing_code`, `request_received`, `creating_token`, and `hidden`, and must
-return an application response equivalent to `{"ok": true}` through
-`Runtime.evaluate` when it accepts the display update.
+confirm each display update it accepts.
 
 When the mint-pairing attempt reaches a terminal state, `feral-controld`
 hides the overlay with `state: "hidden"` so normal artwork playback remains on
