@@ -695,6 +695,28 @@ func TestGateways_ARefusedPlayIsDecidedByTheProbe(t *testing.T) {
 	}
 }
 
+// A refusal by one gateway is no half of a verdict, in either order.
+func TestGateways_ARefusedPlayCorroboratesNothing(t *testing.T) {
+	undecodable := Outcome{Kind: OutcomeFail, Stage: StageDecode, MediaType: "video"}
+	for _, plays := range [][]Outcome{{sourceFailure("404"), undecodable}, {undecodable, sourceFailure("404")}} {
+		f := newPlayFeed(t, true)
+		f.src = "https://ipfs.pixura.io/ipfs/" + cidA
+		for _, play := range plays {
+			f.emit(play)
+		}
+		_, err := f.s.Store().ApplyProbe(f.src, ProbeResult{Verdict: VerdictAlive, Status: 200, WireURL: f.src})
+		require.NoError(t, err)
+		rec := f.record()
+		assert.Equal(t, StateOK, rec.State)
+		assert.Equal(t, 2, rec.Plays.Fail)
+		assert.Equal(t, 1, rec.Plays.ConsecutiveFail)
+		assert.Equal(t, StageDecode, rec.Plays.RunFail.Stage)
+		assert.Empty(t, f.s.BrokenSources())
+		f.emit(undecodable)
+		assert.Equal(t, StateBroken, f.record().State, "a second undecodable play still concludes")
+	}
+}
+
 // A probe's verdict that every gateway lacks the content outranks the plays.
 func TestGateways_ARefusedPlayKeepsAConfirmedVerdict(t *testing.T) {
 	f := newPlayFeed(t, true)

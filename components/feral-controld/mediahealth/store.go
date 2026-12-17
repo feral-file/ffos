@@ -1197,9 +1197,11 @@ func transientDetail(res ProbeResult) string {
 //     record becomes broken (Layer play) when ConsecutiveFail reaches 2 —
 //     two distinct plays — or when an L0 broken verdict is already standing
 //     (corroborated either way). A single failure is recorded, not concluded.
-//   - a refusal of a content-addressed source never concludes: it is one
-//     gateway's answer, and another may serve the same content. The record
-//     becomes due, and the probe, which asks the other gateways, decides.
+//   - a refusal of a content-addressed source advances Plays.Fail only: it
+//     is one gateway's answer, and another may serve the same content. The
+//     record becomes due and the probe decides. The probe asks the other
+//     gateways on a 404 or 410 alone, so a work refused with any other
+//     status, such as a 403, is never concluded and never skipped.
 func (s *Store) ApplyOutcome(o Outcome, count bool) (*Record, error) {
 	if err := s.checkDisk(); err != nil {
 		return nil, err
@@ -1434,8 +1436,8 @@ func outcomeMutation(o Outcome, count, contentAddressed, renderConclusive bool, 
 				// cannot corroborate against it.
 				return true
 			}
-			rec.Plays.ConsecutiveFail++
-			rec.Plays.RunFail = &failure // a copy of its own: LastFail took one above
+			// One gateway's answer: it neither concludes nor opens or advances
+			// a run, so it cannot corroborate a failure of another kind.
 			if contentAddressed && o.Stage == StageDetect {
 				if rec.State != StateBroken {
 					// Due now. A pause the host asked for (RetryAfter) stands,
@@ -1445,6 +1447,8 @@ func outcomeMutation(o Outcome, count, contentAddressed, renderConclusive bool, 
 				}
 				return true
 			}
+			rec.Plays.ConsecutiveFail++
+			rec.Plays.RunFail = &failure // a copy of its own: LastFail took one above
 			corroborated := rec.Plays.ConsecutiveFail >= 2 ||
 				(rec.State == StateBroken && rec.Layer == LayerL0 && at.Before(rec.RecheckAfter)) ||
 				(o.Stage == StageFrame && rec.l1Negative())
