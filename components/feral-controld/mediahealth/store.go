@@ -350,21 +350,23 @@ func (s *Store) put(tx *bolt.Tx, prev, rec *Record) error {
 	return s.indexServedBy(tx, prev, rec)
 }
 
-// withdrawPlayVerdicts forgets, at Open, the play verdicts earlier releases
-// reached on evidence that names no fault of the work: render_exhausted, which
-// was inferred from a status that could belong to another work, and a 429,
-// which is a temporary limit. The source reads unknown and is due now.
+// withdrawPlayVerdicts forgets, at Open, what earlier releases concluded from
+// plays on evidence that names no fault of the work: render_exhausted, which
+// was inferred from a status that could belong to another work; a 429, which is
+// a temporary limit; and one gateway's refusal of content-addressed work. The
+// verdict goes, and the source reads unknown and is due now; so does an open
+// failure run, which would otherwise corroborate the next failure. This
+// release records none of these, so nothing of its own is ever withdrawn.
 func (s *Store) withdrawPlayVerdicts() error {
 	withdrawn := 0
 	err := s.db.Update(func(tx *bolt.Tx) error {
 		var found []*Record
 		err := tx.Bucket(bucketItems).ForEach(func(_, v []byte) error {
-			if !bytes.Contains(v, []byte(`"state":"`+string(StateBroken)+`"`)) {
+			// Most records hold neither, and are not decoded.
+			if !bytes.Contains(v, []byte(`"state":"`+string(StateBroken)+`"`)) && !bytes.Contains(v, []byte(`"consecutiveFail":`)) {
 				return nil
 			}
-			rec, derr := s.decode(v)
-			if derr == nil && rec.State == StateBroken && rec.Layer == LayerPlay &&
-				(rec.Reason == ReasonRenderExhausted || rec.HTTPStatus == 429) {
+			if rec, derr := s.decode(v); derr == nil && (s.baselessVerdict(rec) || s.baselessRun(rec)) {
 				found = append(found, rec)
 			}
 			return nil
@@ -372,13 +374,15 @@ func (s *Store) withdrawPlayVerdicts() error {
 		if err != nil {
 			return err
 		}
-		withdrawn = len(found)
 		for _, prev := range found {
 			rec := *prev
-			rec.State, rec.Layer, rec.Category, rec.Reason = "", "", "", ""
-			rec.HTTPStatus, rec.ConsecutiveBroken = 0, 0
 			rec.Plays.ConsecutiveFail, rec.Plays.RunFail = 0, nil
-			rec.CheckedAt, rec.RecheckAfter, rec.RetryAfter = time.Time{}, time.Time{}, time.Time{}
+			if s.baselessVerdict(prev) {
+				withdrawn++
+				rec.State, rec.Layer, rec.Category, rec.Reason = "", "", "", ""
+				rec.HTTPStatus, rec.ConsecutiveBroken = 0, 0
+				rec.CheckedAt, rec.RecheckAfter, rec.RetryAfter = time.Time{}, time.Time{}, time.Time{}
+			}
 			if err := s.put(tx, prev, &rec); err != nil {
 				return err
 			}
@@ -389,6 +393,18 @@ func (s *Store) withdrawPlayVerdicts() error {
 		s.logger.Info("media health: play verdicts without evidence were withdrawn", zap.Int("sources", withdrawn))
 	}
 	return err
+}
+
+func (s *Store) baselessVerdict(rec *Record) bool {
+	return rec.State == StateBroken && rec.Layer == LayerPlay &&
+		(rec.Reason == ReasonRenderExhausted || rec.HTTPStatus == 429 ||
+			rec.Reason == ReasonRenderDetect && s.contentAddressed(rec.Source))
+}
+
+func (s *Store) baselessRun(rec *Record) bool {
+	f := rec.Plays.RunFail
+	return rec.Plays.ConsecutiveFail > 0 && f != nil && (reasonForStage(f.Stage) == "" ||
+		f.Stage == StageDetect && (f.Code == "429" || s.contentAddressed(rec.Source)))
 }
 
 // loadBroken fills brokenSources at Open. Most records are not broken, so
@@ -1426,12 +1442,6 @@ func outcomeMutation(o Outcome, count, contentAddressed, renderConclusive bool, 
 				return true
 			}
 			rec.Plays.Fail++
-			if f := rec.Plays.RunFail; f != nil && (reasonForStage(f.Stage) == "" ||
-				f.Stage == StageDetect && (contentAddressed || f.Code == "429")) {
-				// A run an earlier release opened on a failure that would not
-				// count now corroborates nothing.
-				rec.Plays.ConsecutiveFail, rec.Plays.RunFail = 0, nil
-			}
 			if stale {
 				// History only: a failure from before the current verdict
 				// cannot corroborate against it.

@@ -161,7 +161,8 @@ func TestStore_ApplyOutcome_DetectStatusCategories(t *testing.T) {
 }
 
 // Earlier releases concluded render_exhausted from a status that could belong
-// to another work, and counted a 429. Neither survives an upgrade.
+// to another work, counted a 429, and believed one gateway about content that
+// others may serve. None of these survives an upgrade.
 func TestStore_OpenWithdrawsPlayVerdictsWithoutEvidence(t *testing.T) {
 	clock := &testClock{t: time.Date(2026, 11, 4, 10, 0, 0, 0, time.UTC)}
 	path := filepath.Join(t.TempDir(), "mh", "store.db")
@@ -172,6 +173,7 @@ func TestStore_OpenWithdrawsPlayVerdictsWithoutEvidence(t *testing.T) {
 	}
 	s := open()
 	const exhausted, limited, gone = "https://o/exhausted", "https://o/limited", "https://o/gone"
+	const refused, unreachable = oldCID + "/refused", oldCID + "/dead"
 	for _, src := range []string{exhausted, limited, gone} {
 		for range 2 {
 			_, err := s.ApplyOutcome(Outcome{Source: src, Kind: OutcomeFail, Stage: StageDetect, Code: "404"}, true)
@@ -187,6 +189,16 @@ func TestStore_OpenWithdrawsPlayVerdictsWithoutEvidence(t *testing.T) {
 		rec.ConsecutiveBroken, rec.RecheckAfter = BrokenBackoffAfter, clock.Now().Add(RecheckBrokenBackoff)
 	})
 	old(limited, func(rec *Record) { rec.HTTPStatus = 429 })
+	for src, layer := range map[string]Layer{refused: LayerPlay, unreachable: LayerL0} {
+		old(src, func(rec *Record) {
+			rec.State, rec.Layer, rec.Reason, rec.HTTPStatus = StateBroken, layer, ReasonRenderDetect, 404
+			rec.CheckedAt, rec.RecheckAfter = clock.Now(), clock.Now().Add(RecheckBroken)
+			rec.Plays.ConsecutiveFail, rec.Plays.RunFail = 2, &PlayFailure{Stage: StageDetect, Code: "404"}
+			if layer == LayerL0 {
+				rec.Reason = ReasonHTTPStatus
+			}
+		})
+	}
 	require.NoError(t, s.Close())
 
 	clock.Advance(time.Minute)
@@ -194,10 +206,10 @@ func TestStore_OpenWithdrawsPlayVerdictsWithoutEvidence(t *testing.T) {
 	defer func() { _ = s.Close() }()
 	broken, err := s.Broken(clock.Now())
 	require.NoError(t, err)
-	assert.Equal(t, []string{gone}, broken, "a real verdict stands")
+	assert.ElementsMatch(t, []string{gone, unreachable}, broken, "a real verdict stands")
 	due, err := s.Due(clock.Now(), 10, nil)
 	require.NoError(t, err)
-	assert.ElementsMatch(t, []string{exhausted, limited}, due)
+	assert.ElementsMatch(t, []string{exhausted, limited, refused}, due)
 	rec, err := s.Get(exhausted)
 	require.NoError(t, err)
 	assert.Empty(t, rec.State, "the app shows it as not yet known")
@@ -211,35 +223,42 @@ func TestStore_OpenWithdrawsPlayVerdictsWithoutEvidence(t *testing.T) {
 	assert.Empty(t, due)
 }
 
+const oldCID = "https://ipfs.io/ipfs/bafybeigdyrzt5sfp7udm7hu76uh7y26nf3efuylqabf3oclgtqy55fbzdi"
+
 // A run that an earlier release opened on a failure that does not count now is
 // not a play the next real failure can corroborate.
-func TestStore_ApplyOutcome_AnOldRunCorroboratesNothing(t *testing.T) {
-	const cid = "https://ipfs.io/ipfs/bafybeigdyrzt5sfp7udm7hu76uh7y26nf3efuylqabf3oclgtqy55fbzdi"
+func TestStore_OpenEndsRunsWithoutEvidence(t *testing.T) {
+	clock := &testClock{t: time.Date(2026, 11, 4, 10, 0, 0, 0, time.UTC)}
 	for name, tc := range map[string]struct {
-		src string
-		run PlayFailure
+		src  string
+		run  PlayFailure
+		want int
 	}{
-		"inferred":            {"https://o/a", PlayFailure{Stage: "inferred"}},
-		"rate limited":        {"https://o/a", PlayFailure{Stage: StageDetect, Code: "429"}},
-		"one gateway refused": {cid, PlayFailure{Stage: StageDetect, Code: "404"}},
+		"inferred":            {"https://o/a", PlayFailure{Stage: "inferred"}, 1},
+		"rate limited":        {"https://o/a", PlayFailure{Stage: StageDetect, Code: "429"}, 1},
+		"one gateway refused": {oldCID, PlayFailure{Stage: StageDetect, Code: "404"}, 1},
+		"refused":             {"https://o/a", PlayFailure{Stage: StageDetect, Code: "403"}, 2},
+		"undecodable":         {oldCID, PlayFailure{Stage: StageDecode}, 2},
 	} {
 		t.Run(name, func(t *testing.T) {
-			clock := &testClock{t: time.Date(2026, 11, 4, 10, 0, 0, 0, time.UTC)}
-			s := openTestStore(t, clock)
+			path := filepath.Join(t.TempDir(), "mh", "store.db")
+			s, err := Open(path, Options{Now: clock.Now, Logger: zap.NewNop()})
+			require.NoError(t, err)
 			run := tc.run
-			_, err := s.update(tc.src, func(rec *Record, _ bool) bool {
+			_, err = s.update(tc.src, func(rec *Record, _ bool) bool {
 				rec.Plays.ConsecutiveFail, rec.Plays.RunFail = 1, &run
 				return true
 			})
 			require.NoError(t, err)
-			failed := Outcome{Source: tc.src, Kind: OutcomeFail, Stage: StageDecode}
-			rec, err := s.ApplyOutcome(failed, true)
+			require.NoError(t, s.Close())
+
+			s, err = Open(path, Options{Now: clock.Now, Logger: zap.NewNop()})
 			require.NoError(t, err)
-			assert.Empty(t, rec.State)
-			assert.Equal(t, 1, rec.Plays.ConsecutiveFail)
-			rec, err = s.ApplyOutcome(failed, true)
+			defer func() { _ = s.Close() }()
+			rec, err := s.ApplyOutcome(Outcome{Source: tc.src, Kind: OutcomeFail, Stage: StageDecode}, true)
 			require.NoError(t, err)
-			assert.Equal(t, StateBroken, rec.State)
+			assert.Equal(t, tc.want, rec.Plays.ConsecutiveFail)
+			assert.Equal(t, tc.want == 2, rec.State == StateBroken)
 		})
 	}
 }
