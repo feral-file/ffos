@@ -16,7 +16,8 @@ bool virtual_cache_source(const std::string& source) {
 }
 
 bool source_refused(int status) {
-  return status >= 400 && status < 500 && status != 405 && status != 408 && status != 416;
+  return status >= 400 && status < 500 && status != 405 && status != 408 && status != 416 &&
+         status != 429;
 }
 std::string refused_status(std::string_view log) {
   constexpr std::string_view prefix = "HTTP error ";
@@ -29,6 +30,9 @@ std::string refused_status(std::string_view log) {
     status = status * 10 + (c - '0');
   }
   return source_refused(status) ? std::string(digits) : std::string{};
+}
+bool web_page_reply(std::string_view log) {
+  return log.starts_with("Mime-type: 'text/html") || log.starts_with("Mime-type: 'application/xhtml");
 }
 bool native_raster(const Json& item) {
   auto mime=item.value("mimeType","");

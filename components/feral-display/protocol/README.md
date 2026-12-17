@@ -440,8 +440,12 @@ where it landed.
 - With repeat one, or when no other allowed work could play, nothing is passed
   over. With repeat off the walk does not wrap: a move onto a broken work with
   nothing playable after it plays that work.
-- When every other work has failed and nothing is on screen, broken works are
-  tried too.
+- A move to the item just before the current one is Previous: it passes over
+  broken works backward, and forward only when nothing playable is behind.
+- When a work fails and nothing is on screen, the whole list is searched, with
+  repeat off too: good works first, then broken ones, each once.
+- A source longer than 16,384 bytes is refused, and the whole set with it.
+  Controld leaves such sources out.
 - The set is held in memory. A restarted host passes over nothing until it
   receives the set again.
 
@@ -459,8 +463,9 @@ retried, or that was left before either, has none.
   the work rendered. A web page's frame proves nothing about the work and has
   none.
 - A failure has `stage`. `detect` means the source refused the work with the HTTP
-  status in `code`: 4xx except 405, 408 and 416. `decode` means its bytes,
-  received without a transfer error, are no known media format. `other` is
+  status in `code`: 4xx except 405, 408, 416 and 429. `decode` means its bytes,
+  received without a transfer error, are no known media format and were not
+  served as a web page, which may be a captive portal's. `other` is
   every other failure, because it may be this device's doing or pass on its own:
   a server error, no HTTP answer, a crash, the GPU, memory, storage, a timeout,
   a kept copy, or an unknown cause. One such attempt, or one made

@@ -817,16 +817,16 @@ func TestL1_RenderedFrameHealsOnlyTheRenderLayer(t *testing.T) {
 	assert.Equal(t, ReasonRenderDetect, rec.Reason)
 }
 
-// A failure run opened by the content-type check (HEAD 429 here) is a fetch
+// A failure run opened by the source refusing the player (403 here) is a fetch
 // question: a frame that rendered answers the render question only — it
 // keeps the run and its play_failed issue, so the work still concludes
 // source_blocked/unreachable on the next refusal.
 func TestL1_RenderedFrameKeepsAFetchRun(t *testing.T) {
 	clock := &testClock{t: time.Now()}
 	store := newL1Store(t, clock)
-	src := "https://o/rate-limited"
+	src := "https://o/refused"
 	seedSoftware(t, store, src)
-	_, err := store.ApplyOutcome(Outcome{Seq: 1, Source: src, Kind: OutcomeFail, Stage: StageDetect, Code: "429", At: "t"}, true)
+	_, err := store.ApplyOutcome(Outcome{Seq: 1, Source: src, Kind: OutcomeFail, Stage: StageDetect, Code: "403", At: "t"}, true)
 	require.NoError(t, err)
 
 	rec, err := store.ApplyRender(src, RenderResult{Verdict: RenderOK, Variance: 0.05})
@@ -836,7 +836,7 @@ func TestL1_RenderedFrameKeepsAFetchRun(t *testing.T) {
 	assert.Equal(t, 1, rec.Plays.ConsecutiveFail, "the fetch run stays open")
 	assert.Equal(t, IssuePlayFailed, rec.Issue, "and so does its issue")
 
-	rec, err = store.ApplyOutcome(Outcome{Seq: 2, Source: src, Kind: OutcomeFail, Stage: StageDetect, Code: "429", At: "t"}, true)
+	rec, err = store.ApplyOutcome(Outcome{Seq: 2, Source: src, Kind: OutcomeFail, Stage: StageDetect, Code: "403", At: "t"}, true)
 	require.NoError(t, err)
 	assert.Equal(t, StateBroken, rec.State, "the second refusal concludes")
 }

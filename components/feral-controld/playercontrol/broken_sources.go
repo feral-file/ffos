@@ -20,6 +20,10 @@ const brokenSourcesCapability = "brokenSources.v1"
 // store write to announce it, so the set is recomputed, not pushed on events.
 const brokenSourcesInterval = 15 * time.Second
 
+// brokenSourceMaxBytes is the player's limit on one entry of
+// brokenSources.set. It refuses the whole set over a longer one.
+const brokenSourceMaxBytes = 16384
+
 // BrokenSources keeps the player's set of broken sources equal to what this
 // device currently holds broken (mediahealth.Service.BrokenSources). The
 // player passes those works over without mounting them.
@@ -41,6 +45,8 @@ type BrokenSources struct {
 	instance    string
 	sent        []string
 	unsupported bool
+	// warned is set from the first failed send until one succeeds.
+	warned bool
 }
 
 // Run keeps the set current until ctx is done.
@@ -83,7 +89,12 @@ func (b *BrokenSources) Sync(ctx context.Context, state playerlink.Snapshot) {
 	defer b.mu.Unlock()
 	want := []string{}
 	if b.Current != nil {
-		want = append(want, b.Current()...)
+		// A source too long for the set is played like any other.
+		for _, source := range b.Current() {
+			if len(source) <= brokenSourceMaxBytes {
+				want = append(want, source)
+			}
+		}
 	}
 	if b.instance == state.Instance && (b.unsupported || slices.Equal(b.sent, want)) {
 		return
@@ -95,6 +106,7 @@ func (b *BrokenSources) Sync(ctx context.Context, state playerlink.Snapshot) {
 	b.instance, b.sent, b.unsupported = state.Instance, want, false
 	switch {
 	case err == nil:
+		b.warned = false
 		b.Logger.Info("Broken sources sent to the player", zap.Int("count", len(want)))
 	case errors.As(err, &remote) && remote.Code == "unsupported":
 		b.unsupported = true
@@ -104,6 +116,10 @@ func (b *BrokenSources) Sync(ctx context.Context, state playerlink.Snapshot) {
 		b.Logger.Warn("Broken sources exceed one player frame; the player keeps its previous set", zap.Int("count", len(want)))
 	default:
 		b.instance = ""
-		b.Logger.Debug("Broken sources not sent; retrying", zap.Error(err))
+		level := zap.DebugLevel
+		if !b.warned {
+			b.warned, level = true, zap.WarnLevel
+		}
+		b.Logger.Log(level, "Broken sources not sent; retrying", zap.Error(err))
 	}
 }

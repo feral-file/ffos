@@ -171,8 +171,8 @@ func CategoryOf(reason Reason, httpStatus int) Category {
 	case ReasonHTTPStatus:
 		switch httpStatus {
 		case 401, 403, 407, 429:
-			// 429 only reaches a verdict from the PLAY layer (L0 keeps it
-			// transient): the kiosk itself refused, play after play.
+			// 429 is never a verdict (invariant 1); it is named for the
+			// records of earlier releases.
 			return CategorySourceBlocked
 		default:
 			return CategorySourceMissing

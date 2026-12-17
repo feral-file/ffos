@@ -655,16 +655,55 @@ func TestGateways_BrokenPlayVerdictDropsTheRoute(t *testing.T) {
 	_, routed := f.s.Store().GatewayOverride(f.src, "")
 	require.True(t, routed)
 
-	f.emit(sourceFailure("503"))
+	undecodable := Outcome{Kind: OutcomeFail, Stage: StageDecode, MediaType: "video"}
+	f.emit(undecodable)
 	_, routed = f.s.Store().GatewayOverride(f.src, "")
 	assert.True(t, routed, "one failed play is recorded only")
-	f.emit(sourceFailure("503"))
+	f.emit(undecodable)
 	rec := f.record()
 	require.Equal(t, StateBroken, rec.State)
 	assert.Equal(t, LayerPlay, rec.Layer)
 	assert.Empty(t, rec.ServedBy)
 	_, routed = f.s.Store().GatewayOverride(f.src, "")
 	assert.False(t, routed, "the kiosk goes back to the source's own gateway")
+}
+
+// A refusal names one gateway. The work stays playable, keeps its recorded
+// fallback and is due now, and the probe finds the gateway that serves it.
+func TestGateways_ARefusedPlayIsDecidedByTheProbe(t *testing.T) {
+	for _, code := range []string{"404", "410", "403"} {
+		f := newPlayFeed(t, true)
+		f.src = "https://ipfs.pixura.io/ipfs/" + cidA
+		store := f.s.Store()
+		_, err := store.ApplyProbe(f.src, ProbeResult{Verdict: VerdictAlive, Status: 200, WireURL: f.src, ServedBy: "https://ipfs.filebase.io"})
+		require.NoError(t, err)
+		require.False(t, f.record().Due(f.clock.Now()))
+		for range 3 {
+			f.emit(sourceFailure(code))
+		}
+		rec := f.record()
+		assert.Equal(t, StateOK, rec.State, code)
+		assert.Equal(t, IssuePlayFailed, rec.Issue)
+		assert.Equal(t, 3, rec.Plays.Fail)
+		assert.Empty(t, f.s.BrokenSources())
+		_, routed := store.GatewayOverride(f.src, "")
+		assert.True(t, routed, "the fallback is kept")
+		assert.True(t, rec.Due(f.clock.Now()))
+		due, err := store.Due(f.clock.Now(), 10, nil)
+		require.NoError(t, err)
+		assert.Equal(t, []string{f.src}, due, "the sweep finds it")
+	}
+}
+
+// A probe's verdict that every gateway lacks the content outranks the plays.
+func TestGateways_ARefusedPlayKeepsAConfirmedVerdict(t *testing.T) {
+	f := newPlayFeed(t, true)
+	f.src = "https://ipfs.pixura.io/ipfs/" + cidA
+	_, err := f.s.Store().ApplyProbe(f.src, ProbeResult{Verdict: VerdictDead, Reason: ReasonHTTPStatus, Status: 404})
+	require.NoError(t, err)
+	f.emit(sourceFailure("404"))
+	assert.Equal(t, LayerL0, f.record().Layer)
+	assert.Equal(t, []string{f.src}, f.s.BrokenSources())
 }
 
 // F25, round 3: two files under one CID can need DIFFERENT fallbacks (the

@@ -160,29 +160,75 @@ func TestStore_ApplyOutcome_DetectStatusCategories(t *testing.T) {
 	}
 }
 
-// A gateway's 404 to the player for a content-addressed source is that
-// gateway's answer, not proof the content is gone: the play verdict stands
-// (the work does not play here) but reads source_unreachable. A 403 is the
-// kiosk refused either way.
-func TestStore_ApplyOutcome_GatewayDetect404IsUnreachable(t *testing.T) {
+// Earlier releases concluded render_exhausted from a status that could belong
+// to another work, and counted a 429. Neither survives an upgrade.
+func TestStore_OpenWithdrawsPlayVerdictsWithoutEvidence(t *testing.T) {
+	clock := &testClock{t: time.Date(2026, 11, 4, 10, 0, 0, 0, time.UTC)}
+	path := filepath.Join(t.TempDir(), "mh", "store.db")
+	open := func() *Store {
+		s, err := Open(path, Options{Now: clock.Now, Logger: zap.NewNop()})
+		require.NoError(t, err)
+		return s
+	}
+	s := open()
+	const exhausted, limited, gone = "https://o/exhausted", "https://o/limited", "https://o/gone"
+	for _, src := range []string{exhausted, limited, gone} {
+		for range 2 {
+			_, err := s.ApplyOutcome(Outcome{Source: src, Kind: OutcomeFail, Stage: StageDetect, Code: "404"}, true)
+			require.NoError(t, err)
+		}
+	}
+	old := func(src string, change func(*Record)) {
+		_, err := s.update(src, func(rec *Record, _ bool) bool { change(rec); return true })
+		require.NoError(t, err)
+	}
+	old(exhausted, func(rec *Record) {
+		rec.Reason, rec.HTTPStatus, rec.Plays.RunFail.Stage = ReasonRenderExhausted, 0, "inferred"
+		rec.ConsecutiveBroken, rec.RecheckAfter = BrokenBackoffAfter, clock.Now().Add(RecheckBrokenBackoff)
+	})
+	old(limited, func(rec *Record) { rec.HTTPStatus = 429 })
+	require.NoError(t, s.Close())
+
+	clock.Advance(time.Minute)
+	s = open()
+	defer func() { _ = s.Close() }()
+	broken, err := s.Broken(clock.Now())
+	require.NoError(t, err)
+	assert.Equal(t, []string{gone}, broken, "a real verdict stands")
+	due, err := s.Due(clock.Now(), 10, nil)
+	require.NoError(t, err)
+	assert.ElementsMatch(t, []string{exhausted, limited}, due)
+	rec, err := s.Get(exhausted)
+	require.NoError(t, err)
+	assert.Empty(t, rec.State, "the app shows it as not yet known")
+	assert.Empty(t, rec.Category)
+
+	// The next probe settles it, and leaves one index entry behind.
+	_, err = s.ApplyProbe(exhausted, ProbeResult{Verdict: VerdictAlive, Status: 200})
+	require.NoError(t, err)
+	due, err = s.Due(clock.Now().Add(RecheckOK-time.Minute), 10, func(src string) bool { return src != exhausted })
+	require.NoError(t, err)
+	assert.Empty(t, due)
+}
+
+// A run that an earlier release opened on a failure it inferred is not a play
+// the next real failure can corroborate.
+func TestStore_ApplyOutcome_AnInferredRunCorroboratesNothing(t *testing.T) {
 	clock := &testClock{t: time.Date(2026, 11, 4, 10, 0, 0, 0, time.UTC)}
 	s := openTestStore(t, clock)
-	for _, tc := range []struct {
-		src, code string
-		want      Category
-	}{
-		{"https://arweave.net/vhHpN5FzIu8b5svpQaYxlTtoKPFSw2nGfuKdA-4qyTY", "404", CategorySourceUnreachable},
-		{"https://ipfs.io/ipfs/QmQHxZCdW5Gq9YCrcGbvrvYx5LZ6reL9Aev5td8GNAuatC/17.png", "410", CategorySourceUnreachable},
-		{"https://ipfs.io/ipfs/QmQHxZCdW5Gq9YCrcGbvrvYx5LZ6reL9Aev5td8GNAuatC/18.png", "403", CategorySourceBlocked},
-		{"https://origin.example/plain", "404", CategorySourceMissing},
-	} {
-		_, _ = s.ApplyOutcome(Outcome{Source: tc.src, Kind: OutcomeFail, Stage: StageDetect, Code: tc.code}, true)
-		rec, err := s.ApplyOutcome(Outcome{Source: tc.src, Kind: OutcomeFail, Stage: StageDetect, Code: tc.code}, true)
-		require.NoError(t, err)
-		assert.Equal(t, StateBroken, rec.State, tc.src)
-		assert.Equal(t, ReasonRenderDetect, rec.Reason, tc.src)
-		assert.Equal(t, tc.want, rec.Category, tc.src)
-	}
+	const src = "https://o/a"
+	_, err := s.update(src, func(rec *Record, _ bool) bool {
+		rec.Plays.ConsecutiveFail, rec.Plays.RunFail = 1, &PlayFailure{Stage: "inferred"}
+		return true
+	})
+	require.NoError(t, err)
+	refused := Outcome{Source: src, Kind: OutcomeFail, Stage: StageDetect, Code: "404"}
+	rec, err := s.ApplyOutcome(refused, true)
+	require.NoError(t, err)
+	assert.Empty(t, rec.State)
+	rec, err = s.ApplyOutcome(refused, true)
+	require.NoError(t, err)
+	assert.Equal(t, StateBroken, rec.State)
 }
 
 func TestStore_ApplyOutcome_DeviceFailuresNeverConclude(t *testing.T) {

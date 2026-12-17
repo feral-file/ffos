@@ -259,7 +259,7 @@ class Playback {
   std::vector<int> play_order(const Json& state) const;
   // Where a selection of `index` lands: the next item in play order that is
   // not broken, or `index` itself when there is none to move to.
-  int landing(int index, const Json& state) const;
+  int landing(int index, const Json& state, bool backward = false) const;
   Json skipped_indices() const;
   bool showing(int index) const;
   static bool same_publisher_item(const Json& a, const Json& b);

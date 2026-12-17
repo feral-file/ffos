@@ -131,6 +131,68 @@ int main() {
       check(w.selected() == "d", "Repeat off does not wrap past the end");
     }
     {
+      // Previous is a move to the item just before the current one.
+      Wall w(directory);
+      w.broken({"b"});
+      w.cast({"a", "b", "c"}, 2);
+      w.show();
+      w.p->command("playback.select", {{"index", 1}});
+      check(w.selected() == "a", "Previous passes over a broken work backward");
+      w.show();
+      w.p->command("playback.select", {{"index", 1}});
+      check(w.selected() == "c", "Next passes over it forward");
+      w.show();
+      w.broken({"a", "b"});
+      const auto shown = w.p->desired()->id;
+      w.p->command("playback.select", {{"index", 1}});
+      check(w.p->desired()->id == shown, "Previous with nothing playable behind stays");
+      w.broken({"d"});
+      w.cast({"a", "b", "c", "d"});
+      w.show();
+      w.p->command("playback.select", {{"index", 3}});
+      check(w.selected() == "c", "Previous from the first work wraps");
+      for (const int at : {0, 1}) {
+        w.broken({at ? "a" : "b"});
+        w.cast({"a", "b"}, at);
+        const auto only = w.show();
+        w.p->command("playback.select", {{"index", 1 - at}});
+        check(w.p->desired()->id == only, "In a list of two the good work stays");
+      }
+    }
+    {
+      // Repeat off: Previous with only broken works behind never falls on one.
+      Wall w(directory);
+      w.p->command("playback.mode", {{"loop", "none"}});
+      w.broken({"a"});
+      w.cast({"a", "b", "c"}, 1);
+      const auto shown = w.show();
+      w.p->command("playback.select", {{"index", 0}});
+      check(w.p->desired()->id == shown, "Previous at the start of the playable works stays");
+    }
+    {
+      // Repeat off and an empty wall: the whole list is searched, good works
+      // first, each once.
+      Wall w(directory);
+      w.p->command("playback.mode", {{"loop", "none"}});
+      w.broken({"b"});
+      w.cast({"b", "c"});
+      check(w.selected() == "c", "Repeat off starts on the good work");
+      w.exhaust();
+      check(w.selected() == "b", "Repeat off tries an earlier broken work before a blank wall");
+      w.show();
+      check(w.p->visible() && w.p->visible()->item["id"] == "b", "The earlier work is on the wall");
+      w.p->command("playback.stop", ff::Json::object());
+      w.cast({"b", "a", "c"}, 2);
+      w.exhaust();
+      check(w.selected() == "a", "A good work goes before a broken one");
+      w.exhaust(); w.exhaust();
+      check(w.selected() == "b" && !w.p->visible(), "Every work had its turn once with repeat off");
+      w.cast({"a", "c"});
+      w.show(); w.later();
+      w.exhaust();
+      check(w.selected() == "c" && w.p->visible()->item["id"] == "a", "With a work on the wall repeat off does not wrap");
+    }
+    {
       // Shuffle: the walk follows the play order, not the document order.
       Wall w(directory);
       w.cast({"a", "b", "c", "d", "e", "f"});
@@ -309,11 +371,12 @@ int main() {
       w.show();
       check(w.plays()[31]["seq"] == 40, "A huge inline source is left out");
     }
-    for (const int status : {400, 401, 403, 404, 410, 429, 451}) check(ff::source_refused(status), "A refusal was missed");
-    for (const int status : {0, 200, 301, 405, 408, 416, 500, 502, 503, 504}) check(!ff::source_refused(status), "Not a refusal of the work");
+    for (const int status : {400, 401, 403, 404, 410, 451}) check(ff::source_refused(status), "A refusal was missed");
+    for (const int status : {0, 200, 301, 405, 408, 416, 429, 500, 502, 503, 504}) check(!ff::source_refused(status), "Not a refusal of the work");
     check(ff::refused_status("HTTP error 404\n") == "404" && ff::refused_status("http: HTTP error 403 Forbidden") == "403", "A refusal line has a status");
     for (const auto* log : {"", "HTTP error ", "HTTP error 40", "HTTP error 502", "Connection refused", "HTTP error 4x4"})
       check(ff::refused_status(log).empty(), "Only a refusal line has a status");
+    check(ff::web_page_reply("Mime-type: 'text/html'\n") && !ff::web_page_reply("Mime-type: 'video/mp4'\n") && !ff::web_page_reply("text/html"), "A web page reply is misread");
     std::filesystem::remove_all(directory);
     std::cout << "Broken source tests passed\n";
     return 0;

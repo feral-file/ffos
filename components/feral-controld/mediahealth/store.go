@@ -200,6 +200,9 @@ func openStore(path string, opts Options) (*Store, error) {
 		err = s.loadServedBy()
 	}
 	if err == nil {
+		err = s.withdrawPlayVerdicts()
+	}
+	if err == nil {
 		err = s.loadBroken()
 	}
 	if err == nil {
@@ -345,6 +348,47 @@ func (s *Store) put(tx *bolt.Tx, prev, rec *Record) error {
 	}
 	s.brokenMu.Unlock()
 	return s.indexServedBy(tx, prev, rec)
+}
+
+// withdrawPlayVerdicts forgets, at Open, the play verdicts earlier releases
+// reached on evidence that names no fault of the work: render_exhausted, which
+// was inferred from a status that could belong to another work, and a 429,
+// which is a temporary limit. The source reads unknown and is due now.
+func (s *Store) withdrawPlayVerdicts() error {
+	withdrawn := 0
+	err := s.db.Update(func(tx *bolt.Tx) error {
+		var found []*Record
+		err := tx.Bucket(bucketItems).ForEach(func(_, v []byte) error {
+			if !bytes.Contains(v, []byte(`"state":"`+string(StateBroken)+`"`)) {
+				return nil
+			}
+			rec, derr := s.decode(v)
+			if derr == nil && rec.State == StateBroken && rec.Layer == LayerPlay &&
+				(rec.Reason == ReasonRenderExhausted || rec.HTTPStatus == 429) {
+				found = append(found, rec)
+			}
+			return nil
+		})
+		if err != nil {
+			return err
+		}
+		withdrawn = len(found)
+		for _, prev := range found {
+			rec := *prev
+			rec.State, rec.Layer, rec.Category, rec.Reason = "", "", "", ""
+			rec.HTTPStatus, rec.ConsecutiveBroken = 0, 0
+			rec.Plays.ConsecutiveFail, rec.Plays.RunFail = 0, nil
+			rec.CheckedAt, rec.RecheckAfter, rec.RetryAfter = time.Time{}, time.Time{}, time.Time{}
+			if err := s.put(tx, prev, &rec); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+	if err == nil && withdrawn > 0 {
+		s.logger.Info("media health: play verdicts without evidence were withdrawn", zap.Int("sources", withdrawn))
+	}
+	return err
 }
 
 // loadBroken fills brokenSources at Open. Most records are not broken, so
@@ -1153,6 +1197,9 @@ func transientDetail(res ProbeResult) string {
 //     record becomes broken (Layer play) when ConsecutiveFail reaches 2 —
 //     two distinct plays — or when an L0 broken verdict is already standing
 //     (corroborated either way). A single failure is recorded, not concluded.
+//   - a refusal of a content-addressed source never concludes: it is one
+//     gateway's answer, and another may serve the same content. The record
+//     becomes due, and the probe, which asks the other gateways, decides.
 func (s *Store) ApplyOutcome(o Outcome, count bool) (*Record, error) {
 	if err := s.checkDisk(); err != nil {
 		return nil, err
@@ -1377,6 +1424,11 @@ func outcomeMutation(o Outcome, count, contentAddressed, renderConclusive bool, 
 				return true
 			}
 			rec.Plays.Fail++
+			if rec.Plays.RunFail != nil && reasonForStage(rec.Plays.RunFail.Stage) == "" {
+				// A run an earlier release opened on a failure that would not
+				// count now corroborates nothing.
+				rec.Plays.ConsecutiveFail = 0
+			}
 			if stale {
 				// History only: a failure from before the current verdict
 				// cannot corroborate against it.
@@ -1384,6 +1436,15 @@ func outcomeMutation(o Outcome, count, contentAddressed, renderConclusive bool, 
 			}
 			rec.Plays.ConsecutiveFail++
 			rec.Plays.RunFail = &failure // a copy of its own: LastFail took one above
+			if contentAddressed && o.Stage == StageDetect {
+				if rec.State != StateBroken {
+					// Due now. A pause the host asked for (RetryAfter) stands,
+					// and so does the recorded fallback.
+					rec.RecheckAfter = at
+					rec.setIssue(IssuePlayFailed, at)
+				}
+				return true
+			}
 			corroborated := rec.Plays.ConsecutiveFail >= 2 ||
 				(rec.State == StateBroken && rec.Layer == LayerL0 && at.Before(rec.RecheckAfter)) ||
 				(o.Stage == StageFrame && rec.l1Negative())
@@ -1432,7 +1493,7 @@ func outcomeMutation(o Outcome, count, contentAddressed, renderConclusive bool, 
 			if o.Stage == StageDetect {
 				status, _ = strconv.Atoi(o.Code)
 			}
-			rec.Category = playCategory(reason, status, contentAddressed)
+			rec.Category = playCategory(reason, status, false)
 			rec.HTTPStatus = status
 			rec.CheckedAt = at
 			rec.RecheckAfter = at.Add(brokenRecheck(rec.ConsecutiveBroken))

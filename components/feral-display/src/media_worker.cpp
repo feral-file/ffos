@@ -98,7 +98,8 @@ class Worker {
       ff::require(value,"media_backend","Cannot read the configured video scaler");
       default_scalers_.emplace_back(value);mpv_free(value);
     }
-    mpv_request_log_messages(player_,"warn");
+    // Only verbose lines name the reply's media type (web_page_reply).
+    mpv_request_log_messages(player_,"v");
     for(auto name:{"time-pos","duration","seekable","hwdec-current","video-codec","frame-drop-count","decoder-frame-drop-count","eof-reached",
                    "video-params/w","video-params/h","video-out-params/w","video-out-params/h","video-params/dw","video-params/dh","video-params/rotate","video-params/pixelformat","current-ao","audio-params/samplerate","audio-params/channel-count","pause","volume","mute"})
       check(mpv_observe_property(player_,0,name,MPV_FORMAT_NODE),"observe media");
@@ -180,8 +181,10 @@ class Worker {
           auto* hook=static_cast<mpv_event_hook*>(event->data);
           inspect_raster_header(hook->id);
         }
-        if(event->event_id==MPV_EVENT_LOG_MESSAGE){
-          auto log=static_cast<mpv_event_log_message*>(event->data);std::string text=log->text;
+        auto log=event->event_id==MPV_EVENT_LOG_MESSAGE?static_cast<mpv_event_log_message*>(event->data):nullptr;
+        if(log&&ff::web_page_reply(log->text))web_page_=true;
+        if(log&&log->log_level<=MPV_LOG_LEVEL_WARN){
+          std::string text=log->text;
           for(size_t at=text.find("http");at!=std::string::npos;at=text.find("http",at+4)){auto query=text.find('?',at),end=text.find_first_of(" \t\r\n",at);if(query!=std::string::npos&&(end==std::string::npos||query<end))text.replace(query,(end==std::string::npos?text.size():end)-query,"?<redacted>");}
           if(std::string(log->level)=="error")last_error_=text.substr(0,384);
           if(auto status=ff::refused_status(text);!status.empty())refused_status_=status;
@@ -196,8 +199,9 @@ class Worker {
             // Only these two are the source's doing. A decoder that does not
             // start can be this device's memory or hardware, a load that got
             // no refusal can be its network, and so can bytes that stopped
-            // before the format was recognized.
-            if(end->error==MPV_ERROR_UNKNOWN_FORMAT&&!transfer_trouble_)failure["stage"]="decode";
+            // before the format was recognized. A web page in place of the
+            // media may be a captive portal's.
+            if(end->error==MPV_ERROR_UNKNOWN_FORMAT&&!transfer_trouble_&&!web_page_)failure["stage"]="decode";
             if(end->error==MPV_ERROR_LOADING_FAILED&&!refused_status_.empty()){failure["stage"]="detect";failure["code"]=refused_status_;}
             ff::send_media(channel,failure);
           }
@@ -428,6 +432,7 @@ class Worker {
   bool direct() const { return feedback_ && !leaving_direct_; }
   std::string last_error_, refused_status_;
   bool transfer_trouble_=false;
+  bool web_page_=false;
   int cached_fd_=-1;
   int width_=0,height_=0;GLuint texture_=0,fbo_=0;
   int pending_width_=0,pending_height_=0;

@@ -505,18 +505,23 @@ std::vector<int> Playback::play_order(const Json& state) const {
   if (state["shuffle"] == false || order.size() != count) { order.resize(count); std::iota(order.begin(), order.end(), 0); }
   return order;
 }
-int Playback::landing(int index, const Json& state) const {
+int Playback::landing(int index, const Json& state, bool backward) const {
   const auto& items = doc(state["playlist"])["items"];
   // While a refresh waits for its activation the old list only supplies the
   // held frame; its other items are not eligible.
   if (broken_sources_.empty() || !broken(items[index]) || waiting_for_refresh_activation() || !passes_broken(items, state)) return index;
   const auto order = play_order(state);
-  const auto from = static_cast<size_t>(std::find(order.begin(), order.end(), index) - order.begin());
-  for (size_t n = 1; n < order.size(); ++n) {
-    if (from + n >= order.size() && state["loop"] == "none") break;
-    const int candidate = order[(from + n) % order.size()];
-    if (allowed(items[candidate], state) && !broken(items[candidate])) return candidate;
-  }
+  const int count = static_cast<int>(order.size());
+  const int from = static_cast<int>(std::find(order.begin(), order.end(), index) - order.begin());
+  // Backward first when asked, then forward: with nothing playable behind the
+  // target, the work the move came from is the nearest one.
+  for (int step = backward ? -1 : 1; step <= 1; step += 2)
+    for (int n = 1; n < count; ++n) {
+      const int at = from + step * n;
+      if ((at < 0 || at >= count) && state["loop"] == "none") break;
+      const int candidate = order[(at + count) % count];
+      if (allowed(items[candidate], state) && !broken(items[candidate])) return candidate;
+    }
   return index;
 }
 Json Playback::skipped_indices() const {
@@ -1200,7 +1205,16 @@ Json Playback::dispatch(std::string_view method, const Json& p) {
     const auto is_on_screen = [&] { return !was_offline_capture && state_["stopped"] == false && showing(index) && selected_->cast_id == cast_id_; };
     bool on_screen = is_on_screen();
     // A move onto a broken work can land back on the one showing.
-    if (!on_screen) { index = landing(index, next); on_screen = is_on_screen(); }
+    // Previous arrives as a move to the item just before the current one, so
+    // it passes over broken works backward. In a list of two, where that is
+    // also the next item, both directions reach the same work.
+    if (!on_screen) {
+      const auto order = play_order(next);
+      const auto at = std::find(order.begin(), order.end(), index);
+      const bool backward = (at + 1 == order.end() ? order.front() : *(at + 1)) == next["index"];
+      index = landing(index, next, backward);
+      on_screen = is_on_screen();
+    }
     next["index"] = index; next["stopped"] = false; reselection = was_offline_capture || !on_screen;
     if (on_screen) offline_slot_started_at_ = pause_at_ = now_;
   } else if (method == "playback.refresh") { fields(p, {}); require(selected_.has_value(), "no_artwork", "No active artwork to refresh"); reselection = true; }
@@ -1549,7 +1563,9 @@ void Playback::advance(bool skipping_failure, bool source_ended) {
   size_t pos = it == order.end() ? 0 : static_cast<size_t>(it - order.begin());
   for (size_t n = 0; n < order.size(); ++n) {
     if (skipping_failure || state_["loop"] != "one") {
-      if (pos + 1 == order.size() && state_["loop"] == "none") break;
+      // Repeat off ends here, unless a failure would leave the wall empty:
+      // then a work from before this one is better than none.
+      if (pos + 1 == order.size() && state_["loop"] == "none" && !(skipping_failure && !presented_)) break;
       pos = (pos + 1) % order.size();
     }
     if(skipping_failure && exhausted_items_.contains(order[pos]))continue;
