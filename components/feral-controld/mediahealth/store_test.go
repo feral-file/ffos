@@ -160,10 +160,10 @@ func TestStore_ApplyOutcome_DetectStatusCategories(t *testing.T) {
 	}
 }
 
-// Earlier releases concluded render_exhausted from a status that could belong
-// to another work, counted a 429, and believed one gateway about content that
-// others may serve. None of these survives an upgrade.
-func TestStore_OpenWithdrawsPlayVerdictsWithoutEvidence(t *testing.T) {
+// Earlier releases counted plays that name no fault of the work, and a record
+// does not say which. None of their play evidence survives an upgrade; a probe's
+// verdict and this release's own plays do.
+func TestStore_OpenForgetsThePlaysOfEarlierReleases(t *testing.T) {
 	clock := &testClock{t: time.Date(2026, 11, 4, 10, 0, 0, 0, time.UTC)}
 	path := filepath.Join(t.TempDir(), "mh", "store.db")
 	open := func() *Store {
@@ -171,96 +171,57 @@ func TestStore_OpenWithdrawsPlayVerdictsWithoutEvidence(t *testing.T) {
 		require.NoError(t, err)
 		return s
 	}
-	s := open()
-	const exhausted, limited, gone = "https://o/exhausted", "https://o/limited", "https://o/gone"
-	const refused, unreachable = oldCID + "/refused", oldCID + "/dead"
-	for _, src := range []string{exhausted, limited, gone} {
-		for range 2 {
-			_, err := s.ApplyOutcome(Outcome{Source: src, Kind: OutcomeFail, Stage: StageDetect, Code: "404"}, true)
-			require.NoError(t, err)
-		}
+	fail := func(s *Store, src string) *Record {
+		rec, err := s.ApplyOutcome(Outcome{Source: src, Kind: OutcomeFail, Stage: StageDetect, Code: "403"}, true)
+		require.NoError(t, err)
+		return rec
 	}
-	old := func(src string, change func(*Record)) {
-		_, err := s.update(src, func(rec *Record, _ bool) bool { change(rec); return true })
+	const played, rendered, once, dead = "https://o/played", "https://o/rendered", "https://o/once", "https://o/dead"
+	s := open()
+	for _, src := range []string{played, played, rendered, rendered, once, dead, dead} {
+		fail(s, src)
+	}
+	for src, layer := range map[string]Layer{rendered: LayerL1, dead: LayerL0} {
+		_, err := s.update(src, func(rec *Record, _ bool) bool { rec.Layer = layer; return true })
 		require.NoError(t, err)
 	}
-	old(exhausted, func(rec *Record) {
-		rec.Reason, rec.HTTPStatus, rec.Plays.RunFail.Stage = ReasonRenderExhausted, 0, "inferred"
-		rec.ConsecutiveBroken, rec.RecheckAfter = BrokenBackoffAfter, clock.Now().Add(RecheckBrokenBackoff)
-	})
-	old(limited, func(rec *Record) { rec.HTTPStatus = 429 })
-	for src, layer := range map[string]Layer{refused: LayerPlay, unreachable: LayerL0} {
-		old(src, func(rec *Record) {
-			rec.State, rec.Layer, rec.Reason, rec.HTTPStatus = StateBroken, layer, ReasonRenderDetect, 404
-			rec.CheckedAt, rec.RecheckAfter = clock.Now(), clock.Now().Add(RecheckBroken)
-			rec.Plays.ConsecutiveFail, rec.Plays.RunFail = 2, &PlayFailure{Stage: StageDetect, Code: "404"}
-			if layer == LayerL0 {
-				rec.Reason = ReasonHTTPStatus
-			}
-		})
-	}
+	broken, err := s.Broken(clock.Now())
+	require.NoError(t, err)
+	require.ElementsMatch(t, []string{played, rendered, dead}, broken)
+	require.NoError(t, s.db.Update(func(tx *bolt.Tx) error { return tx.Bucket(bucketMeta).Delete(metaPlaysKey) }))
 	require.NoError(t, s.Close())
 
 	clock.Advance(time.Minute)
 	s = open()
-	defer func() { _ = s.Close() }()
-	broken, err := s.Broken(clock.Now())
+	broken, err = s.Broken(clock.Now())
 	require.NoError(t, err)
-	assert.ElementsMatch(t, []string{gone, unreachable}, broken, "a real verdict stands")
-	due, err := s.Due(clock.Now(), 10, nil)
+	assert.Equal(t, []string{dead}, broken, "a probe's verdict stands")
+	due, err := s.Due(clock.Now(), 10, func(src string) bool { return src == once })
 	require.NoError(t, err)
-	assert.ElementsMatch(t, []string{exhausted, limited, refused}, due)
-	rec, err := s.Get(exhausted)
+	assert.ElementsMatch(t, []string{played, rendered}, due)
+	rec, err := s.Get(played)
 	require.NoError(t, err)
 	assert.Empty(t, rec.State, "the app shows it as not yet known")
 	assert.Empty(t, rec.Category)
+	assert.Empty(t, fail(s, once).State, "one old failure corroborates nothing")
 
-	// The next probe settles it, and leaves one index entry behind.
-	_, err = s.ApplyProbe(exhausted, ProbeResult{Verdict: VerdictAlive, Status: 200})
+	// The next probe settles one, and leaves one index entry behind.
+	_, err = s.ApplyProbe(rendered, ProbeResult{Verdict: VerdictAlive, Status: 200})
 	require.NoError(t, err)
-	due, err = s.Due(clock.Now().Add(RecheckOK-time.Minute), 10, func(src string) bool { return src != exhausted })
+	due, err = s.Due(clock.Now().Add(RecheckOK-time.Minute), 10, func(src string) bool { return src != rendered })
 	require.NoError(t, err)
 	assert.Empty(t, due)
-}
 
-const oldCID = "https://ipfs.io/ipfs/bafybeigdyrzt5sfp7udm7hu76uh7y26nf3efuylqabf3oclgtqy55fbzdi"
-
-// A run that an earlier release opened on a failure that does not count now is
-// not a play the next real failure can corroborate.
-func TestStore_OpenEndsRunsWithoutEvidence(t *testing.T) {
-	clock := &testClock{t: time.Date(2026, 11, 4, 10, 0, 0, 0, time.UTC)}
-	for name, tc := range map[string]struct {
-		src  string
-		run  PlayFailure
-		want int
-	}{
-		"inferred":            {"https://o/a", PlayFailure{Stage: "inferred"}, 1},
-		"rate limited":        {"https://o/a", PlayFailure{Stage: StageDetect, Code: "429"}, 1},
-		"one gateway refused": {oldCID, PlayFailure{Stage: StageDetect, Code: "404"}, 1},
-		"refused":             {"https://o/a", PlayFailure{Stage: StageDetect, Code: "403"}, 2},
-		"undecodable":         {oldCID, PlayFailure{Stage: StageDecode}, 2},
-	} {
-		t.Run(name, func(t *testing.T) {
-			path := filepath.Join(t.TempDir(), "mh", "store.db")
-			s, err := Open(path, Options{Now: clock.Now, Logger: zap.NewNop()})
-			require.NoError(t, err)
-			run := tc.run
-			_, err = s.update(tc.src, func(rec *Record, _ bool) bool {
-				rec.Plays.ConsecutiveFail, rec.Plays.RunFail = 1, &run
-				return true
-			})
-			require.NoError(t, err)
-			require.NoError(t, s.Close())
-
-			s, err = Open(path, Options{Now: clock.Now, Logger: zap.NewNop()})
-			require.NoError(t, err)
-			defer func() { _ = s.Close() }()
-			rec, err := s.ApplyOutcome(Outcome{Source: tc.src, Kind: OutcomeFail, Stage: StageDecode}, true)
-			require.NoError(t, err)
-			assert.Equal(t, tc.want, rec.Plays.ConsecutiveFail)
-			assert.Equal(t, tc.want == 2, rec.State == StateBroken)
-		})
-	}
+	// It happens once: what this release counts survives a restart.
+	fail(s, played)
+	assert.Equal(t, StateBroken, fail(s, played).State)
+	require.NoError(t, s.Close())
+	s = open()
+	defer func() { _ = s.Close() }()
+	broken, err = s.Broken(clock.Now())
+	require.NoError(t, err)
+	assert.ElementsMatch(t, []string{dead, played}, broken)
+	assert.Equal(t, StateBroken, fail(s, once).State)
 }
 
 func TestStore_ApplyOutcome_DeviceFailuresNeverConclude(t *testing.T) {

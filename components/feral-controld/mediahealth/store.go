@@ -127,6 +127,9 @@ var (
 	// with a fallback are mirrored in memory (Store.servedBy).
 	bucketServedBy = []byte("servedBy")
 	metaSchemaKey  = []byte("schema")
+	// metaPlaysKey marks a store whose plays were all counted by this release's
+	// rules (forgetOldPlays).
+	metaPlaysKey = []byte("plays")
 )
 
 // schemaVersion is the bucket layout version, distinct from recordVersion.
@@ -200,7 +203,7 @@ func openStore(path string, opts Options) (*Store, error) {
 		err = s.loadServedBy()
 	}
 	if err == nil {
-		err = s.withdrawPlayVerdicts()
+		err = s.forgetOldPlays()
 	}
 	if err == nil {
 		err = s.loadBroken()
@@ -350,23 +353,23 @@ func (s *Store) put(tx *bolt.Tx, prev, rec *Record) error {
 	return s.indexServedBy(tx, prev, rec)
 }
 
-// withdrawPlayVerdicts forgets, at Open, what earlier releases concluded from
-// plays on evidence that names no fault of the work: render_exhausted, which
-// was inferred from a status that could belong to another work; a 429, which is
-// a temporary limit; and one gateway's refusal of content-addressed work. The
-// verdict goes, and the source reads unknown and is due now; so does an open
-// failure run, which would otherwise corroborate the next failure. This
-// release records none of these, so nothing of its own is ever withdrawn.
-func (s *Store) withdrawPlayVerdicts() error {
-	withdrawn := 0
+// forgetOldPlays drops, once per store, every verdict and open failure run that
+// earlier releases built from plays. They counted failures that name no fault of
+// the work (a status that could belong to another work, a 429, one gateway's
+// refusal of content-addressed work), and a record does not say which of its
+// plays were those. The source reads unknown and is due now, so a probe settles
+// it or two plays do. What a probe concluded (L0) stands.
+func (s *Store) forgetOldPlays() error {
+	forgotten := 0
 	err := s.db.Update(func(tx *bolt.Tx) error {
+		meta := tx.Bucket(bucketMeta)
+		if meta.Get(metaPlaysKey) != nil {
+			return nil
+		}
 		var found []*Record
 		err := tx.Bucket(bucketItems).ForEach(func(_, v []byte) error {
-			// Most records hold neither, and are not decoded.
-			if !bytes.Contains(v, []byte(`"state":"`+string(StateBroken)+`"`)) && !bytes.Contains(v, []byte(`"consecutiveFail":`)) {
-				return nil
-			}
-			if rec, derr := s.decode(v); derr == nil && (s.baselessVerdict(rec) || s.baselessRun(rec)) {
+			if rec, derr := s.decode(v); derr == nil &&
+				(rec.Plays.ConsecutiveFail > 0 || rec.State == StateBroken && rec.Layer != LayerL0) {
 				found = append(found, rec)
 			}
 			return nil
@@ -377,8 +380,8 @@ func (s *Store) withdrawPlayVerdicts() error {
 		for _, prev := range found {
 			rec := *prev
 			rec.Plays.ConsecutiveFail, rec.Plays.RunFail = 0, nil
-			if s.baselessVerdict(prev) {
-				withdrawn++
+			if rec.State == StateBroken && rec.Layer != LayerL0 {
+				forgotten++
 				rec.State, rec.Layer, rec.Category, rec.Reason = "", "", "", ""
 				rec.HTTPStatus, rec.ConsecutiveBroken = 0, 0
 				rec.CheckedAt, rec.RecheckAfter, rec.RetryAfter = time.Time{}, time.Time{}, time.Time{}
@@ -387,24 +390,12 @@ func (s *Store) withdrawPlayVerdicts() error {
 				return err
 			}
 		}
-		return nil
+		return meta.Put(metaPlaysKey, []byte("1"))
 	})
-	if err == nil && withdrawn > 0 {
-		s.logger.Info("media health: play verdicts without evidence were withdrawn", zap.Int("sources", withdrawn))
+	if err == nil && forgotten > 0 {
+		s.logger.Info("media health: play verdicts of earlier releases were withdrawn", zap.Int("sources", forgotten))
 	}
 	return err
-}
-
-func (s *Store) baselessVerdict(rec *Record) bool {
-	return rec.State == StateBroken && rec.Layer == LayerPlay &&
-		(rec.Reason == ReasonRenderExhausted || rec.HTTPStatus == 429 ||
-			rec.Reason == ReasonRenderDetect && s.contentAddressed(rec.Source))
-}
-
-func (s *Store) baselessRun(rec *Record) bool {
-	f := rec.Plays.RunFail
-	return rec.Plays.ConsecutiveFail > 0 && f != nil && (reasonForStage(f.Stage) == "" ||
-		f.Stage == StageDetect && (f.Code == "429" || s.contentAddressed(rec.Source)))
 }
 
 // loadBroken fills brokenSources at Open. Most records are not broken, so
