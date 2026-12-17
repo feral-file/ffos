@@ -12,3 +12,8 @@ packages/*/*.pkg.tar.zst
 packages/*/*.pkg.tar.zst.sig
 packages/*/*.tar.xz
 packages/*/*.tar.xz.sign
+
+.DS_Store
+._*
+# Python bytecode (py_compile or a local run of a user script)
+__pycache__/

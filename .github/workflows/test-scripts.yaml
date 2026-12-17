@@ -1,0 +1,114 @@
+name: Test startup contract scripts
+
+on:
+  push:
+    branches: [release, develop]
+    paths:
+      - 'Makefile'
+      - 'scripts/test-headless-startup-contract.sh'
+      - 'scripts/test-enable-wake-on-lan.sh'
+      - 'scripts/test-wifi-reading.sh'
+      - 'scripts/test-unit-checks.sh'
+      - 'scripts/test-display-check.sh'
+      - 'scripts/test-ff1-burnin.sh'
+      - 'scripts/testdata/**'
+      - 'scripts/agent-iso-build-guard.sh'
+      - 'scripts/test-agent-iso-build-guard.sh'
+      - 'scripts/agent-branch-flow-guard.sh'
+      - 'scripts/test-agent-branch-flow-guard.sh'
+      - 'scripts/*post-release-health-check.py'
+      - 'docs/examples/post-release-health-check.json'
+      - '.cursor/rules/branch-flow-policy.mdc'
+      - '.claude/settings.json'
+      - '.codex/hooks.json'
+      - '.cursor/hooks.json'
+      - '.gemini/settings.json'
+      - '.opencode/plugins/**'
+      - 'AGENTS.md'
+      - 'CLAUDE.md'
+      - 'GEMINI.md'
+      - '.cursor/rules/release-iso-build-policy.mdc'
+      - 'components/feral-controld/setupui/**'
+      - 'users/feralfile/scripts/**'
+      - 'users/feralfile/display-check/**'
+      - 'users/feralfile/burnin/**'
+      - 'users/feralfile/.start-services.sh'
+      - 'users/feralfile/.file_permissions.sh'
+      - 'users/feralfile/systemd-services/**'
+      - '.github/workflows/test-scripts.yaml'
+  pull_request:
+    paths:
+      - 'Makefile'
+      - 'scripts/test-headless-startup-contract.sh'
+      - 'scripts/test-enable-wake-on-lan.sh'
+      - 'scripts/test-wifi-reading.sh'
+      - 'scripts/test-unit-checks.sh'
+      - 'scripts/test-display-check.sh'
+      - 'scripts/test-ff1-burnin.sh'
+      - 'scripts/testdata/**'
+      - 'scripts/agent-iso-build-guard.sh'
+      - 'scripts/test-agent-iso-build-guard.sh'
+      - 'scripts/agent-branch-flow-guard.sh'
+      - 'scripts/test-agent-branch-flow-guard.sh'
+      - 'scripts/*post-release-health-check.py'
+      - 'docs/examples/post-release-health-check.json'
+      - '.cursor/rules/branch-flow-policy.mdc'
+      - '.claude/settings.json'
+      - '.codex/hooks.json'
+      - '.cursor/hooks.json'
+      - '.gemini/settings.json'
+      - '.opencode/plugins/**'
+      - 'AGENTS.md'
+      - 'CLAUDE.md'
+      - 'GEMINI.md'
+      - '.cursor/rules/release-iso-build-policy.mdc'
+      - 'components/feral-controld/setupui/**'
+      - 'users/feralfile/scripts/**'
+      - 'users/feralfile/display-check/**'
+      - 'users/feralfile/burnin/**'
+      - 'users/feralfile/.start-services.sh'
+      - 'users/feralfile/.file_permissions.sh'
+      - 'users/feralfile/systemd-services/**'
+      - '.github/workflows/test-scripts.yaml'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: test-scripts-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    name: Test startup contract scripts
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      # The serve-player test's real-binary section is the only end-to-end
+      # verification that darkhttpd emits Cache-Control: no-cache on 404s —
+      # the live-swap negative-cache mitigation from #234. Build the same
+      # version the image ships (Arch packages upstream 1.17) pinned by
+      # commit so a moved tag cannot swap the binary under CI, and require
+      # the section to run: without the binary it would silently skip and
+      # the mitigation would be verified by nothing on this path.
+      - name: Build pinned darkhttpd 1.17
+        run: |
+          git clone https://github.com/emikulic/darkhttpd /tmp/darkhttpd
+          git -C /tmp/darkhttpd checkout 3075d35e1d2deb65ed8b079137c4ae1213de4b48 # v1.17
+          make -C /tmp/darkhttpd darkhttpd
+          # Version echo for the build log; the usage dump's exit status is
+          # version-dependent, so keep it out of pipefail's reach.
+          (/tmp/darkhttpd/darkhttpd 2>&1 || true) | head -1
+          echo /tmp/darkhttpd >> "$GITHUB_PATH"
+
+      # wifi-reading.sh is written for the image's gawk (asort, delete of an
+      # array); the runner's default awk is mawk.
+      - name: Install gawk
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends gawk
+
+      - name: Run local verification target
+        run: make verify-scripts
+        env:
+          FF_REQUIRE_REAL_DARKHTTPD: "1"

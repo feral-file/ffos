@@ -14,5 +14,13 @@ Two of its sections are mandatory above all else:
 - "Branch flow guardrail": branch from `develop`, open PRs against `develop`,
   merge only into `develop`.
 
-Build layers are documented in `README.md`, device update and recovery flows
-in `docs/`, and archiso specifics in `.cursor/rules/archiso-development.mdc`.
+Where the detail lives:
+
+- Rules by area: `.cursor/rules/*.mdc`. Read the ones whose `globs` match the
+  files you touch.
+- Sub-agent roles for the Agent tool (`reviewer`, `planner-researcher`,
+  `go-rust-maintainer`): `.codex/agents/`.
+- Per-component instructions: `components/*/AGENTS.md`.
+- Review posture: `prompts/code-review.md`. Execution plans: `PLANS.md`.
+- Build layers: `README.md`. Device update and recovery flows: `docs/`.
+  Archiso specifics: `.cursor/rules/archiso-development.mdc`.

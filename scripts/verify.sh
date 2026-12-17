@@ -395,8 +395,8 @@ done
 # Every workflow_dispatch workflow in this repo publishes to R2 under the
 # dispatch branch's prefix, so every one of them must be named in the guard's
 # workflow regex. Discovered, not hardcoded, so a new dispatchable workflow
-# cannot land unguarded: adding one means adding it to the guard (both repos)
-# and its tests in the same change. verify.yml is the one dispatchable
+# cannot land unguarded: adding one means adding it to the guard and its tests
+# in the same change. verify.yml is the one dispatchable
 # workflow that publishes nothing.
 guard_regex_line="$(grep -E "^guarded_workflow_re=" scripts/agent-iso-build-guard.sh)"
 [[ -n "$guard_regex_line" ]] || {
@@ -408,7 +408,7 @@ while IFS= read -r workflow; do
   stem="${stem%.yml}"; stem="${stem%.yaml}"
   [[ "$stem" == "verify" ]] && continue
   printf '%s' "$guard_regex_line" | grep -Fq "$stem" || {
-    printf '%s is workflow_dispatch-triggered but not listed in guarded_workflow_re in scripts/agent-iso-build-guard.sh (and its ffos-user lockstep copy)\n' "$workflow" >&2
+    printf '%s is workflow_dispatch-triggered but not listed in guarded_workflow_re in scripts/agent-iso-build-guard.sh\n' "$workflow" >&2
     exit 1
   }
 done < <(grep -lE '^[[:space:]]+workflow_dispatch:' .github/workflows/*.yml .github/workflows/*.yaml | sort)
@@ -672,7 +672,10 @@ log "Checking the factory ISO and the soak test stay deleted"
 }
 # The historical-tag workflow may only delete the retired files.
 tag_cleanup='.github/workflows/build-image-from-tags.yml:          rm -f /build/archiso-ff1/{efiboot/loader/entries/archiso-x86_64-linux-soak-test.conf,airootfs/usr/local/bin/websocat,airootfs/etc/sudoers.d/soaktest}'
-if grep -rHE 'soaktest|soak-test|websocat|factory_check|factory-check\.sh|display-check\.sh|kmscon' archiso-ff1 .github/workflows | grep -Fvx -- "$tag_cleanup"; then
+# scripts/test-display-check.sh tests the display check that runs on an
+# installed device (users/feralfile/scripts); its name in test-scripts.yaml's
+# path filter is not the factory ISO coming back.
+if grep -rHE 'soaktest|soak-test|websocat|factory_check|factory-check\.sh|display-check\.sh|kmscon' archiso-ff1 .github/workflows | grep -Fvx -- "$tag_cleanup" | grep -Fv -- "- 'scripts/test-display-check.sh'"; then
   printf 'the factory ISO / soak test are deleted; the lines above bring a piece back\n' >&2
   exit 1
 fi
