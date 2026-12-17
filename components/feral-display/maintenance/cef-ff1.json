@@ -1,0 +1,8 @@
+{
+  "version": "158.0.7+g8900448+chromium-158.0.8127.108",
+  "platform": "linux64",
+  "archive": "cef_binary_158.0.7+g8900448+chromium-158.0.8127.108_linux64_minimal.tar.bz2",
+  "file": "cef.tar.bz2",
+  "url": "https://github.com/feral-file/ff-display-cef/releases/download/cef-158.0.7/cef_binary_158.0.7+g8900448+chromium-158.0.8127.108_linux64_minimal.tar.bz2",
+  "sha256": "db90a205c594620653dea758299f2914ad9e3e580a0d794c94da7be7bf552757"
+}

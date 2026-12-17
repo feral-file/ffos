@@ -1,0 +1,5 @@
+[Unit]
+Description=Native player command socket is ready
+# Legacy unit name retained for diagnostics/rollback; this target pulls in no
+# services. The kiosk starts it after hello + health.get. The kiosk
+# stops it on exit. Controld and watchdog run independently on headless devices.

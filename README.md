@@ -1,5 +1,15 @@
 # FFOS - Arch Linux ISO Build Repository
 
+[![Code Coverage](https://img.shields.io/codecov/c/github/feral-file/ffos/develop?label=code%20coverage&logo=codecov)](https://codecov.io/gh/feral-file/ffos)
+
+| Component              | Build Status                                                                                                                                                                                                                           | Lint Status                                                                                                                                                                                                                          | Code Coverage                                                                                                                                                                       |
+| ---------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| **feral-controld**     | [![Build](https://img.shields.io/github/actions/workflow/status/feral-file/ffos/test-controld.yaml?branch=develop&label=build&logo=github)](https://github.com/feral-file/ffos/actions/workflows/test-controld.yaml)         | [![Lint](https://img.shields.io/github/actions/workflow/status/feral-file/ffos/lint-controld.yaml?branch=develop&label=lint&logo=github)](https://github.com/feral-file/ffos/actions/workflows/lint-controld.yaml)         | [![Coverage](https://img.shields.io/codecov/c/github/feral-file/ffos/develop?flag=feral-controld&label=coverage&logo=codecov)](https://codecov.io/gh/feral-file/ffos)     |
+| **feral-sys-monitord** | [![Build](https://img.shields.io/github/actions/workflow/status/feral-file/ffos/test-sys-monitord.yaml?branch=develop&label=build&logo=github)](https://github.com/feral-file/ffos/actions/workflows/test-sys-monitord.yaml) | [![Lint](https://img.shields.io/github/actions/workflow/status/feral-file/ffos/lint-sys-monitord.yaml?branch=develop&label=lint&logo=github)](https://github.com/feral-file/ffos/actions/workflows/lint-sys-monitord.yaml) | [![Coverage](https://img.shields.io/codecov/c/github/feral-file/ffos/develop?flag=feral-sys-monitord&label=coverage&logo=codecov)](https://codecov.io/gh/feral-file/ffos) |
+| **feral-watchdog**     | [![Build](https://img.shields.io/github/actions/workflow/status/feral-file/ffos/test-watchdog.yaml?branch=develop&label=build&logo=github)](https://github.com/feral-file/ffos/actions/workflows/test-watchdog.yaml)         | [![Lint](https://img.shields.io/github/actions/workflow/status/feral-file/ffos/lint-watchdog.yaml?branch=develop&label=lint&logo=github)](https://github.com/feral-file/ffos/actions/workflows/lint-watchdog.yaml)         | [![Coverage](https://img.shields.io/codecov/c/github/feral-file/ffos/develop?flag=feral-watchdog&label=coverage&logo=codecov)](https://codecov.io/gh/feral-file/ffos)     |
+
+`components/` and `users/` were the `ffos-user` repository. They were imported here with their history (feral-file/feral-file#3652). Until the image workflows are switched to this checkout, an image build still checks out the `ffos-user` repository; the sections below that describe the two-repository build are true until then.
+
 ## Architecture Overview
 
 FFOS is the centralized build repository responsible for creating FFOS images. It orchestrates the entire build process by coordinating with the ffos-user repository for components and user data.
@@ -223,6 +233,16 @@ This workflow is intended for fast repository configuration validation. Release/
 | --- | --- | --- |
 | `verify.yml` | `pull_request`, selected `push` branches, `workflow_dispatch` | Non-mutating repository verification shared with `make verify`. |
 
+### Component checks
+
+| Workflow | Trigger | Purpose |
+| --- | --- | --- |
+| `lint-controld.yaml`, `lint-sys-monitord.yaml`, `lint-watchdog.yaml` | `pull_request`, `push` on matching paths | `go vet`, `golangci-lint` on new code, `gofmt` for one Go service. |
+| `test-controld.yaml`, `test-sys-monitord.yaml`, `test-watchdog.yaml` | `pull_request` on matching paths, `workflow_call` | `go test -race` for one Go service; uploads coverage when called by `testing.yaml`. |
+| `testing.yaml` | `push` to `develop` | Runs the three test workflows and uploads coverage to Codecov. |
+| `test-scripts.yaml` | `pull_request`, `push` on matching paths | `make verify-scripts`: the shell contracts for `users/**` and the agent guards. |
+| `build-player.yaml` | `pull_request`, `push` on matching paths | Builds and tests the `feral-display` runtime and uploads it as an artifact. Not dispatchable: every dispatchable workflow here must be listed in the agent guard. |
+
 ### Full image builds
 
 | Workflow | Trigger | Purpose |
@@ -241,3 +261,90 @@ This workflow is intended for fast repository configuration validation. Release/
 | `pacman-repo.yaml` | `workflow_call` | Download packages from R2, rebuild/sign the pacman DB, and upload the DB files. |
 | `permission-check.yaml` | `workflow_call` | Restrict privileged staging/release workflow runs to repository admins. |
 | `resolve-container.yaml` | `workflow_call` | Resolve the Arch Linux container image for a requested pacman snapshot. |
+
+## Components and user session
+
+### Service components
+
+#### 1. Connectivity, Command, and Setup Layer (`feral-controld`)
+
+- **Purpose**: Manages device connectivity and command routing, and owns the full device-setup domain merged from the former `feral-setupd` (SoftAP provisioning, captive portal, OTA gate, on-screen setup narration, claiming, factory reset, log upload, LAN hub)
+- **Language**: Go
+- **Dependencies**: WebSocket, HTTP, CDP, NetworkManager (`nmcli`)
+- **Build Output**: `feral-controld-{version}-x86_64.pkg.tar.zst`
+
+#### 2. Monitoring Layer
+
+- **feral-sys-monitord**: System resource monitoring
+- **feral-watchdog**: System watchdog and recovery
+
+#### 3. UI Layer
+
+- **feral-display** renders artwork, title cards, and device UI.
+- **player-wrapper-ui** contains the legacy browser wrapper.
+
+`chromium-kiosk.service` starts `feral-display` under Cage through `users/feralfile/scripts/start-kiosk.sh`. CEF handles web artwork and libmpv handles standalone media. The player socket and persisted playback state keep their existing paths across upgrades.
+
+### User session
+
+#### feralfile User
+
+```
+users/feralfile/
+├── scripts/                      # System scripts
+│   ├── start-kiosk.sh           # Kiosk mode startup
+│   ├── feral-updater.sh         # System update
+│   ├── log-rotation.sh          # Log management
+│   └── ...
+├── .config/                      # Application configs
+│   ├── systemd/user/             # Systemd services
+│   │   ├── feral-sys-monitord.service
+│   │   ├── feral-controld.service
+│   │   ├── chromium-kiosk.service
+│   │   └── ...
+│   ├── controld.json            # Connection daemon config
+│   └── watchdog.json            # Watchdog config
+└── .bash_profile                # Shell environment
+```
+
+### Component verification
+
+After an app or FFOS release, follow the [post-release device health check](docs/post-release-health-check.md) to record Daily, thumbnail, and cast results from two house FF1s and one partner FF1.
+
+`make verify` also runs the component checks that CI calls:
+
+- Go components: `go mod download`, `go vet ./...`, `golangci-lint run ./...`, `gofmt -s -l .`, and `go test -v` for `feral-controld`, `feral-sys-monitord`, and `feral-watchdog`.
+- Startup contract smoke test: `scripts/test-headless-startup-contract.sh` checks the display session and daemon startup contracts.
+
+Local prerequisites are Go 1.26.0 or compatible for `feral-controld`, Go 1.23.5 or compatible for the other Go components, and `golangci-lint` v2.13.2. Earlier linter releases cannot read Go 1.26 export data. `feral-controld` uses Go 1.26.0 because its mint-pairing handoff minter dependency declares Go 1.26.
+
+After the recovery daemon is submitted at user-session startup, the
+timeout-bounded `enable-wake-on-lan.service` persists magic-packet wake on
+every NetworkManager Ethernet profile and arms supported wired interfaces with
+`ethtool`. It runs asynchronously; unsupported, absent, or wedged adapters
+cannot block the rest of FF OS startup.
+
+Focused local targets are available when working on one component:
+
+```bash
+make verify-feral-controld
+make verify-feral-sys-monitord
+make verify-feral-watchdog
+```
+
+The startup contract checks the installed `feral-display` executable and its session script.
+
+### Sync components to a device (dev)
+
+Use the component sync helpers to push local changes to an FF1 over SSH (key-based).
+
+```bash
+# Default host + key
+make -C components sync-feral-controld
+
+# Override host or key
+REMOTE_HOST=ff1-03vdu3x1.local REMOTE_KEY=~/.ssh/id_ed25519 make -C components sync-feral-controld
+```
+
+`sync-all` syncs the whole component source tree. Mint-pairing
+handoff uses the native display socket. `feral-display` renders the device QR overlay.

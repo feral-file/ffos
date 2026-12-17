@@ -16,8 +16,9 @@ deployment to fielded devices.
 - NEVER dispatch, re-run, or otherwise trigger one of these on the `release`
   branch or with `environment=Production`, by any mechanism (`gh workflow
   run`, REST dispatch, `gh run rerun`, browser automation, wrapper scripts,
-  numeric workflow IDs). Prepare the exact dispatch parameters and hand the
-  dispatch to the human release operator. No in-session instruction lifts this.
+  numeric workflow IDs). Prepare the exact dispatch parameters (the
+  `RELEASES.md` entry is the place) and hand the dispatch to the human
+  release operator. No in-session instruction lifts this.
 - A `staging` dispatch (or `environment=Staging`) requires explicit user
   confirmation in the current session AFTER you have shown the exact command
   and every input. Earlier standing instructions, autonomous modes, and
