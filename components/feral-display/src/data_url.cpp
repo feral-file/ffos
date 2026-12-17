@@ -28,24 +28,33 @@ bool take_base64(std::string& mime) {
   mime.erase(separator);
   return true;
 }
-// A parameter that could not be sent in a header is ignored, as a browser
-// ignores one it cannot read; the type and the other parameters stand.
-// Built in one pass: the type part can be megabytes of separators.
-void drop_unsendable_parameters(std::string& mime) {
+// The type and its charset, the only parameter a page is affected by. Read as
+// Chromium reads a data: URL: split at every `;`, quotes included, and the first
+// charset that has a value counts. A header parser would read some of these
+// differently, and the rest may not be sendable in one.
+std::string type_and_charset(const std::string& mime) {
+  constexpr std::string_view name = "charset=";
   auto end = std::min(mime.find(';'), mime.size());
-  auto kept = mime.substr(0, end);
+  auto type = mime.substr(0, end);
+  trim(type);
   while (end < mime.size()) {
-    const auto at = end;
-    end = std::min(mime.find(';', at + 1), mime.size());
-    if (std::all_of(mime.begin() + at, mime.begin() + end, [](unsigned char c) { return c >= 0x20 && c < 0x7f; }))
-      kept.append(mime, at, end - at);
+    const auto at = mime.find_first_not_of(' ', end + 1);
+    end = std::min(mime.find(';', end + 1), mime.size());
+    if (at >= end || end - at < name.size() ||
+        !std::equal(name.begin(), name.end(), mime.begin() + at, [](char a, char b) { return a == (b >= 'A' && b <= 'Z' ? b | 0x20 : b); }))
+      continue;
+    auto charset = mime.substr(at + name.size(), end - at - name.size());
+    trim(charset);
+    if (charset.empty()) continue;
+    if (std::all_of(charset.begin(), charset.end(), [](unsigned char c) { return c >= 0x20 && c < 0x7f; }))
+      type += ";charset=" + charset;
+    break;
   }
-  mime = std::move(kept);
+  return type;
 }
 // Anything that is not `type/subtype` is read as US-ASCII text.
 bool valid_mime(const std::string& mime) {
-  auto essence = mime.substr(0, mime.find(';'));
-  trim(essence);
+  const auto essence = mime.substr(0, mime.find(';'));
   const auto slash = essence.find('/');
   const auto token = [](unsigned char c) {
     return (c >= '0' && c <= '9') || ((c | 0x20) >= 'a' && (c | 0x20) <= 'z') ||
@@ -108,7 +117,7 @@ std::optional<DataUrl> parse_data_url(const std::string& source) {
     trim(result.mime);
   }
   if (result.mime.starts_with(';')) result.mime.insert(0, "text/plain");
-  drop_unsendable_parameters(result.mime);
+  result.mime = type_and_charset(result.mime);
   if (!valid_mime(result.mime)) result.mime = "text/plain;charset=US-ASCII";
   return result;
 }

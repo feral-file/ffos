@@ -8,7 +8,7 @@ namespace ff {
 // part of the document and the first `#` ends it. Null when a browser would
 // report a network error: no comma, or a base64 body that is not base64.
 struct DataUrl {
-  std::string mime;  // As declared, parameters included; a valid Content-Type.
+  std::string mime;  // The type and its charset only; a valid Content-Type.
   std::string body;
 };
 std::optional<DataUrl> parse_data_url(const std::string& source);

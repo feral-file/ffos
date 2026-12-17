@@ -29,12 +29,19 @@ int main() {
     expect("data:;charset=utf-8,x", "text/plain;charset=utf-8", "x");
     expect("data:;base64,aGk=", "text/plain;charset=US-ASCII", "hi");
     expect("data:nonsense,x", "text/plain;charset=US-ASCII", "x");
-    // A parameter that cannot be a header is dropped; the type stands.
+    // Only the charset is kept, and it is the one Chromium takes from a data:
+    // URL: the first with a value, whatever quotes surround it.
     expect("data:text/html;name=\xc3\xa9;charset=utf-8,x", "text/html;charset=utf-8", "x");
     expect("data:text/html;charset=utf-8;name=\xc3\xa9;base64,aGk=", "text/html;charset=utf-8", "hi");
+    expect("data:text/html;name=\"a;\xc3\xa9\";charset=utf-8,x", "text/html;charset=utf-8", "x");
+    expect("data:text/html;name=\"a;\xc3\xa9;charset=utf-8,x", "text/html;charset=utf-8", "x");
+    expect("data:text/html; CharSet=big5 ;charset=utf-8,x", "text/html;charset=big5", "x");
+    expect("data:text/html;charset=;charset=utf-8,x", "text/html;charset=utf-8", "x");
+    expect("data:text/html;charset=\xc3\xa9;charset=utf-8,x", "text/html", "x");
+    expect("data:text/html;xcharset=utf-8;charset,x", "text/html", "x");
     expect("data:text/h\xc3\xa9,x", "text/plain;charset=US-ASCII", "x");
     // `base64` counts only as the last parameter.
-    expect("data:text/html;base64;charset=utf-8,aGk=", "text/html;base64;charset=utf-8", "aGk=");
+    expect("data:text/html;base64;charset=utf-8,aGk=", "text/html;charset=utf-8", "aGk=");
     // A `#` ends the document, a `?` and a later comma do not.
     expect("data:text/html,<a href='?a,b'>#top", "text/html", "<a href='?a,b'>");
     expect("data:text/html,a%23b#c", "text/html", "a#b");
@@ -48,7 +55,7 @@ int main() {
       ff::require(!ff::parse_data_url(source), "test", std::string("Must be refused: ") + source);
     // The parser runs on the frame loop, on whatever was cast: its time must
     // grow with the source and no faster. These take milliseconds.
-    for (const std::string unit : {";\x01", ";a", " ;", ";", "%3b", "\n;"}) {
+    for (const std::string unit : {";\x01", ";a", " ;", ";", "%3b", "\n;", ";charset=", "; charset"}) {
       std::string type;
       while (type.size() < 3000000) type += unit;
       const auto started = std::chrono::steady_clock::now();
