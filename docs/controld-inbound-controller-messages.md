@@ -1975,8 +1975,7 @@ Error response:
 Error cases:
 
 - `disabled`: `mintPairing.enabled` is false.
-- `invalid_config`: broker base URL is missing, or mint pairing is enabled
-  without a valid player contract manifest.
+- `invalid_config`: broker base URL is missing.
 - `topic_not_ready`: device has no current relayer topic ID and cannot
   issue display grants (§5.7 of `ff1-control-v1.md`). A device that issues
   display grants pairs without a topic; its approval request and decision
@@ -2003,15 +2002,7 @@ browser name. After an approve decision, it updates the overlay to
 The deployed player must accept `mintPairingDisplay` requests with states
 `pairing_code`, `request_received`, `creating_token`, and `hidden`, and must
 return an application response equivalent to `{"ok": true}` through
-`Runtime.evaluate` when it accepts the display update. When
-`mintPairing.enabled` is true, `feral-controld` validates
-`/opt/feral/feral-player/ffos-player-contract.json` before creating a broker
-channel or sending the first display command. Deployments that enable mint
-pairing should also set `FF_PLAYER_REQUIRE_MINT_PAIRING_CONTRACT=1` for
-`feral-player.service`; in that mode the player service validates the same
-manifest before reporting readiness. Legacy/default player boot does not require
-the manifest so older static bundles can still start when mint pairing is
-disabled.
+`Runtime.evaluate` when it accepts the display update.
 
 When the mint-pairing attempt reaches a terminal state, `feral-controld`
 hides the overlay with `state: "hidden"` so normal artwork playback remains on

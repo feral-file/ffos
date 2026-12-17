@@ -12,7 +12,6 @@ import (
 	"io"
 	"net/http"
 	"net/url"
-	"os"
 	"regexp"
 	"strconv"
 	"strings"
@@ -49,7 +48,6 @@ const (
 	stopCleanupTimeout        = 1500 * time.Millisecond
 	channelCloseTimeout       = 500 * time.Millisecond
 	maxApprovalRequestIDBytes = 16
-	defaultPlayerContractPath = "/opt/feral/feral-player/ffos-player-contract.json"
 
 	approvalCancellationStatus = "cancelled" //nolint:misspell // Wire protocol status is documented with this spelling.
 
@@ -65,13 +63,12 @@ const (
 )
 
 type Options struct {
-	Enabled            bool
-	BrokerBaseURL      string
-	IdleTTL            time.Duration
-	PollInterval       time.Duration
-	ApprovalTimeout    time.Duration
-	RelayerBaseURL     string
-	PlayerContractPath string
+	Enabled         bool
+	BrokerBaseURL   string
+	IdleTTL         time.Duration
+	PollInterval    time.Duration
+	ApprovalTimeout time.Duration
+	RelayerBaseURL  string
 	// ChannelWatchInterval overrides defaultChannelWatchInterval; zero keeps
 	// the default. Not in the config file: it exists for tests.
 	ChannelWatchInterval time.Duration
@@ -88,9 +85,6 @@ func OptionsFromConfig(cfg *config.MintPairingConfig, relayerEndpoint string) Op
 		return opts
 	}
 	opts.Enabled = cfg.Enabled
-	if opts.Enabled {
-		opts.PlayerContractPath = defaultPlayerContractPath
-	}
 	opts.BrokerBaseURL = strings.TrimSpace(cfg.BrokerBaseURL)
 	if cfg.IdleTTLSeconds > 0 {
 		opts.IdleTTL = time.Duration(cfg.IdleTTLSeconds) * time.Second
@@ -770,17 +764,6 @@ func (s *service) startPairing(ctx context.Context, pr overlay.Priority) (any, e
 	}
 	if strings.TrimSpace(s.opts.BrokerBaseURL) == "" {
 		return commandError("invalid_config", "mint pairing broker base URL is not configured", false), nil
-	}
-	if err := validatePlayerContractFile(s.opts.PlayerContractPath); err != nil {
-		s.logger.Warn("Mint pairing player contract validation failed", zap.Error(err), zap.String("path", s.opts.PlayerContractPath))
-		// A read FAILURE (unreadable — boot ordering, an OTA mid-replace of
-		// the player bundle) is transient: report it retryable, not the same
-		// permanent invalid_config a manifest that WAS read but genuinely
-		// lacks mint pairing support gets. See ErrPlayerContractUnreadable.
-		if errors.Is(err, ErrPlayerContractUnreadable) {
-			return commandError("player_contract_unreadable", "mint pairing player contract is not readable yet", true), nil
-		}
-		return commandError("invalid_config", "mint pairing player contract is not valid", false), nil
 	}
 	startGuard := currentTopicGuard()
 	if startGuard.topicID == "" && !s.displayGrantsWired() {
@@ -3077,70 +3060,6 @@ func (s *service) hideSession(active *activePairing) {
 	if err != nil && !errors.Is(err, overlay.ErrNotCurrent) {
 		s.logger.Warn("Failed to clear mint pairing display", zap.Error(err), zap.String("channelID", active.channelID))
 	}
-}
-
-type playerContractManifest struct {
-	Contracts map[string]playerMintPairingDisplayContract `json:"contracts"`
-}
-
-type playerMintPairingDisplayContract struct {
-	Version          int                            `json:"version"`
-	RequestKey       string                         `json:"requestKey"`
-	States           []string                       `json:"states"`
-	AcceptedResponse playerContractAcceptedResponse `json:"acceptedResponse"`
-}
-
-type playerContractAcceptedResponse struct {
-	OK bool `json:"ok"`
-}
-
-// ErrPlayerContractUnreadable marks a validation failure caused by failing to
-// READ the player contract manifest, as opposed to a successfully-read
-// manifest that lacks (or fails) the mintPairingDisplay contract. The two
-// must not be conflated: unreadable is transient (boot ordering, an OTA
-// mid-replace of the player bundle) and the caller should ask again; a
-// manifest that WAS read but is invalid means the connected player's build
-// genuinely does not support mint pairing. Mirrors
-// setupui.ErrPlayerContractUnreadable's identical distinction for the same
-// on-disk manifest.
-var ErrPlayerContractUnreadable = errors.New("player contract unreadable")
-
-func validatePlayerContractFile(path string) error {
-	path = strings.TrimSpace(path)
-	if path == "" {
-		return nil
-	}
-	raw, err := os.ReadFile(path) //nolint:gosec // Production uses the fixed player contract path; tests inject temp files.
-	if err != nil {
-		return fmt.Errorf("%w: %w", ErrPlayerContractUnreadable, err)
-	}
-	var manifest playerContractManifest
-	if err := json.Unmarshal(raw, &manifest); err != nil {
-		return fmt.Errorf("decode player contract: %w", err)
-	}
-	contract, ok := manifest.Contracts["mintPairingDisplay"]
-	if !ok {
-		return errors.New("missing contracts.mintPairingDisplay")
-	}
-	if contract.Version != 1 {
-		return errors.New("contracts.mintPairingDisplay.version must be 1")
-	}
-	if contract.RequestKey != "request" {
-		return errors.New(`contracts.mintPairingDisplay.requestKey must be "request"`)
-	}
-	states := make(map[string]bool, len(contract.States))
-	for _, state := range contract.States {
-		states[state] = true
-	}
-	for _, required := range []string{"pairing_code", "request_received", "creating_token", "hidden"} {
-		if !states[required] {
-			return fmt.Errorf("contracts.mintPairingDisplay.states missing %q", required)
-		}
-	}
-	if !contract.AcceptedResponse.OK {
-		return errors.New("contracts.mintPairingDisplay.acceptedResponse.ok must be true")
-	}
-	return nil
 }
 
 func (s *service) unregisterPending(approvalRequestID string) {

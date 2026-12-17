@@ -55,10 +55,9 @@ func newSharedOverlayService(t *testing.T, starter brokerStarter, cdp *fakeCDP, 
 	t.Cleanup(state.ResetForTesting)
 	s := newService(
 		Options{
-			Enabled:            true,
-			BrokerBaseURL:      "https://broker.example",
-			IdleTTL:            time.Minute,
-			PlayerContractPath: writeValidPlayerContract(t),
+			Enabled:       true,
+			BrokerBaseURL: "https://broker.example",
+			IdleTTL:       time.Minute,
 		},
 		starter,
 		nil,
@@ -213,10 +212,9 @@ func TestAutomaticRefresh_RejectedByClaimQRLogsNoWarning(t *testing.T) {
 	t.Cleanup(state.ResetForTesting)
 	s := newService(
 		Options{
-			Enabled:            true,
-			BrokerBaseURL:      "https://broker.example",
-			IdleTTL:            time.Minute,
-			PlayerContractPath: writeValidPlayerContract(t),
+			Enabled:       true,
+			BrokerBaseURL: "https://broker.example",
+			IdleTTL:       time.Minute,
 		},
 		starter,
 		nil,

@@ -7,8 +7,6 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
-	"os"
-	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
@@ -618,102 +616,17 @@ func TestRelayerHTTPBaseString_NormalizesWebSocketEndpointToOrigin(t *testing.T)
 	}
 }
 
-func TestOptionsFromConfig_SetsDefaultPlayerContractPathWhenEnabled(t *testing.T) {
-	opts := OptionsFromConfig(&config.MintPairingConfig{Enabled: true}, "")
-	assert.Equal(t, defaultPlayerContractPath, opts.PlayerContractPath)
-
-	opts = OptionsFromConfig(&config.MintPairingConfig{}, "")
-	assert.Empty(t, opts.PlayerContractPath)
-}
-
-func TestHandleStartPairingSession_ValidatesPlayerContractBeforeBrokerStart(t *testing.T) {
-	tests := []struct {
-		name      string
-		manifest  string
-		missing   bool
-		wantCode  string
-		wantRetry bool
-	}{
-		{
-			// A missing file IS the unreadable case (§: ErrPlayerContractUnreadable)
-			// — the shape a pairing request during an OTA bundle swap or
-			// boot-ordering race takes — so it must be retryable, not the
-			// permanent invalid_config a genuinely malformed/incomplete
-			// manifest gets.
-			name:      "missing manifest is retryable (unreadable, not invalid)",
-			missing:   true,
-			wantCode:  "player_contract_unreadable",
-			wantRetry: true,
-		},
-		{
-			name:     "malformed json",
-			manifest: `{`,
-			wantCode: "invalid_config",
-		},
-		{
-			name:     "wrong contract path with loose token",
-			manifest: `{"contracts":{"other":{"version":1,"requestKey":"request","states":["pairing_code","request_received","creating_token","hidden"],"acceptedResponse":{"ok":true}}},"loose":"mintPairingDisplay"}`,
-			wantCode: "invalid_config",
-		},
-		{
-			name:     "missing state",
-			manifest: `{"contracts":{"mintPairingDisplay":{"version":1,"requestKey":"request","states":["pairing_code","request_received","creating_token"],"acceptedResponse":{"ok":true}}}}`,
-			wantCode: "invalid_config",
-		},
-		{
-			name:     "wrong accepted response",
-			manifest: `{"contracts":{"mintPairingDisplay":{"version":1,"requestKey":"request","states":["pairing_code","request_received","creating_token","hidden"],"acceptedResponse":{"ok":false}}}}`,
-			wantCode: "invalid_config",
-		},
-	}
-
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			defer state.ResetForTesting()
-			state.GetState().Relayer.TopicID = "topic-1"
-
-			contractPath := filepath.Join(t.TempDir(), "ffos-player-contract.json")
-			if !tt.missing {
-				require.NoError(t, os.WriteFile(contractPath, []byte(tt.manifest), 0o600))
-			}
-			starter := &fakeBrokerStarter{channel: &fakeBrokerChannel{pairingCode: "PAIR-123"}}
-			cdpClient := &fakeCDP{}
-			s := newService(
-				Options{
-					Enabled:            true,
-					BrokerBaseURL:      "https://broker.example",
-					PlayerContractPath: contractPath,
-				},
-				starter,
-				nil,
-				nil, mocks.CommandSender{CDP: cdpClient},
-				wrapper.NewJSON(),
-				zap.NewNop(),
-			).(*service)
-
-			result, err := s.HandleStartPairingSession(context.Background(), nil)
-			require.NoError(t, err)
-			assertCommandError(t, result, tt.wantCode, tt.wantRetry)
-			assert.Equal(t, 0, starter.StartCount())
-			assert.Empty(t, cdpClient.displayRequestsSnapshot())
-		})
-	}
-}
-
-func TestHandleStartPairingSession_AcceptsValidPlayerContract(t *testing.T) {
+// The options come from the config a device ships, so a precondition that no
+// image can meet fails here: pairing once waited for a web-player file that the
+// native image does not have.
+func TestHandleStartPairingSession_StartsWithDeviceConfig(t *testing.T) {
 	defer state.ResetForTesting()
 	state.GetState().Relayer.TopicID = "topic-1"
 
-	contractPath := writeValidPlayerContract(t)
 	starter := &fakeBrokerStarter{channel: &fakeBrokerChannel{pairingCode: "PAIR-123"}}
 	cdpClient := &fakeCDP{}
 	s := newService(
-		Options{
-			Enabled:            true,
-			BrokerBaseURL:      "https://broker.example",
-			IdleTTL:            time.Minute,
-			PlayerContractPath: contractPath,
-		},
+		OptionsFromConfig(&config.MintPairingConfig{Enabled: true, BrokerBaseURL: "https://broker.example"}, ""),
 		starter,
 		nil,
 		nil, mocks.CommandSender{CDP: cdpClient},
@@ -725,7 +638,8 @@ func TestHandleStartPairingSession_AcceptsValidPlayerContract(t *testing.T) {
 
 	result, err := s.HandleStartPairingSession(context.Background(), nil)
 	require.NoError(t, err)
-	resp := result.(startPairingResponse)
+	resp, ok := result.(startPairingResponse)
+	require.True(t, ok, "pairing refused: %v", result)
 	assert.True(t, resp.OK)
 	assert.Equal(t, "started", resp.Status)
 	assert.Equal(t, 1, starter.StartCount())
@@ -4612,13 +4526,6 @@ func requestMatchesDisplay(request map[string]any, state string, pairingCode str
 		return false
 	}
 	return true
-}
-
-func writeValidPlayerContract(t *testing.T) string {
-	t.Helper()
-	path := filepath.Join(t.TempDir(), "ffos-player-contract.json")
-	require.NoError(t, os.WriteFile(path, []byte(`{"contracts":{"mintPairingDisplay":{"version":1,"requestKey":"request","states":["pairing_code","request_received","creating_token","hidden"],"acceptedResponse":{"ok":true}}}}`), 0o600))
-	return path
 }
 
 // --- site-initiated pairing: joinMintPairingChannel ---
