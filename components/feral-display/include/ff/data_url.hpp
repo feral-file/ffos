@@ -20,5 +20,5 @@ std::optional<DataUrl> parse_data_url(const std::string& source);
 std::string work_url(const std::string& origin, const std::string& source);
 // A page's URL as the player status reports it. A fragment can be megabytes,
 // and the status is sent on every poll.
-std::string reported_url(std::string url);
+std::string reported_url(const std::string& url);
 }  // namespace ff

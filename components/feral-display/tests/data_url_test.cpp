@@ -79,6 +79,9 @@ int main() {
     const auto colors = "data:text/html,<p>a</p><b style='color:#" + std::string(2500000, ' ');
     ff::require(ff::work_url(origin, colors) == origin, "test", "A fragment Chromium would refuse is dropped");
     expect(colors, "text/html", "<p>a</p><b style='color:");
+    ff::require(ff::utf8_prefix("a\xc3\xa9", 3) == "a\xc3\xa9" && ff::utf8_prefix("a\xc3\xa9", 2) == "a" &&
+                    ff::utf8_prefix("\xf0\x9f\x8e\xa8z", 3).empty() && ff::utf8_prefix("\xf0\x9f\x8e\xa8z", 4) == "\xf0\x9f\x8e\xa8",
+                "test", "Text is cut between characters");
     ff::require(ff::reported_url(origin + "#seed=1") == origin + "#seed=1" &&
                     ff::reported_url(origin + "#" + std::string(400000, 'f')).size() == 2048,
                 "test", "The status reports a bounded URL");

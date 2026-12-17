@@ -182,7 +182,7 @@ class Worker {
         if(event->event_id==MPV_EVENT_LOG_MESSAGE){
           auto log=static_cast<mpv_event_log_message*>(event->data);std::string text=log->text;
           for(size_t at=text.find("http");at!=std::string::npos;at=text.find("http",at+4)){auto query=text.find('?',at),end=text.find_first_of(" \t\r\n",at);if(query!=std::string::npos&&(end==std::string::npos||query<end))text.replace(query,(end==std::string::npos?text.size():end)-query,"?<redacted>");}
-          if(std::string(log->level)=="error")last_error_=text.substr(0,384);
+          if(std::string(log->level)=="error")last_error_=ff::utf8_prefix(text,384);
           std::cerr<<"media "<<log->prefix<<": "<<text.substr(0,512);
         }
         if(event->event_id==MPV_EVENT_PLAYBACK_RESTART)ff::send_media(channel,{{"event","loaded"}});
@@ -437,7 +437,7 @@ extern "C" int ff_decode(int, char**) {
     Worker worker;worker.initialize(first->body,first->descriptors.empty()?-1:first->descriptors.at(0));worker.run();return 0;
   }catch(const std::exception& error){
     std::cerr<<"media worker: "<<error.what()<<'\n';
-    try{ff::send_media(channel,{{"event","error"},{"message",std::string(error.what()).substr(0,512)}});}catch(...){}
+    try{ff::send_media(channel,{{"event","error"},{"message",ff::utf8_prefix(error.what(),512)}});}catch(...){}
     return 1;
   }
 }

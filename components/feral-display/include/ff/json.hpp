@@ -38,4 +38,7 @@ int64_t wall_ms();
 void require(bool condition, std::string_view code, std::string_view detail);
 void fields(const Json& value, std::initializer_list<std::string_view> allowed);
 std::string string_field(const Json& value, const char* name, size_t maximum = 4096);
+// At most `limit` bytes of `text`, never ending inside a character: half of one
+// is not UTF-8, and writing the JSON that holds it throws.
+std::string utf8_prefix(const std::string& text, size_t limit);
 }

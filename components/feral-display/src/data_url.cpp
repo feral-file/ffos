@@ -1,4 +1,5 @@
 #include "ff/data_url.hpp"
+#include "ff/json.hpp"
 #include <algorithm>
 #include <array>
 #include <cstdint>
@@ -125,8 +126,7 @@ std::string work_url(const std::string& origin, const std::string& source) {
   if (fragment == std::string::npos || source.size() - fragment > 512 * 1024) return origin;
   return origin + source.substr(fragment);
 }
-std::string reported_url(std::string url) {
-  if (url.size() > 2048) url.resize(2048);
-  return url;
+std::string reported_url(const std::string& url) {
+  return utf8_prefix(url, 2048);
 }
 }  // namespace ff

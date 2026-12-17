@@ -29,7 +29,7 @@ Json snapshot_item(const Json& item) {
   for (const auto& [key, value] : item.items())
     if (key != "source") cut[key] = value;
   const auto& url = item["source"].get_ref<const std::string&>();
-  cut["source"] = url.substr(0, std::min<size_t>(url.find(',') + 1, 256));
+  cut["source"] = utf8_prefix(url, std::min<size_t>(url.find(',') + 1, 256));
   return cut;
 }
 Json occurrence_json(const std::optional<Occurrence>& occurrence) {
@@ -1346,7 +1346,7 @@ Json Playback::snapshot(bool references) const {
 }
 void Playback::runtime_notice(const std::string& id,const std::string& message){
  if(!selected_||selected_->id!=id)return;
- Json notice={{"occurrence",id},{"category","offline_dependencies"},{"message",message.substr(0,1024)}};
+ Json notice={{"occurrence",id},{"category","offline_dependencies"},{"message",utf8_prefix(message,1024)}};
  if(notice!=runtime_notice_){runtime_notice_=std::move(notice);++revision_;}
 }
 void Playback::media_status(const std::string& id,const Json& status) {

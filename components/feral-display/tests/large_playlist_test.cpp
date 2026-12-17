@@ -299,6 +299,15 @@ int main() {
       }
       ff::Store store((directory / "bounds.sqlite").string()); ff::Playback p(store); p.tick(1000, 1000);
       auto list = playlist("url", 3);
+      // The declaration is cut at 256 bytes, here inside a character: a reply
+      // that is not UTF-8 would stop the player, again after each restart.
+      const auto declaration = "data:text/html;name=" + std::string(235, 'a');
+      list["items"][0]["source"] = declaration + "\xc3\xa9," + std::string(20000, 'x');
+      p.command("playback.replace", {{"playlist", list}}); present(p);
+      const auto cut = p.snapshot(true);
+      check(ff::frame(cut).size() < 64 * 1024 && cut["presented"]["item"]["source"] == declaration,
+            "a snapshot of a work with a long declaration is valid UTF-8");
+      list = playlist("url", 3);
       list["items"][1]["source"] = "https://example.org/" + std::string(ff::max_source_url_bytes, 'x');
       bool url_refused = false;
       try { p.command("playback.replace", {{"playlist", list}}); } catch (const ff::Error&) { url_refused = true; }
