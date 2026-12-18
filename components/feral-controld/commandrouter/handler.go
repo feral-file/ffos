@@ -1487,10 +1487,8 @@ func (h *handler) Process(ctx context.Context, command commands.Command) (interf
 		// slot describing a playlist that is no longer on screen. A display request
 		// without a verdict (the cached-copy fallback) CLEARS the slot rather
 		// than leaving a previous request's verdict standing for the same URL.
-		// A displayAt-deferred acceptance parks the verdict as pending: the
-		// previous playlist keeps showing, and the scheduler's push observer
-		// promotes the pending verdict only when a cohort actually reaches
-		// the player (see sigverify.Active).
+		// A displayAt-deferred acceptance leaves the slot alone: nothing new
+		// reached the player, and the previous playlist keeps showing.
 		// Captured BEFORE the scheduler filters the playlist below: the
 		// verdict describes the document as resolved, and the identity is
 		// read from the same pre-filter document so it cannot drift.
@@ -1506,27 +1504,11 @@ func (h *handler) Process(ctx context.Context, command commands.Command) (interf
 				return
 			}
 			switch {
-			case deferred && castVerdict != nil:
-				h.activeVerdict.SetPending(castPlaylistID, schedulerSource.PlaylistURL, castVerdict.Status)
 			case deferred:
-				h.activeVerdict.SetPendingUnverified()
 			case castVerdict != nil:
-				h.activeVerdict.Set(castPlaylistID, schedulerSource.PlaylistURL, castVerdict.Status)
+				h.activeVerdict.Set(castPlaylistID, schedulerSource.PlaylistURL, castVerdict.Status, castFence(command, result))
 			default:
 				h.activeVerdict.Clear()
-			}
-			// An immediately displayed SCHEDULED display request is also the document
-			// the scheduler will re-push later — the next cohort's cutover,
-			// or the reconnect recompute after the player reloads (which
-			// first cleared current). Those pushes promote pending, so the
-			// verdict must be parked there as well as set; a static inline
-			// schedule has no refresher pass that would restage it.
-			if !deferred && h.scheduler != nil && h.scheduler.HasCache() {
-				if castVerdict != nil {
-					h.activeVerdict.SetPending(castPlaylistID, schedulerSource.PlaylistURL, castVerdict.Status)
-				} else {
-					h.activeVerdict.SetPendingUnverified()
-				}
 			}
 			// Keep the original inline dynamic document for refresh diagnostics;
 			// player status omits its verification verdict.
@@ -1550,7 +1532,7 @@ func (h *handler) Process(ctx context.Context, command commands.Command) (interf
 		// cleared, which is the safe direction.
 		invalidateVerdictBeforeSend := func() {
 			if h.activeVerdict != nil {
-				h.activeVerdict.ClearCurrent()
+				h.activeVerdict.Clear()
 			}
 		}
 
@@ -1565,7 +1547,7 @@ func (h *handler) Process(ctx context.Context, command commands.Command) (interf
 				return
 			}
 			if h.activeVerdict != nil {
-				h.activeVerdict.ClearCurrent()
+				h.activeVerdict.Clear()
 			}
 			// See clearSeriesCast's doc: the same inability to prove a real
 			// replacement (vs. an onlyIfNoPlaylist no-op) applies to the
@@ -2239,4 +2221,22 @@ func (h *handler) wakeForControllerCast(ctx context.Context, commandType command
 		return fmt.Errorf("wake the player for %s: %w", commandType, err)
 	}
 	return nil
+}
+
+// castFence is the host cast an accepted displayPlaylist reply names, for the
+// active-verdict slot. A schedule_play cast is only stored by the host: it
+// executes at a later boundary, one generation on, so the document now on
+// screen (still the current generation) is not the verified one. A reply
+// without a runtime yields the zero fence, which never matches.
+func castFence(command commands.Command, result interface{}) sigverify.Fence {
+	instance, generation, ok := playerresponse.Runtime(result)
+	if !ok {
+		return sigverify.Fence{}
+	}
+	if intent, _ := command.Arguments["intent"].(map[string]interface{}); intent != nil {
+		if action, _ := intent["action"].(string); action == "schedule_play" {
+			generation++
+		}
+	}
+	return sigverify.Fence{Instance: instance, Generation: generation}
 }

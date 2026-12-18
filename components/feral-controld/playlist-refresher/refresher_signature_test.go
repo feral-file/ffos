@@ -34,6 +34,9 @@ import (
 	"github.com/feral-file/ffos-user/components/feral-controld/wrapper"
 )
 
+// castAt is the host cast playerOKResponse names.
+var castAt = sigverify.Fence{Instance: "host-test", Generation: 7}
+
 func signedFixture(t *testing.T) []byte {
 	t.Helper()
 	raw, err := os.ReadFile(filepath.Join("..", "sigverify", "testdata", "feed-dd875fbe.json"))
@@ -54,7 +57,7 @@ func TestRefresher_SoftRefresh_ReconcilesWithoutAttestingOnAcceptance(t *testing
 	refresher.SetSignatureVerification(ts.refresher, active, zaptest.NewLogger(t))
 
 	playlistURL := "http://example.com/playlist.json"
-	active.Set("", playlistURL, sigverify.StatusUnsigned)
+	active.Set("", playlistURL, sigverify.StatusUnsigned, castAt)
 	verdict := sigverify.Verify(signedFixture(t))
 	require.Equal(t, sigverify.StatusValid, verdict.Status)
 	playlist := createMockPlaylistNoDynamic()
@@ -69,7 +72,7 @@ func TestRefresher_SoftRefresh_ReconcilesWithoutAttestingOnAcceptance(t *testing
 	ts.mockDP1.EXPECT().FetchPlaylist(ts.ctx, playlistURL).Return(playlist, json.RawMessage(nil), nil).AnyTimes()
 	ts.mockPlayer.EXPECT().Send(gomock.Any()).DoAndReturn(func(payload string) (any, error) {
 		assert.Contains(t, payload, `"refresh":true`, "this pass must be a soft refresh")
-		if _, stillAttested := active.Lookup("", playlistURL); stillAttested {
+		if _, stillAttested := active.Lookup(castAt, "", playlistURL); stillAttested {
 			t.Error("the slot must be reconciled BEFORE the send goes out")
 		}
 		select {
@@ -88,7 +91,7 @@ func TestRefresher_SoftRefresh_ReconcilesWithoutAttestingOnAcceptance(t *testing
 	time.Sleep(200 * time.Millisecond)
 	ts.refresher.Stop()
 
-	_, found := active.Lookup("", playlistURL)
+	_, found := active.Lookup(castAt, "", playlistURL)
 	assert.False(t, found, "a changed verdict on a soft refresh must not be attested on acceptance")
 }
 
@@ -103,7 +106,7 @@ func TestRefresher_SoftRefresh_SameVerdictKeepsAnnotation(t *testing.T) {
 	refresher.SetSignatureVerification(ts.refresher, active, zaptest.NewLogger(t))
 
 	playlistURL := "http://example.com/playlist.json"
-	active.Set("pl-refreshed", playlistURL, sigverify.StatusValid)
+	active.Set("pl-refreshed", playlistURL, sigverify.StatusValid, castAt)
 	verdict := sigverify.Verify(signedFixture(t))
 	require.Equal(t, sigverify.StatusValid, verdict.Status)
 	playlist := createMockPlaylistNoDynamic()
@@ -119,12 +122,12 @@ func TestRefresher_SoftRefresh_SameVerdictKeepsAnnotation(t *testing.T) {
 
 	ts.refresher.Start()
 	require.Eventually(t, func() bool {
-		_, ok := active.Lookup("pl-refreshed", playlistURL)
+		_, ok := active.Lookup(castAt, "pl-refreshed", playlistURL)
 		return ok
 	}, 2*time.Second, 10*time.Millisecond)
 	ts.refresher.Stop()
 
-	st, _ := active.Lookup("", playlistURL)
+	st, _ := active.Lookup(castAt, "", playlistURL)
 	assert.Equal(t, sigverify.StatusValid, st)
 }
 
@@ -153,7 +156,7 @@ func TestRefresher_CachedFallback_ClearsSlot(t *testing.T) {
 	refresher.SetSignatureVerification(r, active, logger)
 
 	playlistURL := "http://example.com/playlist.json"
-	active.Set("live-1", playlistURL, sigverify.StatusValid) // an earlier live pass of this URL
+	active.Set("live-1", playlistURL, sigverify.StatusValid, castAt) // an earlier live pass of this URL
 	cachedRaw := signedFixture(t)
 	ts.mockStatusPoller.EXPECT().
 		FetchPlayerStatus(ts.ctx).
@@ -171,25 +174,13 @@ func TestRefresher_CachedFallback_ClearsSlot(t *testing.T) {
 		t.Fatal("refresher never re-pushed the cached copy")
 	}
 
-	_, found := active.Lookup("live-1", playlistURL)
+	_, found := active.Lookup(castAt, "live-1", playlistURL)
 	assert.False(t, found, "the earlier verdict must not survive a cached re-push of the same URL")
 }
 
-// futureOnlyRefresher builds a refresher over a REAL scheduler so a
-// future-only refresh takes the empty-active-set branch (schedule replaced,
-// nothing sent). The scheduler's timer is parked on ctx so no cutover fires
-// on its own; the test promotes explicitly, standing in for the cutover the
-// push observer performs (pinned separately in playlistschedule's tests).
-func futureOnlyRefresher(t *testing.T, ts *testSetup, offlineCache *mocks.MockOfflineCacheService) (refresher.Refresher, *sigverify.Active) {
-	t.Helper()
-	r, active := scheduledRefresher(t, ts, offlineCache)
-	// A future-only schedule is never sent by the refresher itself.
-	ts.mockPlayer.EXPECT().Send(gomock.Any()).Times(0)
-	return r, active
-}
-
-// scheduledRefresher is futureOnlyRefresher without the no-send expectation,
-// for schedules whose active cohort is non-empty and therefore pushed.
+// scheduledRefresher builds a refresher over a REAL scheduler, for schedules
+// whose active cohort is non-empty and therefore pushed. The scheduler's timer
+// is parked on ctx so no cutover fires on its own.
 func scheduledRefresher(t *testing.T, ts *testSetup, offlineCache *mocks.MockOfflineCacheService) (refresher.Refresher, *sigverify.Active) {
 	t.Helper()
 	logger := zaptest.NewLogger(t, zaptest.Level(zap.FatalLevel))
@@ -207,180 +198,13 @@ func scheduledRefresher(t *testing.T, ts *testSetup, offlineCache *mocks.MockOff
 	r := refresher.New(ts.ctx, ts.mockDP1, ts.mockStatusPoller, mocks.CommandSender{Player: ts.mockPlayer}, nil, cache, wrapper.NewJSON(), sched, ts.mockClock, logger)
 	active := &sigverify.Active{}
 	refresher.SetSignatureVerification(r, active, logger)
-	sched.SetPushObserver(func(p playlistschedule.PushPhase) {
-		switch p {
-		case playlistschedule.PushStarting:
-			active.ClearCurrent()
-		case playlistschedule.PushAccepted:
-			active.Promote()
-		}
-	})
 	return r, active
-}
-
-// TestRefresher_ActiveCohortRefresh_RestagesPending: a scheduled V2 whose
-// active cohort is non-empty is pushed (soft) AND replaces the schedule; the
-// pending slot must follow the schedule, or V2's next cutover would promote
-// the verdict a deferred V1 parked earlier.
-func TestRefresher_ActiveCohortRefresh_RestagesPending(t *testing.T) {
-	ts := setup(t)
-	defer ts.teardown()
-	r, active := scheduledRefresher(t, ts, nil)
-
-	playlistURL := "http://example.com/daily.json"
-	active.Set("showing", playlistURL, sigverify.StatusValid)
-	active.SetPending("v1", playlistURL, sigverify.StatusValid)
-	today, tomorrow := "2026-07-22T00:00:00Z", "2026-07-23T00:00:00Z"
-	v2 := &dp1.Playlist{Playlist: dp1playlist.Playlist{
-		ID: "v2",
-		Items: []dp1playlist.PlaylistItem{
-			{ID: "today", Source: "https://example.com/today", DisplayAt: &today},
-			{ID: "tomorrow", Source: "https://example.com/tomorrow", DisplayAt: &tomorrow},
-		},
-	}}
-	unsigned := sigverify.Verify([]byte(`{"dpVersion":"1.1.0","title":"v2","items":[]}`))
-	v2.Verification = &unsigned
-
-	sent := make(chan struct{}, 1)
-	ts.mockStatusPoller.EXPECT().
-		FetchPlayerStatus(ts.ctx).
-		Return(createMockPlayerStatus(string(commands.CMD_DISPLAY_PLAYLIST), &playlistURL, nil), nil).
-		AnyTimes()
-	ts.mockDP1.EXPECT().FetchPlaylist(ts.ctx, playlistURL).Return(v2, json.RawMessage(nil), nil).AnyTimes()
-	ts.mockPlayer.EXPECT().Send(gomock.Any()).DoAndReturn(func(string) (any, error) {
-		select {
-		case sent <- struct{}{}:
-		default:
-		}
-		return playerOKResponse(), nil
-	}).AnyTimes()
-
-	r.Start()
-	select {
-	case <-sent:
-	case <-time.After(2 * time.Second):
-		t.Fatal("refresher never pushed the active cohort")
-	}
-	time.Sleep(200 * time.Millisecond)
-	r.Stop()
-
-	active.Promote() // the next cutover of V2's schedule
-	st, ok := active.Lookup("v2", "")
-	assert.True(t, ok, "the cutover promotes the document the schedule holds")
-	assert.Equal(t, sigverify.StatusUnsigned, st)
-	_, ok = active.Lookup("v1", "")
-	assert.False(t, ok, "the earlier deferred verdict must not survive the replacement")
-}
-
-func deferredSchedulePlaylist(id string) *dp1.Playlist {
-	displayAt := "2026-07-23T00:00:00Z"
-	return &dp1.Playlist{Playlist: dp1playlist.Playlist{
-		ID:    id,
-		Items: []dp1playlist.PlaylistItem{{ID: "tomorrow", Source: "https://example.com/tomorrow", DisplayAt: &displayAt}},
-	}}
-}
-
-// TestRefresher_FutureOnlyRefresh_RestagesPending: a deferred V1 parked its
-// verdict as pending; a refresh replaces the schedule with future-only V2.
-// The cutover must promote V2's verdict, not V1's — the refresh restages.
-func TestRefresher_FutureOnlyRefresh_RestagesPending(t *testing.T) {
-	ts := setup(t)
-	defer ts.teardown()
-	r, active := futureOnlyRefresher(t, ts, nil)
-
-	playlistURL := "http://example.com/daily.json"
-	active.Set("showing", playlistURL, sigverify.StatusValid)
-	active.SetPending("v1", playlistURL, sigverify.StatusValid)
-	v2 := deferredSchedulePlaylist("v2")
-	unsigned := sigverify.Verify([]byte(`{"dpVersion":"1.1.0","title":"v2","items":[]}`))
-	v2.Verification = &unsigned
-
-	passed := make(chan struct{}, 1)
-	ts.mockStatusPoller.EXPECT().
-		FetchPlayerStatus(ts.ctx).
-		Return(createMockPlayerStatus(string(commands.CMD_DISPLAY_PLAYLIST), &playlistURL, nil), nil).
-		AnyTimes()
-	ts.mockDP1.EXPECT().FetchPlaylist(ts.ctx, playlistURL).DoAndReturn(
-		func(context.Context, string) (*dp1.Playlist, json.RawMessage, error) {
-			select {
-			case passed <- struct{}{}:
-			default:
-			}
-			return v2, nil, nil
-		}).AnyTimes()
-
-	r.Start()
-	select {
-	case <-passed:
-	case <-time.After(2 * time.Second):
-		t.Fatal("refresher never resolved the playlist")
-	}
-	// Let the pass finish its (send-less) push section, then join it.
-	time.Sleep(200 * time.Millisecond)
-	r.Stop()
-
-	st, ok := active.Lookup("showing", playlistURL)
-	assert.True(t, ok, "before the cutover the showing document keeps its verdict")
-	assert.Equal(t, sigverify.StatusValid, st)
-
-	active.Promote()
-	st, ok = active.Lookup("", playlistURL)
-	assert.True(t, ok)
-	assert.Equal(t, sigverify.StatusUnsigned, st, "the cutover promotes V2, not the stale V1")
-	_, ok = active.Lookup("v1", "")
-	assert.False(t, ok)
-}
-
-// TestRefresher_FutureOnlyCachedFallback_ClearsOnPromote: the future-only
-// replacement came from the cached copy (no verdict). Its promotion must
-// clear, not inherit the showing document's verdict.
-func TestRefresher_FutureOnlyCachedFallback_ClearsOnPromote(t *testing.T) {
-	ts := setup(t)
-	defer ts.teardown()
-	mockOfflineCache := mocks.NewMockOfflineCacheService(ts.ctrl)
-	r, active := futureOnlyRefresher(t, ts, mockOfflineCache)
-
-	playlistURL := "http://example.com/daily.json"
-	active.Set("showing", playlistURL, sigverify.StatusValid)
-	cachedRaw := []byte(`{"dpVersion":"1.1.0","id":"11111111-1111-4111-8111-111111111111","title":"t","items":[{"id":"33333333-3333-4333-8333-333333333333","source":"https://example.com/tomorrow","displayAt":"2026-07-23T00:00:00Z"}]}`)
-
-	loaded := make(chan struct{}, 1)
-	ts.mockStatusPoller.EXPECT().
-		FetchPlayerStatus(ts.ctx).
-		Return(createMockPlayerStatus(string(commands.CMD_DISPLAY_PLAYLIST), &playlistURL, nil), nil).
-		AnyTimes()
-	ts.mockDP1.EXPECT().FetchPlaylist(ts.ctx, playlistURL).Return(nil, json.RawMessage(nil), errors.New("offline")).AnyTimes()
-	mockOfflineCache.EXPECT().CachedPlaylistForURL(playlistURL).DoAndReturn(func(string) (json.RawMessage, error) {
-		select {
-		case loaded <- struct{}{}:
-		default:
-		}
-		return json.RawMessage(cachedRaw), nil
-	}).AnyTimes()
-
-	r.Start()
-	select {
-	case <-loaded:
-	case <-time.After(2 * time.Second):
-		t.Fatal("refresher never loaded the cached copy")
-	}
-	time.Sleep(200 * time.Millisecond)
-	r.Stop()
-
-	st, ok := active.Lookup("showing", playlistURL)
-	assert.True(t, ok, "before the cutover the showing document keeps its verdict")
-	assert.Equal(t, sigverify.StatusValid, st)
-
-	active.Promote()
-	_, ok = active.Lookup("showing", playlistURL)
-	assert.False(t, ok, "an unverified scheduled document must not inherit a verdict at cutover")
 }
 
 // TestRefresher_ForceCast_UnpublishedAcrossGenerationBump: the cold-cache
 // reconstruction of a scheduled playlist is a force-display; when the page
 // generation moves while the send is in flight, its accepted reply is for a
-// page that is gone, so the verdict is not published — but the schedule was
-// replaced, so pending is still restaged for the new page's re-push.
+// page that is gone, so the verdict is not published.
 func TestRefresher_ForceCast_UnpublishedAcrossGenerationBump(t *testing.T) {
 	ts := setup(t)
 	defer ts.teardown()
@@ -425,12 +249,61 @@ func TestRefresher_ForceCast_UnpublishedAcrossGenerationBump(t *testing.T) {
 	time.Sleep(200 * time.Millisecond)
 	r.Stop()
 
-	_, ok := active.Lookup("v2", playlistURL)
+	_, ok := active.Lookup(castAt, "v2", playlistURL)
 	assert.False(t, ok, "an accepted reply from a page that is gone publishes nothing")
-	active.Promote() // the new generation's re-push
-	st, ok := active.Lookup("v2", playlistURL)
-	assert.True(t, ok, "pending was restaged for the schedule the cache now holds")
+}
+
+// TestRefresher_ForceCast_PublishesAtTheReplysHostCast: a force re-push that
+// reached the screen publishes its verdict bound to the host cast the accepted
+// reply named, so the outgoing work (an earlier generation) is not attested.
+func TestRefresher_ForceCast_PublishesAtTheReplysHostCast(t *testing.T) {
+	ts := setup(t)
+	defer ts.teardown()
+	r, active := scheduledRefresher(t, ts, nil)
+	gen := uint64(1)
+	refresher.SetSessionGeneration(r, func() uint64 { return gen }, zap.NewNop())
+
+	playlistURL := "http://example.com/daily.json"
+	today, tomorrow := "2026-07-22T00:00:00Z", "2026-07-23T00:00:00Z"
+	v2 := &dp1.Playlist{Playlist: dp1playlist.Playlist{
+		ID: "v2",
+		Items: []dp1playlist.PlaylistItem{
+			{ID: "today", Source: "https://example.com/today", DisplayAt: &today},
+			{ID: "tomorrow", Source: "https://example.com/tomorrow", DisplayAt: &tomorrow},
+		},
+	}}
+	unsigned := sigverify.Verify([]byte(`{"dpVersion":"1.1.0","title":"v2","items":[]}`))
+	v2.Verification = &unsigned
+
+	sent := make(chan struct{}, 1)
+	ts.mockStatusPoller.EXPECT().
+		FetchPlayerStatus(ts.ctx).
+		Return(createMockPlayerStatus(string(commands.CMD_DISPLAY_PLAYLIST), &playlistURL, nil), nil).
+		AnyTimes()
+	ts.mockDP1.EXPECT().FetchPlaylist(ts.ctx, playlistURL).Return(v2, json.RawMessage(nil), nil).AnyTimes()
+	ts.mockPlayer.EXPECT().Send(gomock.Any()).DoAndReturn(func(payload string) (any, error) {
+		assert.Contains(t, payload, `"now_display"`, "cold-cache reconstruction is a force display")
+		select {
+		case sent <- struct{}{}:
+		default:
+		}
+		return playerOKResponse(), nil
+	}).AnyTimes()
+
+	r.Start()
+	select {
+	case <-sent:
+	case <-time.After(2 * time.Second):
+		t.Fatal("refresher never force-displayed")
+	}
+	time.Sleep(200 * time.Millisecond)
+	r.Stop()
+
+	st, ok := active.Lookup(castAt, "v2", playlistURL)
+	assert.True(t, ok)
 	assert.Equal(t, sigverify.StatusUnsigned, st)
+	_, ok = active.Lookup(sigverify.Fence{Instance: castAt.Instance, Generation: castAt.Generation - 1}, "v2", playlistURL)
+	assert.False(t, ok, "the outgoing work belongs to the previous cast")
 }
 
 // TestRefresher_SetSignatureVerification_ForeignImplementationIsLeftAlone
