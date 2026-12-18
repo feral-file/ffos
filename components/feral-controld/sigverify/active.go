@@ -52,11 +52,10 @@ type Fence struct {
 	Generation uint64
 }
 
-// Known limit: a future-only displayAt cast keeps the outgoing work on screen,
-// and the host stamps that work's next slots with the new generation. If the
-// outgoing and incoming documents share an id (or are both URL-only on the
-// same URL) and their verdicts differ, those slots are attributed to the new
-// verdict until the first cohort activates. Distinct ids miss, which is safe.
+// Generation alone cannot tell the outgoing document from the incoming one
+// when the host keeps the former selected across a bump (a future-only cast, a
+// deferred playback.update, a stored schedule): writers clear rather than Set
+// in those cases, so a fence only ever names a cast the host selected.
 func (f Fence) admits(at Fence) bool {
 	return f.Instance != "" && at.Instance == f.Instance && at.Generation >= f.Generation
 }
