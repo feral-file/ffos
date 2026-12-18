@@ -17,9 +17,6 @@ import (
 //
 //go:generate mockgen -source=native_playback_cache.go -destination=../mocks/offlinecache_kioskreplay.go -package=mocks -mock_names=KioskReplay=MockOfflineCacheKioskReplay
 type KioskReplay interface {
-	// AttachOnReconnect is a leftover of the CDP replay session and does
-	// nothing in the one implementation left.
-	AttachOnReconnect(ctx context.Context) error
 	// SyncPlaylist reports how many distinct sources of the playlist are
 	// cached and replayable now. sources are raw item source URLs (the
 	// cache identity — see SourceKey). Most callers only care about err,
@@ -79,12 +76,11 @@ type nativePlaybackCache struct {
 	generation atomic.Uint64
 }
 
-func NewNativePlaybackCache(store Store) KioskReplay                   { return &nativePlaybackCache{store: store} }
-func (n *nativePlaybackCache) AttachOnReconnect(context.Context) error { return nil }
-func (n *nativePlaybackCache) LockPlayback()                           { n.mu.Lock() }
-func (n *nativePlaybackCache) UnlockPlayback()                         { n.mu.Unlock() }
-func (n *nativePlaybackCache) PlaybackGeneration() uint64              { return n.generation.Load() }
-func (n *nativePlaybackCache) MarkPlaybackChanged()                    { n.generation.Add(1) }
+func NewNativePlaybackCache(store Store) KioskReplay      { return &nativePlaybackCache{store: store} }
+func (n *nativePlaybackCache) LockPlayback()              { n.mu.Lock() }
+func (n *nativePlaybackCache) UnlockPlayback()            { n.mu.Unlock() }
+func (n *nativePlaybackCache) PlaybackGeneration() uint64 { return n.generation.Load() }
+func (n *nativePlaybackCache) MarkPlaybackChanged()       { n.generation.Add(1) }
 func (n *nativePlaybackCache) SyncPlaylist(ctx context.Context, sources []string) (int, error) {
 	seen := map[string]bool{}
 	count := 0

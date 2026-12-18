@@ -34,20 +34,6 @@ func (m *MockOfflineCacheKioskReplay) EXPECT() *MockOfflineCacheKioskReplayMockR
 	return m.recorder
 }
 
-// AttachOnReconnect mocks base method.
-func (m *MockOfflineCacheKioskReplay) AttachOnReconnect(ctx context.Context) error {
-	m.ctrl.T.Helper()
-	ret := m.ctrl.Call(m, "AttachOnReconnect", ctx)
-	ret0, _ := ret[0].(error)
-	return ret0
-}
-
-// AttachOnReconnect indicates an expected call of AttachOnReconnect.
-func (mr *MockOfflineCacheKioskReplayMockRecorder) AttachOnReconnect(ctx interface{}) *gomock.Call {
-	mr.mock.ctrl.T.Helper()
-	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "AttachOnReconnect", reflect.TypeOf((*MockOfflineCacheKioskReplay)(nil).AttachOnReconnect), ctx)
-}
-
 // LockPlayback mocks base method.
 func (m *MockOfflineCacheKioskReplay) LockPlayback() {
 	m.ctrl.T.Helper()

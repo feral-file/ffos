@@ -1068,9 +1068,7 @@ func TestInitializeApp(t *testing.T) {
 		nil,
 		// Gateway User-Agent config: absent, which is the fielded default
 		// and resolves to ENABLED — so this also asserts the wiring builds
-		// its interceptor with no config present. Constructing it performs
-		// no I/O; it dials only from AttachOnReconnect, which this test
-		// never reaches.
+		// with no config present.
 		nil,
 		// Netlog config: disabled so the wiring test never touches the real
 		// ring directory (buildNetlogRecorder would otherwise attempt

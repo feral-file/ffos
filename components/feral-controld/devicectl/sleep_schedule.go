@@ -382,10 +382,10 @@ func (e *executor) setSleepSchedule(ctx context.Context, args []byte) (interface
 	now := e.clock.Now().In(sleepschedule.LocalTimezone())
 	status, _ := sleepschedule.EffectiveStatus(now, record)
 	// Refresh the desired-state cache the same way the schedule
-	// loop does every tick (see its own doc) — playerSleepGateBlocked reads
+	// loop does every tick (see its own doc) — playerNeedsWakeForCast reads
 	// it, so a schedule update that flips the desired state must be visible
-	// to the navigation gate immediately, not only after the loop's next
-	// tick (up to sleepScheduleMaxTick later).
+	// to the display-request wake gate immediately, not only after the loop's
+	// next tick (up to sleepScheduleMaxTick later).
 	e.sleepApplyMu.Lock()
 	e.sleepScheduleDesiredCache = status.CurrentState
 	e.sleepApplyMu.Unlock()
@@ -914,35 +914,17 @@ func (e *executor) applyFfpPowerState(ctx context.Context, state sleepschedule.S
 	return e.panelDDC.ApplyControl(ctx, ddc.DdcPanelActionPower, []byte(fmt.Sprintf("%q", powerState)))
 }
 
-// PlayerSleepGate returns the sleep-tracker predicate playersession.Session's
-// NavigateHome sleep gate consults (design doc §3.1 step 2, §7): navigate
-// is blocked when the desired/actual player state is sleeping (or unknown
-// with the last attempted state sleeping) — navigating would route a
-// sleeping wall out of /sleep. Executor implementations that don't support
-// the four-value tracker (test doubles) yield an always-false predicate:
-// never blocking navigation is the conservative default for a build without
-// the tracker.
-func PlayerSleepGate(exec Executor) func() bool {
-	g, ok := exec.(interface{ playerSleepGateBlocked() bool })
-	if !ok {
-		return func() bool { return false }
-	}
-	return g.playerSleepGateBlocked
-}
-
 // PlayerCastWakeGate returns the predicate commandrouter consults before a
-// controller's display request: does the player need waking first? It is deliberately
-// wider than PlayerSleepGate. The navigation gate asks whether navigating
-// would route a sleeping wall out of /sleep, so a FAILED wake (tracker
-// playerUnknownFailed, attempted awake, desired awake) reads as not
-// blocked. For a display request that answer is wrong: the player was last confirmed
-// sleeping and its page is still parked on /sleep, so the display request must retry
-// the wake rather than forward into it. The predicate therefore takes the
-// onAwake edge's own view of "was sleeping" (onAwakeWasSleepingLocked,
-// which keeps a failed wake eligible through sleepLastGood) OR the
-// schedule's desired state, so a page reloaded inside the sleep window is
-// woken by override before the loop can sleep it again. Executors without
-// the tracker (test doubles) yield an always-false predicate.
+// controller's display request: does the player need waking first? A FAILED
+// wake (tracker playerUnknownFailed, attempted awake, desired awake) still
+// needs one: the player was last confirmed sleeping, so the display request
+// must retry the wake rather than forward into it. The predicate therefore
+// takes the onAwake edge's own view of "was sleeping"
+// (onAwakeWasSleepingLocked, which keeps a failed wake eligible through
+// sleepLastGood) OR the schedule's desired state, so a player restarted
+// inside the sleep window is woken by override before the loop can sleep it
+// again. Executors without the tracker (test doubles) yield an always-false
+// predicate.
 func PlayerCastWakeGate(exec Executor) func() bool {
 	g, ok := exec.(interface{ playerNeedsWakeForCast() bool })
 	if !ok {
@@ -956,25 +938,4 @@ func (e *executor) playerNeedsWakeForCast() bool {
 	e.sleepApplyMu.Lock()
 	defer e.sleepApplyMu.Unlock()
 	return e.sleepScheduleDesiredCache == sleepschedule.StateSleeping || e.onAwakeWasSleepingLocked()
-}
-
-// playerSleepGateBlocked implements PlayerSleepGate's predicate.
-// Design doc §3.1 step 2 gates on the schedule's DESIRED state, not just the
-// last APPLIED one — so this also blocks when sleepScheduleDesiredCache
-// (refreshed every schedule-loop tick and by every desired-state write; see
-// its own doc) says sleeping, even if the tracker's last successful apply
-// was awake. This closes the fresh-document-inside-sleep-window window: a
-// kiosk restart mid sleep-window leaves the tracker at playerFreshDocument
-// (not playerSleeping) until the loop re-drives it, and without the desired
-// check a recovery navigation racing that gap would route a sleeping wall
-// out of /sleep. playerFreshDocument itself is still deliberately NOT
-// included as its own case (an invalidated tracker means "we don't yet know
-// if the reloaded page is sleeping or awake", not "assume sleeping" — the
-// desired-state check covers the one sub-case that actually matters here).
-func (e *executor) playerSleepGateBlocked() bool {
-	e.sleepApplyMu.Lock()
-	defer e.sleepApplyMu.Unlock()
-	return e.sleepPlayerState == playerSleeping ||
-		(e.sleepPlayerState == playerUnknownFailed && e.sleepAttempted == sleepschedule.StateSleeping) ||
-		e.sleepScheduleDesiredCache == sleepschedule.StateSleeping
 }
