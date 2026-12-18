@@ -204,29 +204,6 @@ func (h *handler) settleSeriesCast(seq uint64, accepted bool) {
 	h.lastSeriesCast.source = playlistschedule.Source{}
 }
 
-// clearSeriesCast invalidates the displayed-series cache without recording a
-// replacement — used when a command other than CMD_DISPLAY_PLAYLIST may have
-// taken over the screen but has no plan of its own to remember.
-// CMD_DISPLAY_DEFAULT_PLAYLIST is exactly that case (feralfile-bot F2,
-// 2026-10-30): a successful player response does not PROVE default playback
-// replaced the current content — it may have no-opped under
-// onlyIfNoPlaylist — but leaving the series cache valid on that uncertainty
-// risks the opposite failure: a later setSeriesPlayback's recastForMode
-// would replace genuine default content with the stale series. Clearing on
-// an uncertain accept is the safe direction: the worst case of a GENUINE no-op is one missed network-free re-narrow, which
-// the series' own next CMD_DISPLAY_PLAYLIST display request request repopulates.
-func (h *handler) clearSeriesCast() {
-	h.lastSeriesCast.mu.Lock()
-	defer h.lastSeriesCast.mu.Unlock()
-	h.lastSeriesCast.seq++
-	h.lastSeriesCast.valid = false
-	h.lastSeriesCast.accepted = false
-	h.lastSeriesCast.shell = dp1.Playlist{}
-	h.lastSeriesCast.plan = dp1.CastPlan{}
-	h.lastSeriesCast.contentContext = ""
-	h.lastSeriesCast.source = playlistschedule.Source{}
-}
-
 // handleSeriesPlayback serves getSeriesPlayback/setSeriesPlayback. Both are
 // controld-owned and never forwarded to the player: the player
 // has no notion of a series to configure (see commands.CMD_GET_SERIES_PLAYBACK's

@@ -458,11 +458,14 @@ func (h *handler) Process(ctx context.Context, command commands.Command) (interf
 		return h.handleDisplayCapsule(ctx, command.Arguments)
 	}
 
-	// The host owns default playback: it plays its own default playlist, or
-	// nothing with onlyIfNoPlaylist. The verdict slot needs no clear: the
-	// default playlist's id never matches it.
+	// Default playback goes straight to the native adapter, whose Default
+	// (main's wireNativeDefault) re-enters Process as a displayPlaylist of the
+	// default URL. That inner cast does the controller wake, the series cache
+	// and the verdict, so nothing here may repeat them: a clear here would
+	// erase the cache the inner cast just recorded, and a wake here would wake
+	// the wall for an onlyIfNoPlaylist request the host answers as a no-op.
 	if commandType == commands.CMD_DISPLAY_DEFAULT_PLAYLIST {
-		return h.displayDefaultPlaylist(ctx, command)
+		return h.player.Send(ctx, command)
 	}
 
 	if nativeControl(commandType) {
@@ -2009,27 +2012,6 @@ func (h *handler) wakeForControllerCast(ctx context.Context, commandType command
 		return fmt.Errorf("wake the player for %s: %w", commandType, err)
 	}
 	return nil
-}
-
-// displayDefaultPlaylist forwards default playback to the host. A controller's
-// request wakes a sleeping wall first, as a display request does; an accepted
-// reply invalidates the displayed-series cache (see clearSeriesCast) and
-// refreshes status.
-func (h *handler) displayDefaultPlaylist(ctx context.Context, command commands.Command) (interface{}, error) {
-	if err := h.wakeForControllerCast(ctx, command.Type); err != nil {
-		return nil, err
-	}
-	result, err := h.player.Send(ctx, command)
-	if err != nil {
-		return nil, err
-	}
-	if playerresponse.OK(result) {
-		h.clearSeriesCast()
-	}
-	if h.statusPoller != nil {
-		h.statusPoller.ForceRefresh()
-	}
-	return result, nil
 }
 
 // castFence is the host cast an accepted displayPlaylist reply names, for the
