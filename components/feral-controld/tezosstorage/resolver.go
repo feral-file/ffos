@@ -136,9 +136,16 @@ func (n *networkReader) read(ctx context.Context, req Request) (*Work, error) {
 				Contract: req.Contract, Network: req.Network, Key: req.Key,
 				Block: level, Body: body, ContentType: contentTypeFor(req.Key), ReadFrom: ep,
 			}
+			// The second node is compared on the stored bytes, before any
+			// decoding, so the opinion is about what the chain holds.
 			if err := n.confirm(ctx, order[i+1:], req, work); err != nil {
 				return nil, err
 			}
+			dec, enc, ct, err := decode(req.Key, work.Body)
+			if err != nil {
+				return nil, err
+			}
+			work.Body, work.Encoding, work.ContentType = dec, enc, ct
 			return work, nil
 		}
 		if ctx.Err() != nil {

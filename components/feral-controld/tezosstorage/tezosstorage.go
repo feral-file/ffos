@@ -4,8 +4,10 @@
 //
 //	tezos-storage://<KT1>.<network>/<key>
 //
-// The value is the work as delivered: no PACK, no quoting, no gunzip, and no
-// URI inside it is followed (design D1). The player holds no key name and no
+// The value is the work as delivered: no PACK, no quoting, and no URI inside
+// it is followed (design D1). One exception, amendment 10: a value that
+// starts with the gzip magic bytes is gunzipped, because the contracts
+// measured on mainnet store their works that way and publish no header. The player holds no key name and no
 // contract.
 //
 // # What is and is not guaranteed
@@ -25,11 +27,15 @@
 package tezosstorage
 
 import (
+	"bytes"
+	"compress/gzip"
 	"crypto/sha256"
 	"encoding/binary"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
+	"net/http"
 	"path"
 	"strings"
 
@@ -46,7 +52,10 @@ var (
 	// ErrNotFound means the contract has no TZIP-16 `%metadata`
 	// (big_map string bytes), or the key is absent from it.
 	ErrNotFound = errors.New("tezosstorage: no value at that key")
-	// ErrTooLarge means the value exceeds MaxWorkBytes.
+	// ErrBadEncoding means a value starts with the gzip magic bytes but does
+	// not decode as gzip.
+	ErrBadEncoding = errors.New("tezosstorage: value is not valid gzip")
+	// ErrTooLarge means the value, or its gunzipped form, exceeds MaxWorkBytes.
 	ErrTooLarge = errors.New("tezosstorage: value is too large")
 	// ErrDisagree means two nodes answered differently for the same read at
 	// the same block. With no content address there is nothing to decide
@@ -90,8 +99,12 @@ type Work struct {
 	Key      string
 	// Block is the level every call of the read was made at.
 	Block int64
-	// Body is the value's bytes, as delivered.
+	// Body is the value's bytes: as delivered, or gunzipped when Encoding is
+	// "gzip".
 	Body []byte
+	// Encoding is "gzip" when Body is the decompressed form of the stored
+	// value, "" otherwise. It is the only codec the reader knows.
+	Encoding string
 	// ContentType comes from the key's extension, default text/html
 	// (design D4): a big-map value carries no header.
 	ContentType string
@@ -283,4 +296,62 @@ func align(ts, vs []node) ([]node, []node, error) {
 		}
 	}
 	return ts, vs, nil
+}
+
+// gzipMagic opens every gzip stream (RFC 1952).
+var gzipMagic = []byte{0x1f, 0x8b}
+
+// decode returns the work's bytes. A value opening with the gzip magic is
+// gunzipped, bounded by MaxWorkBytes of output so a small stored value cannot
+// expand into memory (a gzip bomb ends in ErrTooLarge). Nothing else is
+// decoded: no other codec, no nested gzip. When the key carries no extension
+// the content type is sniffed from the decoded bytes, since the stored value
+// has no header to say what it is.
+func decode(key string, stored []byte) (body []byte, encoding, contentType string, err error) {
+	contentType = contentTypeFor(key)
+	if !bytes.HasPrefix(stored, gzipMagic) {
+		return stored, "", contentType, nil
+	}
+	zr, err := gzip.NewReader(bytes.NewReader(stored))
+	if err != nil {
+		return nil, "", "", fmt.Errorf("%w: %s", ErrBadEncoding, err.Error())
+	}
+	defer func() { _ = zr.Close() }()
+	zr.Multistream(false)
+	out, err := io.ReadAll(io.LimitReader(zr, MaxWorkBytes+1))
+	if err != nil {
+		return nil, "", "", fmt.Errorf("%w: %s", ErrBadEncoding, err.Error())
+	}
+	if len(out) > MaxWorkBytes {
+		return nil, "", "", fmt.Errorf("%w: gunzipped value is over %d bytes", ErrTooLarge, MaxWorkBytes)
+	}
+	if len(out) == 0 {
+		return nil, "", "", fmt.Errorf("%w: empty after gunzip", ErrBadEncoding)
+	}
+	if path.Ext(key) == "" {
+		contentType = sniff(out, contentType)
+	}
+	return out, "gzip", contentType, nil
+}
+
+// sniff names what an extension-less decoded value is: SVG by its root
+// element, any other image, audio or video by net/http's signature table, and
+// otherwise the fallback (text/html, design D4).
+func sniff(b []byte, fallback string) string {
+	head := b
+	if len(head) > 512 {
+		head = head[:512]
+	}
+	t := bytes.TrimSpace(bytes.TrimPrefix(bytes.TrimSpace(head), []byte("\xef\xbb\xbf")))
+	if bytes.HasPrefix(t, []byte("<svg")) ||
+		(bytes.HasPrefix(t, []byte("<?xml")) && bytes.Contains(b[:min(len(b), 2048)], []byte("<svg"))) {
+		return "image/svg+xml"
+	}
+	ct := http.DetectContentType(head)
+	for _, p := range []string{"image/", "audio/", "video/"} {
+		if strings.HasPrefix(ct, p) {
+			return ct
+		}
+	}
+	return fallback
 }

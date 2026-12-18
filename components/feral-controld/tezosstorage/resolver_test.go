@@ -306,9 +306,17 @@ func TestLiveMainnetRead(t *testing.T) {
 	defer cancel()
 	w, err := r.Resolve(ctx, req001)
 	require.NoError(t, err)
-	t.Logf("block %d from %s, confirmed=%v by %s, %d bytes, %s, starts % x",
-		w.Block, w.ReadFrom, w.Confirmed, w.ConfirmedBy, len(w.Body), w.ContentType, w.Body[:8])
-	assert.Equal(t, []byte{0x1f, 0x8b}, w.Body[:2], "this collection's values are gzip")
+	t.Logf("001: block %d from %s, confirmed=%v by %s, %d bytes, %s, encoding %q, starts %q",
+		w.Block, w.ReadFrom, w.Confirmed, w.ConfirmedBy, len(w.Body), w.ContentType, w.Encoding, w.Body[:24])
+	assert.Equal(t, "gzip", w.Encoding, "this collection's values are stored gzipped")
+	assert.NotEqual(t, []byte{0x1f, 0x8b}, w.Body[:2])
+	assert.NotEmpty(t, w.ContentType)
+	w2, err := r.Resolve(ctx, Request{Contract: "KT1EH8yKXkRoxNkULRB1dSuwhkKyi5LJH82o", Network: Mainnet, Key: "0DB"})
+	require.NoError(t, err)
+	t.Logf("0DB: block %d from %s, confirmed=%v, %d bytes, %s, starts %q",
+		w2.Block, w2.ReadFrom, w2.Confirmed, len(w2.Body), w2.ContentType, w2.Body[:24])
+	assert.Equal(t, "gzip", w2.Encoding)
+	assert.Equal(t, "image/svg+xml", w2.ContentType)
 	_, err = r.Resolve(ctx, Request{Contract: mandalaAddr, Network: Mainnet, Key: "no-such-key"})
 	require.ErrorIs(t, err, ErrNotFound)
 }
