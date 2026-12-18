@@ -53,7 +53,6 @@ func (h *Native) Fence(ctx context.Context) (*playerlink.Preconditions, error) {
 	}
 	return s.Preconditions(), nil
 }
-func (h *Native) OwnsSchedule() bool { return true }
 
 func (h *Native) Ready(ctx context.Context) bool {
 	if h.Player == nil {

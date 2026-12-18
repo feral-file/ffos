@@ -435,7 +435,7 @@ type executor struct {
 	// sleepLastGood is the last state a player apply actually SUCCEEDED at.
 	// Updated only on success; untouched by a failed apply so a subsequent
 	// failed-WAKE retry can still see the player was last confirmed sleeping
-	// (onAwake's M1 disjunct).
+	// (wasSleepingLocked's M1 disjunct).
 	sleepLastGood sleepschedule.State
 	// sleepDesiredAtInvalidate is valid only when
 	// sleepPlayerState==playerFreshDocument: the schedule's desired state at
@@ -473,19 +473,6 @@ type executor struct {
 	// give-up on the OLD panel never sticks to a NEW one — the next tick
 	// re-drives the panel leg instead of waiting for the next schedule boundary.
 	sleepPanelGen uint64
-
-	// onAwake is an optional hook fired after a successful transition into the
-	// awake state. Used by displayAt scheduling to recompute the active set
-	// immediately on wake (a timer that fired while sleeping must not leave a
-	// stale playlist on screen). Not part of the exported Executor interface so
-	// mocks stay unchanged; wire via SetOnAwake.
-	onAwake func(context.Context)
-
-	// withPlayerPush, when set, serializes claim-time default playlist fallback
-	// writes with displayAt timer/wake/reconnect pushes. The fallback remains
-	// player-owned and must not clear scheduler authority because
-	// onlyIfNoPlaylist:true can succeed as a no-op.
-	withPlayerPush func(func())
 
 	// sessionGeneration, when set (SetSessionGeneration), is
 	// playersession.Session.Generation narrowed to a func() uint64 seam so
@@ -1014,19 +1001,10 @@ func (e *executor) sendDisplayDefaultPlaylist(ctx context.Context) error {
 	if e.player == nil {
 		return fmt.Errorf("native player unavailable")
 	}
-	var result interface{}
-	var err error
-	send := func() {
-		if e.verdictInvalidator != nil {
-			e.verdictInvalidator()
-		}
-		result, err = e.player.Send(ctx, commands.Command{Type: commands.CMD_DISPLAY_DEFAULT_PLAYLIST, Arguments: map[string]any{"onlyIfNoPlaylist": true}})
+	if e.verdictInvalidator != nil {
+		e.verdictInvalidator()
 	}
-	if e.withPlayerPush != nil {
-		e.withPlayerPush(send)
-	} else {
-		send()
-	}
+	result, err := e.player.Send(ctx, commands.Command{Type: commands.CMD_DISPLAY_DEFAULT_PLAYLIST, Arguments: map[string]any{"onlyIfNoPlaylist": true}})
 	if err != nil {
 		return err
 	}

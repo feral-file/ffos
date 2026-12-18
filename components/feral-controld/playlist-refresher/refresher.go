@@ -5,10 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"net"
-	"net/url"
 	"strconv"
-	"strings"
 	"sync"
 	"time"
 
@@ -463,11 +460,7 @@ func (r *refresher) background(done <-chan struct{}) {
 	// Process playing playlist until it succeeds. A soft refresh (refresh:true)
 	// can be a PERMANENT rejection rather than a transient one: the player
 	// returns ok:false when it has no active playlist to refresh, and that
-	// state persists across retries on its own. PrepareWithSource's own
-	// force-display escape (scheduler.HasCache() && (!hadDisplayAtCache ||
-	// hadRestoredPending), see processPlayingPlaylist) does not fire here
-	// because the scheduler cache is already warm — only the player's live
-	// state is empty. Without escalation this loop would then retry the same
+	// state persists across retries on its own. Without escalation this loop would then retry the same
 	// rejected soft refresh at PLAYER_STATUS_POLLING_INTERVAL forever. After
 	// startupForceCastEscalationThreshold consecutive rejections, force a
 	// now_display push instead, which hydrates an empty player regardless of
@@ -618,14 +611,10 @@ func (r *refresher) processPlayingPlaylist(forceCast bool) (err error) {
 		}
 	}()
 
+	// schedulerSource is the refreshable identity behind what is on screen,
+	// rebuilt from player status (or the source the display request retained
+	// for the same playlist id).
 	var schedulerSource playlistschedule.Source
-	if r.scheduler != nil {
-		schedulerSource = r.scheduler.Source()
-	}
-	// A scheduler source restored from state written before contentContext
-	// existed carries an empty value. It is non-zero, so the player-status
-	// recovery below is skipped and nothing else would ever notice.
-	legacySchedulerSource := !schedulerSource.IsZero() && schedulerSource.ContentContext == ""
 
 	// staticInline is the "inline playlist with nothing dynamic to
 	// re-resolve" case. It never needs a player re-send (the playlist cannot
@@ -640,123 +629,119 @@ func (r *refresher) processPlayingPlaylist(forceCast bool) (err error) {
 	var playerStatus *status.PlayerStatus
 	// contextUnknown marks a source whose origin this daemon cannot know: a
 	// player status that omitted contentContext (only a player predating this
-	// feature does that), or a scheduler source persisted before the field
-	// existed. The router sets the field on every display request it forwards and on every
-	// source it hands the scheduler, so in both cases an empty value means
-	// "from before", never "curated". See the projection guard below for why it
+	// feature does that), or a retained source without one. The router sets
+	// the field on every display request it forwards and on every source it
+	// retains, so an empty value means "from before", never "curated". See the projection guard below for why it
 	// is not just defaulted.
 	contextUnknown := false
 
-	if schedulerSource.IsZero() {
-		// No scheduler-owned source exists, so the player remains the source of
-		// truth for normal URL/dynamic refreshes.
-		var statusErr error
-		playerStatus, statusErr = r.statusPoller.FetchPlayerStatus(r.context)
-		if statusErr != nil {
-			return statusErr
-		}
-		if playerStatus == nil {
-			r.logger.Warn("Player status is nil")
-			return nil
-		}
+	// The player is the source of truth for URL/dynamic refreshes.
+	var statusErr error
+	playerStatus, statusErr = r.statusPoller.FetchPlayerStatus(r.context)
+	if statusErr != nil {
+		return statusErr
+	}
+	if playerStatus == nil {
+		r.logger.Warn("Player status is nil")
+		return nil
+	}
 
-		if !nativeRefreshMatches(playerStatus, nativeFence) {
-			return nil
-		}
+	if !nativeRefreshMatches(playerStatus, nativeFence) {
+		return nil
+	}
 
-		if playerStatus.Command == string(commands.CMD_DISPLAY_DEFAULT_PLAYLIST) {
-			// Default playback can also warm the automatic artwork cache. Only
-			// reconcile replay scope; its playlist lifecycle stays player-owned.
-			r.resyncKioskReplayScopeToCurrentDisplay()
-			return nil
-		}
-		if playerStatus.Command != string(commands.CMD_DISPLAY_PLAYLIST) {
-			return nil
-		}
+	if playerStatus.Command == string(commands.CMD_DISPLAY_DEFAULT_PLAYLIST) {
+		// Default playback can also warm the automatic artwork cache. Only
+		// reconcile replay scope; its playlist lifecycle stays player-owned.
+		r.resyncKioskReplayScopeToCurrentDisplay()
+		return nil
+	}
+	if playerStatus.Command != string(commands.CMD_DISPLAY_PLAYLIST) {
+		return nil
+	}
 
-		switch {
-		case playerStatus.PlaylistURL != nil:
-			contextUnknown = playerStatus.ContentContext == ""
-			schedulerSource = playlistschedule.Source{PlaylistURL: *playerStatus.PlaylistURL, ContentContext: playerStatus.ContentContext}
-		case playerStatus.Playlist != nil && playerStatus.Playlist.HasDynamicContent():
-			contextUnknown = playerStatus.ContentContext == ""
-			schedulerSource = playlistschedule.Source{DynamicPlaylist: playerStatus.Playlist, ContentContext: playerStatus.ContentContext}
-			// Prefer the verified inline dynamic document the display request retained:
-			// player status drops the verdict (dp1.Playlist.Verification is
-			// json:"-"), so re-resolving its copy loses the original verdict
-			// in diagnostics. The retained
-			// source carries the verdict; ProcessDynamicPlaylist copies the
-			// struct by value, so the verdict survives hydration. Matched on
-			// id so a retained source from a superseded display request is never used
-			// (feral-file/ffos-user#307).
-			//
-			// The content context travels WITH it. The retained document is the
-			// same display request, so it is the same audience decision — rebuilding the
-			// source here without the context would silently reclassify a
-			// personal display request as curated on the first refresh, which is the one
-			// thing the unknown-origin handling below exists to prevent. The
-			// verdict is primary and unweakened; the context rides alongside.
-			if r.scheduler != nil {
-				if retained := r.scheduler.InlineDynamicSource(); retained != nil && retained.ID == playerStatus.Playlist.ID {
-					schedulerSource = playlistschedule.Source{
-						DynamicPlaylist: retained,
-						ContentContext:  playerStatus.ContentContext,
-					}
+	switch {
+	case playerStatus.PlaylistURL != nil:
+		contextUnknown = playerStatus.ContentContext == ""
+		schedulerSource = playlistschedule.Source{PlaylistURL: *playerStatus.PlaylistURL, ContentContext: playerStatus.ContentContext}
+	case playerStatus.Playlist != nil && playerStatus.Playlist.HasDynamicContent():
+		contextUnknown = playerStatus.ContentContext == ""
+		schedulerSource = playlistschedule.Source{DynamicPlaylist: playerStatus.Playlist, ContentContext: playerStatus.ContentContext}
+		// Prefer the verified inline dynamic document the display request retained:
+		// player status drops the verdict (dp1.Playlist.Verification is
+		// json:"-"), so re-resolving its copy loses the original verdict
+		// in diagnostics. The retained
+		// source carries the verdict; ProcessDynamicPlaylist copies the
+		// struct by value, so the verdict survives hydration. Matched on
+		// id so a retained source from a superseded display request is never used
+		// (feral-file/ffos-user#307).
+		//
+		// The content context travels WITH it. The retained document is the
+		// same display request, so it is the same audience decision — rebuilding the
+		// source here without the context would silently reclassify a
+		// personal display request as curated on the first refresh, which is the one
+		// thing the unknown-origin handling below exists to prevent. The
+		// verdict is primary and unweakened; the context rides alongside.
+		if r.scheduler != nil {
+			if retained := r.scheduler.InlineDynamicSource(); retained != nil && retained.ID == playerStatus.Playlist.ID {
+				schedulerSource = playlistschedule.Source{
+					DynamicPlaylist: retained,
+					ContentContext:  playerStatus.ContentContext,
 				}
 			}
-		case playerStatus.Playlist != nil:
-			// recastForMode's internal re-display (feral-file/ffos-user#454)
-			// rebuilds the on-screen document as a static dp1_call with its
-			// original playlistUrl/dynamicQuery markers stripped (see
-			// recastForMode's doc), so an otherwise-correct "nothing
-			// refreshable" static document must not be assumed before
-			// checking for a source retained behind this SAME id — a
-			// retained source from a since-superseded display request (a different
-			// playlist, or default playback) is never reused, because
-			// RefreshSource only returns non-zero for a matching id
-			// (feralfile-bot F1 on PR #454, 2026-11-10 14:15).
-			if r.scheduler != nil {
-				if retained := r.scheduler.RefreshSource(playerStatus.Playlist.ID); !retained.IsZero() {
-					contextUnknown = retained.ContentContext == ""
-					schedulerSource = retained
-					break
-				}
-			}
-			// Static inline player status only contains the filtered active set and
-			// no refreshable source identity, so it cannot rebuild future items.
-			r.logger.Debug("Playlist has no dynamic queries, skipping player resend")
-			contextUnknown = playerStatus.ContentContext == ""
-			// Defensive, not load-bearing: see resolveDisplayedPlaylist's own
-			// static branch below, which this is the third occurrence of the
-			// same condition for (the second is commandrouter/offlinecache.go's
-			// resolveDisplayedPlaylist). Every display path now expands a
-			// series before the player ever reports a playlist back, so this
-			// is a no-op today — but the replay scope this feeds must agree
-			// with what resolveDisplayedPlaylist would derive from the same
-			// playerStatus, and relying on that invariant holding forever
-			// (round 1 found it did not, for this exact function) is how the
-			// next reviewer finds it a fourth time.
-			// Short-deadlined because this runs on the refresher's one
-			// select loop: see dp1.DefensiveSeriesExpansionTimeout.
-			expandCtx, cancel := context.WithTimeout(r.context, dp1.DefensiveSeriesExpansionTimeout)
-			expanded := r.dp1.ExpandSeriesItems(expandCtx, *playerStatus.Playlist, 0)
-			cancel()
-			staticInline = &expanded
-			staticInlineContext = playerStatus.ContentContext
-		default:
-			// A displayPlaylist status carrying neither a URL nor an inline playlist
-			// is the player's fresh-boot/unconfigured state (nothing assigned yet),
-			// not a failure. Returning an error here would pin the startup loop at
-			// PLAYER_STATUS_POLLING_INTERVAL and emit an Error every pass for as
-			// long as the device sits unconfigured — hours on a first boot with no
-			// network. There is nothing to refresh; report success so the refresher
-			// settles into its normal PLAYLIST_REFRESH_INTERVAL cadence. This check
-			// must stay in sync with resolveDisplayedPlaylist's own default case
-			// (which returns an error instead, for
-			// resyncKioskReplayScopeToCurrentDisplay's best-effort caller where an
-			// error is simply logged and swallowed).
-			return nil
 		}
+	case playerStatus.Playlist != nil:
+		// recastForMode's internal re-display (feral-file/ffos-user#454)
+		// rebuilds the on-screen document as a static dp1_call with its
+		// original playlistUrl/dynamicQuery markers stripped (see
+		// recastForMode's doc), so an otherwise-correct "nothing
+		// refreshable" static document must not be assumed before
+		// checking for a source retained behind this SAME id — a
+		// retained source from a since-superseded display request (a different
+		// playlist, or default playback) is never reused, because
+		// RefreshSource only returns non-zero for a matching id
+		// (feralfile-bot F1 on PR #454, 2026-11-10 14:15).
+		if r.scheduler != nil {
+			if retained := r.scheduler.RefreshSource(playerStatus.Playlist.ID); !retained.IsZero() {
+				contextUnknown = retained.ContentContext == ""
+				schedulerSource = retained
+				break
+			}
+		}
+		// Static inline player status only contains the filtered active set and
+		// no refreshable source identity, so it cannot rebuild future items.
+		r.logger.Debug("Playlist has no dynamic queries, skipping player resend")
+		contextUnknown = playerStatus.ContentContext == ""
+		// Defensive, not load-bearing: see resolveDisplayedPlaylist's own
+		// static branch below, which this is the third occurrence of the
+		// same condition for (the second is commandrouter/offlinecache.go's
+		// resolveDisplayedPlaylist). Every display path now expands a
+		// series before the player ever reports a playlist back, so this
+		// is a no-op today — but the replay scope this feeds must agree
+		// with what resolveDisplayedPlaylist would derive from the same
+		// playerStatus, and relying on that invariant holding forever
+		// (round 1 found it did not, for this exact function) is how the
+		// next reviewer finds it a fourth time.
+		// Short-deadlined because this runs on the refresher's one
+		// select loop: see dp1.DefensiveSeriesExpansionTimeout.
+		expandCtx, cancel := context.WithTimeout(r.context, dp1.DefensiveSeriesExpansionTimeout)
+		expanded := r.dp1.ExpandSeriesItems(expandCtx, *playerStatus.Playlist, 0)
+		cancel()
+		staticInline = &expanded
+		staticInlineContext = playerStatus.ContentContext
+	default:
+		// A displayPlaylist status carrying neither a URL nor an inline playlist
+		// is the player's fresh-boot/unconfigured state (nothing assigned yet),
+		// not a failure. Returning an error here would pin the startup loop at
+		// PLAYER_STATUS_POLLING_INTERVAL and emit an Error every pass for as
+		// long as the device sits unconfigured — hours on a first boot with no
+		// network. There is nothing to refresh; report success so the refresher
+		// settles into its normal PLAYLIST_REFRESH_INTERVAL cadence. This check
+		// must stay in sync with resolveDisplayedPlaylist's own default case
+		// (which returns an error instead, for
+		// resyncKioskReplayScopeToCurrentDisplay's best-effort caller where an
+		// error is simply logged and swallowed).
+		return nil
 	}
 
 	if staticInline != nil {
@@ -764,19 +749,13 @@ func (r *refresher) processPlayingPlaylist(forceCast bool) (err error) {
 	}
 
 	var playlist *dp1.Playlist
-	var kind string
 	switch {
 	case schedulerSource.PlaylistURL != "":
-		kind = "playlist URL"
 		currentlyDisplayed := r.currentlyDisplayedItems(playerStatus)
 		// Built from schedulerSource.ContentContext, not playerStatus — the
-		// scheduler-owned branch this case serves may hold no playerStatus
-		// yet (currentlyDisplayed's own fetch above is lazy). legacySchedulerSource
-		// folds in the same way it does for contextUnknown below, before the
-		// projection that actually uses it: both answer the identical "will this
-		// tick's display be filtered at all" question, just at two different points
-		// in this function (feralfile-bot F7, 2026-11-13).
-		displayFilter := r.contentDisplayFilter(schedulerSource.ContentContext, contextUnknown || legacySchedulerSource)
+		// retained-source branch this case serves may carry the retained
+		// context rather than the status's (feralfile-bot F7, 2026-11-13).
+		displayFilter := r.contentDisplayFilter(schedulerSource.ContentContext, contextUnknown)
 		playlist, err = r.narrowedPlaylistFromURL(schedulerSource.PlaylistURL, currentlyDisplayed, displayFilter)
 		if err != nil {
 			// Offline fallback: serve the last successfully cached body for
@@ -788,14 +767,12 @@ func (r *refresher) processPlayingPlaylist(forceCast bool) (err error) {
 			}
 		}
 	case schedulerSource.DynamicPlaylist != nil:
-		kind = "dynamic playlist"
 		var hydrated *dp1.Playlist
 		if hydrated, err = r.dp1.HydrateDynamicPlaylist(r.context, *schedulerSource.DynamicPlaylist); err == nil {
 			playlist = r.resolveSeries(hydrated, nil, r.currentlyDisplayedItems(playerStatus),
-				r.contentDisplayFilter(schedulerSource.ContentContext, contextUnknown || legacySchedulerSource))
+				r.contentDisplayFilter(schedulerSource.ContentContext, contextUnknown))
 		}
 	case len(schedulerSource.StaticDocument) > 0:
-		kind = "inline playlist"
 		var decoded dp1.Playlist
 		if err = r.json.Unmarshal(schedulerSource.StaticDocument, &decoded); err == nil {
 			// A restored inline source retains the exact bytes but loses its
@@ -826,15 +803,12 @@ func (r *refresher) processPlayingPlaylist(forceCast bool) (err error) {
 		// source returns is the accepted trade; a blocked work on the wall is
 		// not.
 		r.retireBlockedCurrentWithoutASource(schedulerSource, nativeFence)
-		return r.handleRefreshError(err, kind, schedulerSource)
+		return err
 	}
 
 	contentContext, contextErr := contentpolicy.NormalizeContext(schedulerSource.ContentContext)
 	if contextErr != nil {
 		return contextErr
-	}
-	if legacySchedulerSource {
-		contextUnknown = true
 	}
 	// Resolution is done; take the policy lock now and hold it through the
 	// projection and the player send (see the note at the top of this function).
@@ -911,10 +885,8 @@ func (r *refresher) processPlayingPlaylist(forceCast bool) (err error) {
 		r.syncReplayScopeLocked(playlist)
 	}
 
-	var schedulerSnapshot playlistschedule.Snapshot
-	schedulerMutated := false
-	// Captured before the scheduler filters the playlist: the verdict and the
-	// identity belong to the document as resolved.
+	// Captured before the send: the verdict and the identity belong to the
+	// document as resolved.
 	refreshVerdict := playlist.Verification
 	refreshPlaylistID := playlist.ID
 
@@ -935,60 +907,25 @@ func (r *refresher) processPlayingPlaylist(forceCast bool) (err error) {
 
 	sendErr := error(nil)
 	send := func() {
-		effectiveForceCast := forceCast
 		if r.scheduler != nil {
 			if r.scheduler.AuthorityToken() != authorityToken {
 				r.logger.Debug("Skipping obsolete playlist refresh after playlist authority changed")
 				return
 			}
-			// Sampled here, under the same push lock as the PrepareWithSource
-			// call below, not earlier at the top of this function: an earlier,
-			// unlocked read could be flipped by a concurrent display request/RecomputeNow in
-			// the window before this closure runs, which would force-display a soft
-			// refresh (a visible artwork restart) off a stale "cache was cold"
-			// reading even though the cache is actually already warm.
-			hadDisplayAtCache := r.scheduler.HasCache()
-			hadRestoredPending := r.scheduler.RestoredPending()
-			schedulerSnapshot = r.scheduler.Snapshot()
-			playlist = r.scheduler.PrepareWithSource(playlist, schedulerSource)
-			schedulerMutated = true
-			if playlist == nil {
+			if playlist = r.scheduler.Prepare(playlist); playlist == nil {
 				sendErr = errors.New("playlist has invalid displayAt")
-				r.scheduler.Restore(schedulerSnapshot)
 				return
 			}
-			if len(playlist.Items) == 0 {
-				if retireBlockedCurrent {
-					command.Arguments["dp1_call"] = playlist
-					result, callErr := r.sendPlayerCommand(command, nativeFence)
-					sendErr = callErr
-					if sendErr == nil && !playerresponse.OK(result) {
-						sendErr = errPlayerRejectedRefresh
-					}
-					if sendErr != nil {
-						r.scheduler.Restore(schedulerSnapshot)
-					} else {
-						r.scheduler.Commit()
-					}
-					return
-				}
-				// Keep the future schedule armed, but do not send an empty list:
-				// the player rejects it and cannot improve the current artwork.
-				r.scheduler.Commit()
-				return
-			}
-			effectiveForceCast = effectiveForceCast ||
-				(r.scheduler.HasCache() && (!hadDisplayAtCache || hadRestoredPending))
 		}
-		if effectiveForceCast {
-			// effectiveForceCast is true for either of two reasons. (1) After a
-			// controld restart the memory cache may be empty, so the refresher may
-			// be the first path to reconstruct scheduler ownership from
-			// URL/dynamic/player status; force-display that first scheduled
-			// reconstruction, since a soft refresh can defer when the current item
-			// disappeared from the new set. (2) The caller (background()'s startup
-			// loop) is escalating out of a soft refresh the player has rejected
-			// repeatedly, forceCast, independent of scheduler cache state.
+		// Nothing to show (the content policy hid every item): keep the
+		// current artwork, since the host rejects an empty list, unless the
+		// item on screen is itself blocked and must be retired.
+		if len(playlist.Items) == 0 && !retireBlockedCurrent {
+			return
+		}
+		if forceCast {
+			// The caller (background()'s startup loop) is escalating out of a
+			// soft refresh the player has rejected repeatedly.
 			command.Arguments = map[string]interface{}{
 				"intent": map[string]interface{}{
 					"action": "now_display",
@@ -1014,7 +951,7 @@ func (r *refresher) processPlayingPlaylist(forceCast bool) (err error) {
 		// leaves the slot in that state: an omission.
 		if r.activeVerdict != nil {
 			switch {
-			case refreshVerdict == nil || effectiveForceCast:
+			case refreshVerdict == nil || forceCast:
 				r.activeVerdict.Clear()
 			default:
 				r.activeVerdict.ReconcileSoft(refreshVerdict.Status)
@@ -1036,8 +973,8 @@ func (r *refresher) processPlayingPlaylist(forceCast bool) (err error) {
 			sendErr = errPlayerRejectedRefresh
 		}
 		// Publish what this push did to the screen (#307), inside the send
-		// closure — under WithPlayerPush — so it is ordered against display requests
-		// and cutovers. A force-display (now_display) replaces the artwork at
+		// closure — under WithPlayerPush — so it is ordered against display
+		// requests. A force-display (now_display) replaces the artwork at
 		// once, so its verdict is published outright; a verdict-less push
 		// (the cached-copy fallback) CLEARS the slot rather than leaving a
 		// previous verdict standing for the same URL. A SOFT refresh was
@@ -1052,21 +989,16 @@ func (r *refresher) processPlayingPlaylist(forceCast bool) (err error) {
 				// the bump hook left it (cleared); the new generation's
 				// reconciliation re-pushes and publishes afresh.
 				r.logger.Info("playlist refresh: page generation changed across the send; verdict left unpublished")
-			case effectiveForceCast && futureOnly:
+			case forceCast && futureOnly:
 				// The host keeps the outgoing work on screen and restamps it
 				// at this generation under the same id until a cohort
 				// activates: no fence tells the two documents apart.
 				r.activeVerdict.Clear()
-			case effectiveForceCast:
+			case forceCast:
 				instance, generation, _ := playerresponse.Runtime(result)
 				r.activeVerdict.Set(refreshPlaylistID, schedulerSource.PlaylistURL, refreshVerdict.Status,
 					sigverify.Fence{Instance: instance, Generation: generation})
 			}
-		}
-		if schedulerMutated && sendErr != nil {
-			r.scheduler.Restore(schedulerSnapshot)
-		} else if schedulerMutated {
-			r.scheduler.Commit()
 		}
 	}
 	if r.scheduler != nil {
@@ -1425,66 +1357,6 @@ func (r *refresher) syncReplayScopeLocked(playlist *dp1.Playlist) {
 	// with a stale playlist's scope — see KioskReplay.PlaybackGeneration's
 	// doc.
 	r.kioskReplay.MarkPlaybackChanged()
-}
-
-// handleRefreshError degrades to the displayAt cache only for transient fetch
-// failures (see isTransientPlaylistRefreshError): those recompute from the
-// still-valid cached schedule and report success. Schema/parse/permanent
-// errors are returned as-is instead of being swallowed here, so the caller
-// logs them at Error level and a persistently bad feed stays visible in the
-// journal — but this function never clears the scheduler's cached active set
-// (s.full/s.source) either way, for either error class. A wall display
-// deliberately keeps showing its last-known-good playlist through a broken
-// feed rather than going blank; only Clear or a new Prepare/PrepareWithSource
-// ever drops that cache.
-func (r *refresher) handleRefreshError(err error, kind string, source playlistschedule.Source) error {
-	if r.scheduler != nil &&
-		r.scheduler.HasCache() &&
-		!r.scheduler.RestoredPending() &&
-		r.scheduler.SourceMatches(source) &&
-		isTransientPlaylistRefreshError(err) {
-		r.logger.Warn("Playlist refresh failed transiently; recomputing from displayAt cache",
-			zap.String("kind", kind),
-			zap.Error(err))
-		r.scheduler.ResumePersisted(r.context)
-		return nil
-	}
-	return err
-}
-
-// isTransientPlaylistRefreshError reports transport / upstream-availability
-// failures where retrying from the cached displayAt playlist is safe.
-// Deterministic data/config errors (malformed JSON, invalid dynamicQuery,
-// permanent DNS, non-timeout URL failures) return false.
-func isTransientPlaylistRefreshError(err error) bool {
-	if err == nil {
-		return false
-	}
-	var dnsErr *net.DNSError
-	if errors.As(err, &dnsErr) {
-		// Prefer DNSError fields over deprecated net.Error.Temporary().
-		return dnsErr.IsTemporary || dnsErr.IsTimeout
-	}
-	var netErr net.Error
-	if errors.As(err, &netErr) {
-		// Timeouts are the well-defined transient class; Temporary() is
-		// deprecated (SA1019) and not reliable across net implementations.
-		return netErr.Timeout()
-	}
-	var urlErr *url.Error
-	if errors.As(err, &urlErr) {
-		// url.Error wraps both transport blips and permanent config mistakes
-		// (bad scheme, invalid URL). Only the inner error decides.
-		return isTransientPlaylistRefreshError(urlErr.Err)
-	}
-	// dp1.fetchPlaylist wraps non-2xx as "fetch playlist failed: <Status>".
-	// Treat 5xx / 429 as temporary upstream unavailability; 4xx stays hard-fail.
-	msg := err.Error()
-	if strings.Contains(msg, "fetch playlist failed: 5") ||
-		strings.Contains(msg, "fetch playlist failed: 429") {
-		return true
-	}
-	return false
 }
 
 // resolveDisplayedPlaylist resolves the playlist described by playerStatus

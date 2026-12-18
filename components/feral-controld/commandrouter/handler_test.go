@@ -1565,10 +1565,6 @@ func TestCommandHandler_Metrics_DisplayDefaultPlaylist_NoMetrics(t *testing.T) {
 		Return(playerResult, nil).
 		Times(1)
 
-	ts.mockStatusPoller.EXPECT().
-		ForceRefresh().
-		Times(1)
-
 	_, err := ts.handler.Process(ts.ctx, commands.Command{
 		Type:      commands.CMD_DISPLAY_DEFAULT_PLAYLIST,
 		Arguments: map[string]interface{}{},

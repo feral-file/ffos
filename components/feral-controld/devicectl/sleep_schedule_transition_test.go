@@ -183,9 +183,8 @@ func TestApplySleepTransitionLocked_GenerationMovedDuringSend_NotRecordedApplied
 
 	err := e.applySleepTransitionLocked(context.Background(), sleepschedule.StateSleeping, "test")
 	// [minor #8] applySleepTransitionLocked itself returns the distinct
-	// errSleepTransitionGenerationRace sentinel (not nil) so its own callers'
-	// onAwake-edge check is correctly suppressed and the schedule-loop path
-	// re-drives; it is applySleepTransition (the RPC-facing wrapper, tested
+	// errSleepTransitionGenerationRace sentinel (not nil) so the
+	// schedule-loop path re-drives; it is applySleepTransition (the RPC-facing wrapper, tested
 	// separately) that swallows this specific error before it reaches a
 	// manual-override caller — a generation race is not itself a send
 	// failure FROM THE CALLER'S perspective, but it IS unconfirmed from this
@@ -195,13 +194,12 @@ func TestApplySleepTransitionLocked_GenerationMovedDuringSend_NotRecordedApplied
 	assert.Equal(t, sleepschedule.StateSleeping, e.sleepAttempted)
 }
 
-// TestApplySleepTransition_GenerationRace_SwallowsErrorAndSuppressesOnAwake
-// pins minor #8 end to end: applySleepTransition (the RPC-facing wrapper)
-// must swallow the generation-race sentinel — the send itself did not fail,
-// so a manual wakeNow still reports success to its caller — while onAwake
-// must NOT fire for the unconfirmed wake (it would otherwise fire again on
-// the schedule loop's next re-drive too, double-recomputing displayAt).
-func TestApplySleepTransition_GenerationRace_SwallowsErrorAndSuppressesOnAwake(t *testing.T) {
+// TestApplySleepTransition_GenerationRace_SwallowsError pins minor #8 end to
+// end: applySleepTransition (the RPC-facing wrapper) must swallow the
+// generation-race sentinel — the send itself did not fail, so a manual
+// wakeNow still reports success to its caller — while the tracker does not
+// record the unconfirmed wake as applied.
+func TestApplySleepTransition_GenerationRace_SwallowsError(t *testing.T) {
 	ctrl := gomock.NewController(t)
 	mockPlayer := mocks.NewMockPlayer(ctrl)
 	mockPlayer.EXPECT().Ready().Return(true).AnyTimes()
@@ -222,19 +220,10 @@ func TestApplySleepTransition_GenerationRace_SwallowsErrorAndSuppressesOnAwake(t
 	}
 	ctx := context.Background()
 
-	called := make(chan struct{}, 1)
-	SetOnAwake(e, func(context.Context) { called <- struct{}{} }, zaptest.NewLogger(t))
-
 	require.NoError(t, e.applySleepTransition(ctx, sleepschedule.StateSleeping, "test-sleep"))
 
 	err := e.applySleepTransition(ctx, sleepschedule.StateAwake, "test-wake")
 	require.NoError(t, err, "a generation race must not surface to the RPC-facing caller")
-
-	select {
-	case <-called:
-		t.Fatal("onAwake must not fire for an unconfirmed (generation-raced) wake")
-	case <-time.After(100 * time.Millisecond):
-	}
 
 	e.sleepApplyMu.Lock()
 	state := e.sleepPlayerState
@@ -364,235 +353,4 @@ func TestApplyFfpPowerStateAsyncConcurrentEnqueue(t *testing.T) {
 		}(g)
 	}
 	wg.Wait()
-}
-
-func TestSetOnAwake_FiresAfterSuccessfulWakeOutsideSleepLock(t *testing.T) {
-	ctrl := gomock.NewController(t)
-	mockPlayer := mocks.NewMockPlayer(ctrl)
-	mockPlayer.EXPECT().Ready().Return(true).AnyTimes()
-	mockPlayer.EXPECT().Send(gomock.Any()).Return(map[string]any{"message": map[string]any{"ok": true}}, nil).AnyTimes()
-
-	e := &executor{
-		player: mocks.CommandSender{Player: mockPlayer},
-		logger: zaptest.NewLogger(t),
-	}
-	ctx := context.Background()
-
-	called := make(chan struct{}, 1)
-	SetOnAwake(e, func(callCtx context.Context) {
-		assert.Equal(t, ctx, callCtx)
-		called <- struct{}{}
-	}, zaptest.NewLogger(t))
-
-	// The hook fires on the sleep→awake EDGE only, so the wake must end a
-	// recorded sleep.
-	require.NoError(t, e.applySleepTransition(ctx, sleepschedule.StateSleeping, "test-sleep"))
-	require.NoError(t, e.applySleepTransition(ctx, sleepschedule.StateAwake, "test-wake"))
-
-	select {
-	case <-called:
-	case <-time.After(2 * time.Second):
-		t.Fatal("onAwake was not called after successful wake")
-	}
-
-	// Taking sleepApplyMu after the callback returned proves the wake path
-	// released it before invoking onAwake (otherwise this would deadlock with
-	// a callback that also needed the lock).
-	done := make(chan struct{})
-	go func() {
-		e.sleepApplyMu.Lock()
-		_ = e.sleepPlayerState
-		e.sleepApplyMu.Unlock()
-		close(done)
-	}()
-	select {
-	case <-done:
-	case <-time.After(2 * time.Second):
-		t.Fatal("sleepApplyMu still held after wake+onAwake")
-	}
-}
-
-func TestSetOnAwake_NotCalledOnSleep(t *testing.T) {
-	ctrl := gomock.NewController(t)
-	mockPlayer := mocks.NewMockPlayer(ctrl)
-	mockPlayer.EXPECT().Ready().Return(true).AnyTimes()
-	mockPlayer.EXPECT().Send(gomock.Any()).Return(map[string]any{"message": map[string]any{"ok": true}}, nil).AnyTimes()
-
-	e := &executor{
-		player: mocks.CommandSender{Player: mockPlayer},
-		logger: zaptest.NewLogger(t),
-	}
-	called := 0
-	SetOnAwake(e, func(context.Context) { called++ }, zaptest.NewLogger(t))
-
-	require.NoError(t, e.applySleepTransition(context.Background(), sleepschedule.StateSleeping, "test-sleep"))
-	assert.Equal(t, 0, called)
-}
-
-// The hook must fire only on the sleep→awake edge: awake applies with no
-// recorded sleep (boot, or a player restart that invalidated the tracker) and
-// awake→awake re-drives (wakeNow on an already-awake device) are routine and
-// would otherwise force-push — and visibly remount — an unchanged displayAt
-// set on every reconnect, doubling the on-connect RecomputeNow.
-func TestSetOnAwake_NotCalledWithoutSleepEdge(t *testing.T) {
-	ctrl := gomock.NewController(t)
-	mockPlayer := mocks.NewMockPlayer(ctrl)
-	mockPlayer.EXPECT().Ready().Return(true).AnyTimes()
-	mockPlayer.EXPECT().Send(gomock.Any()).Return(map[string]any{"message": map[string]any{"ok": true}}, nil).AnyTimes()
-
-	e := &executor{
-		player: mocks.CommandSender{Player: mockPlayer},
-		logger: zaptest.NewLogger(t),
-	}
-	ctx := context.Background()
-	called := 0
-	SetOnAwake(e, func(context.Context) { called++ }, zaptest.NewLogger(t))
-
-	// Boot / post-invalidation shape: no recorded prior state.
-	require.NoError(t, e.applySleepTransition(ctx, sleepschedule.StateAwake, "boot-awake"))
-	assert.Equal(t, 0, called, "awake with no recorded sleep must not fire the hook")
-
-	// Awake→awake re-drive (wakeNow on an already-awake device).
-	require.NoError(t, e.applySleepTransition(ctx, sleepschedule.StateAwake, "redundant-wake"))
-	assert.Equal(t, 0, called, "awake→awake re-drive must not fire the hook")
-
-	// player restart invalidates the tracker; the loop's awake re-drive of the
-	// reloaded (awake) page must not fire either — the on-connect RecomputeNow
-	// already serves that page.
-	e.invalidatePlayerSleepState()
-	require.NoError(t, e.applySleepTransitionIfChanged(ctx, sleepschedule.StateAwake, "reconnect-redrive"))
-	assert.Equal(t, 0, called, "post-reconnect awake re-drive must not fire the hook")
-
-	// A real edge still fires.
-	require.NoError(t, e.applySleepTransition(ctx, sleepschedule.StateSleeping, "sleep"))
-	require.NoError(t, e.applySleepTransition(ctx, sleepschedule.StateAwake, "wake"))
-	assert.Equal(t, 1, called, "sleep→awake edge must fire the hook")
-}
-
-// A FAILED sleep apply still records StateSleeping (not-applied), and the
-// player state behind it is unknown — a displayAt timer may have fired into
-// it. The subsequent awake must treat that as the edge and fire the hook:
-// one redundant push is the safe direction, a stale playlist is not.
-func TestSetOnAwake_FiresAfterFailedSleepApply(t *testing.T) {
-	ctrl := gomock.NewController(t)
-	mockPlayer := mocks.NewMockPlayer(ctrl)
-	mockPlayer.EXPECT().Ready().Return(true).AnyTimes()
-	failNext := true
-	mockPlayer.EXPECT().Send(gomock.Any()).DoAndReturn(
-		func(string) (interface{}, error) {
-			if failNext {
-				failNext = false
-				return nil, assert.AnError
-			}
-			return map[string]any{"message": map[string]any{"ok": true}}, nil
-		}).AnyTimes()
-
-	e := &executor{
-		player: mocks.CommandSender{Player: mockPlayer},
-		logger: zaptest.NewLogger(t),
-	}
-	ctx := context.Background()
-	called := 0
-	SetOnAwake(e, func(context.Context) { called++ }, zaptest.NewLogger(t))
-
-	require.Error(t, e.applySleepTransition(ctx, sleepschedule.StateSleeping, "failing-sleep"))
-	require.NoError(t, e.applySleepTransition(ctx, sleepschedule.StateAwake, "wake-after-failed-sleep"))
-	assert.Equal(t, 1, called)
-}
-
-// TestSetOnAwake_FailedWakeThenRetryFiresOnce is M1: a successful sleep
-// followed by a FAILED wake attempt (transport error) must not itself fire
-// onAwake (nothing succeeded), but the RETRY that follows must — the failed
-// wake left the tracker at playerUnknownFailed with lastGood==sleeping, and
-// the onAwake predicate's M1 disjunct (state==playerUnknownFailed &&
-// lastGood==sleeping) must catch it.
-func TestSetOnAwake_FailedWakeThenRetryFiresOnce(t *testing.T) {
-	ctrl := gomock.NewController(t)
-	mockPlayer := mocks.NewMockPlayer(ctrl)
-	mockPlayer.EXPECT().Ready().Return(true).AnyTimes()
-	failNext := false
-	mockPlayer.EXPECT().Send(gomock.Any()).DoAndReturn(
-		func(string) (interface{}, error) {
-			if failNext {
-				failNext = false
-				return nil, assert.AnError
-			}
-			return map[string]any{"message": map[string]any{"ok": true}}, nil
-		}).AnyTimes()
-
-	e := &executor{player: mocks.CommandSender{Player: mockPlayer}, logger: zaptest.NewLogger(t)}
-	ctx := context.Background()
-	called := 0
-	SetOnAwake(e, func(context.Context) { called++ }, zaptest.NewLogger(t))
-
-	require.NoError(t, e.applySleepTransition(ctx, sleepschedule.StateSleeping, "sleep"))
-	assert.Equal(t, 0, called)
-
-	failNext = true
-	require.Error(t, e.applySleepTransition(ctx, sleepschedule.StateAwake, "wake-fails"))
-	assert.Equal(t, 0, called, "a failed wake attempt itself must not fire the hook")
-
-	require.NoError(t, e.applySleepTransition(ctx, sleepschedule.StateAwake, "wake-retry"))
-	assert.Equal(t, 1, called, "the retry after a failed wake must fire exactly once")
-}
-
-// TestSetOnAwake_InvalidateDuringAwakeHoursFiresZero: a player restart during
-// awake hours (the schedule's cached desired state is awake) must invalidate
-// the tracker to playerFreshDocument with desiredAtInvalidate==awake, and the
-// subsequent awake re-drive must NOT fire onAwake — the reconnect
-// double-push this predicate exists to suppress.
-func TestSetOnAwake_InvalidateDuringAwakeHoursFiresZero(t *testing.T) {
-	ctrl := gomock.NewController(t)
-	mockPlayer := mocks.NewMockPlayer(ctrl)
-	mockPlayer.EXPECT().Ready().Return(true).AnyTimes()
-	mockPlayer.EXPECT().Send(gomock.Any()).Return(map[string]any{"message": map[string]any{"ok": true}}, nil).AnyTimes()
-
-	e := &executor{player: mocks.CommandSender{Player: mockPlayer}, logger: zaptest.NewLogger(t)}
-	ctx := context.Background()
-	called := 0
-	SetOnAwake(e, func(context.Context) { called++ }, zaptest.NewLogger(t))
-
-	// The schedule loop's per-tick cache, as it would be during awake hours.
-	e.sleepApplyMu.Lock()
-	e.sleepScheduleDesiredCache = sleepschedule.StateAwake
-	e.sleepApplyMu.Unlock()
-
-	e.invalidatePlayerSleepState()
-	e.sleepApplyMu.Lock()
-	assert.Equal(t, playerFreshDocument, e.sleepPlayerState)
-	assert.Equal(t, sleepschedule.StateAwake, e.sleepDesiredAtInvalidate)
-	e.sleepApplyMu.Unlock()
-
-	require.NoError(t, e.applySleepTransitionIfChanged(ctx, sleepschedule.StateAwake, "reconnect-redrive"))
-	assert.Equal(t, 0, called, "invalidate during awake hours must not fire the hook on the awake re-drive")
-}
-
-// TestSetOnAwake_RestartWhileSleepingWakeBoundaryFiresOnce is [NV8]: a
-// restart while the schedule says sleeping — with the sleeping re-drive
-// skipped or deferred, so the tracker is STILL playerFreshDocument when the
-// wake boundary arrives — must still fire onAwake at that boundary. Without
-// this disjunct the displayAt recompute would stay silent from boot to wake.
-func TestSetOnAwake_RestartWhileSleepingWakeBoundaryFiresOnce(t *testing.T) {
-	ctrl := gomock.NewController(t)
-	mockPlayer := mocks.NewMockPlayer(ctrl)
-	mockPlayer.EXPECT().Ready().Return(true).AnyTimes()
-	mockPlayer.EXPECT().Send(gomock.Any()).Return(map[string]any{"message": map[string]any{"ok": true}}, nil).AnyTimes()
-
-	e := &executor{player: mocks.CommandSender{Player: mockPlayer}, logger: zaptest.NewLogger(t)}
-	ctx := context.Background()
-	called := 0
-	SetOnAwake(e, func(context.Context) { called++ }, zaptest.NewLogger(t))
-
-	// Restart at 03:00: the schedule's cached desired state is sleeping.
-	e.sleepApplyMu.Lock()
-	e.sleepScheduleDesiredCache = sleepschedule.StateSleeping
-	e.sleepApplyMu.Unlock()
-	e.invalidatePlayerSleepState()
-
-	// The sleeping re-drive never lands before the wake boundary (deferred,
-	// skipped, or simply overtaken by the schedule): the tracker is still
-	// playerFreshDocument with desiredAtInvalidate==sleeping when 07:00
-	// arrives and the loop applies awake.
-	require.NoError(t, e.applySleepTransitionIfChanged(ctx, sleepschedule.StateAwake, "wake-boundary"))
-	assert.Equal(t, 1, called, "restart-while-sleeping must still fire at the wake boundary")
 }

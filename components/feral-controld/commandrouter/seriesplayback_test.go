@@ -521,13 +521,10 @@ func TestCommandHandler_SetSeriesPlayback_RecastOfAPlaylistURLCastDoesNotReResol
 // is feralfile-bot's F1 on PR #454: rememberSeriesCast retained the resolved
 // items but not the originating playlistschedule.Source, so
 // recastForMode's rebuilt document — always classified as a static dp1_call
-// (see the DynamicQuery-clearing fix just above) — reached the scheduler's
-// PrepareWithSource with a ZERO-VALUE source, silently resetting the
-// scheduler's durable playlistUrl the moment the display request also carries a
-// displayAt schedule (PrepareWithSource only writes s.source for a
-// scheduled result — see HasDisplayAtSchedule's doc). A real
+// (see the DynamicQuery-clearing fix just above) — would retain a
+// ZERO-VALUE refresh source for a displayAt-scheduled cast. A real
 // playlistschedule.Scheduler is wired (not mocked) so this pins the actual
-// stored Source, not just that a re-display happened.
+// retained Source, not just that a re-display happened.
 func TestCommandHandler_SetSeriesPlayback_RecastOfAScheduledPlaylistURLCastPreservesTheSchedulerSource(t *testing.T) {
 	ctrl := gomock.NewController(t)
 	defer ctrl.Finish()
@@ -547,7 +544,7 @@ func TestCommandHandler_SetSeriesPlayback_RecastOfAScheduledPlaylistURLCastPrese
 		func(c context.Context, _ time.Duration) error { <-c.Done(); return c.Err() },
 	).AnyTimes()
 
-	sched := playlistschedule.New(ctx, mocks.CommandSender{Player: mockPlayer}, mockClock, func() *time.Location { return loc }, logger)
+	sched := playlistschedule.New(func() *time.Location { return loc }, logger)
 	handler := commandrouter.New(mockExecutor, mocks.CommandSender{Player: mockPlayer}, mockDP1, mockStatusPoller, nil, nil, nil, sched, wrapper.NewJSON(), logger)
 	commandrouter.SetSeriesPlayback(handler, newSeriesPlaybackStore(t), logger)
 
@@ -598,9 +595,8 @@ func TestCommandHandler_SetSeriesPlayback_RecastOfAScheduledPlaylistURLCastPrese
 		Arguments: map[string]interface{}{"playlistUrl": url},
 	})
 	require.NoError(t, err)
-	require.True(t, sched.HasCache())
 	wantSource := playlistschedule.Source{PlaylistURL: url, ContentContext: "curated"}
-	require.Equal(t, wantSource, sched.Source(), "the initial scheduled display request must record its originating playlistUrl")
+	require.Equal(t, wantSource, sched.RefreshSource("playlist-1"), "the initial scheduled display request must record its originating playlistUrl")
 
 	result, err := handler.Process(ctx, commands.Command{
 		Type:      commands.CMD_SET_SERIES_PLAYBACK,
@@ -609,15 +605,14 @@ func TestCommandHandler_SetSeriesPlayback_RecastOfAScheduledPlaylistURLCastPrese
 	require.NoError(t, err)
 	assert.Equal(t, true, result.(map[string]interface{})["ok"])
 
-	assert.Equal(t, wantSource, sched.Source(),
-		"recastForMode's re-display must preserve the original playlistUrl source, not reset the scheduler to a zero-value static source")
+	assert.Equal(t, wantSource, sched.RefreshSource("playlist-1"),
+		"recastForMode's re-display must preserve the original playlistUrl source, not reset it to a zero-value static source")
 }
 
 // TestCommandHandler_SetSeriesPlayback_RecastOfAnUnscheduledPlaylistURLCastPreservesTheRefreshSource
 // is feralfile-bot's F1 on PR #454's SECOND review (2026-11-10 14:15): the
-// first F1 fix (the test above) only restored the scheduler's own `source`
-// field, which PrepareWithSource persists only for a scheduled result (see
-// its own doc) — an UNSCHEDULED series still re-display as a static dp1_call
+// first F1 fix (the test above) only covered a scheduled result — an
+// UNSCHEDULED series still re-display as a static dp1_call
 // with no playlistUrl of its own, and nothing retained the original source
 // anywhere the refresher could read it. A real playlistschedule.Scheduler is
 // wired (not mocked) so this pins the actual retained value, not just that a
@@ -641,7 +636,7 @@ func TestCommandHandler_SetSeriesPlayback_RecastOfAnUnscheduledPlaylistURLCastPr
 		func(c context.Context, _ time.Duration) error { <-c.Done(); return c.Err() },
 	).AnyTimes()
 
-	sched := playlistschedule.New(ctx, mocks.CommandSender{Player: mockPlayer}, mockClock, func() *time.Location { return loc }, logger)
+	sched := playlistschedule.New(func() *time.Location { return loc }, logger)
 	handler := commandrouter.New(mockExecutor, mocks.CommandSender{Player: mockPlayer}, mockDP1, mockStatusPoller, nil, nil, nil, sched, wrapper.NewJSON(), logger)
 	commandrouter.SetSeriesPlayback(handler, newSeriesPlaybackStore(t), logger)
 
@@ -688,7 +683,6 @@ func TestCommandHandler_SetSeriesPlayback_RecastOfAnUnscheduledPlaylistURLCastPr
 		Arguments: map[string]interface{}{"playlistUrl": url},
 	})
 	require.NoError(t, err)
-	require.False(t, sched.HasCache(), "an unscheduled display request must never arm the displayAt scheduler")
 	wantSource := playlistschedule.Source{PlaylistURL: url, ContentContext: "curated"}
 	require.Equal(t, wantSource, sched.RefreshSource("playlist-1"),
 		"the initial unscheduled display request must retain its originating playlistUrl for the refresher")
@@ -731,7 +725,7 @@ func TestCommandHandler_SetSeriesPlayback_RecastOfAnUnscheduledDynamicPlaylistCa
 		func(c context.Context, _ time.Duration) error { <-c.Done(); return c.Err() },
 	).AnyTimes()
 
-	sched := playlistschedule.New(ctx, mocks.CommandSender{Player: mockPlayer}, mockClock, func() *time.Location { return loc }, logger)
+	sched := playlistschedule.New(func() *time.Location { return loc }, logger)
 	handler := commandrouter.New(mockExecutor, mocks.CommandSender{Player: mockPlayer}, mockDP1, mockStatusPoller, nil, nil, nil, sched, wrapper.NewJSON(), logger)
 	commandrouter.SetSeriesPlayback(handler, newSeriesPlaybackStore(t), logger)
 
@@ -799,7 +793,6 @@ func TestCommandHandler_SetSeriesPlayback_RecastOfAnUnscheduledDynamicPlaylistCa
 		Arguments: map[string]interface{}{"dp1_call": dp1Call},
 	})
 	require.NoError(t, err)
-	require.False(t, sched.HasCache(), "an unscheduled display request must never arm the displayAt scheduler")
 
 	retained := sched.RefreshSource("playlist-2")
 	require.NotNil(t, retained.DynamicPlaylist, "the initial unscheduled dynamic display request must retain its originating dynamic document for the refresher")
@@ -955,77 +948,6 @@ func TestCommandHandler_SetSeriesPlayback_ConcurrentRequestsCoalesceWithoutLosin
 	getResult, err := handler.Process(context.Background(), commands.Command{Type: commands.CMD_GET_SERIES_PLAYBACK, Arguments: map[string]interface{}{}})
 	require.NoError(t, err)
 	assert.Equal(t, "full", getResult.(map[string]interface{})["seriesPlayback"], "the persisted setting must match what is actually on screen")
-}
-
-// feralfile-bot F2, 2026-10-30: once displayDefaultPlaylist has (possibly)
-// replaced a resolved series on screen, controld can no longer prove a
-// series is still there — the exact uncertainty clearVerdictForDefaultPlayback
-// already carries for the verdict. A later setSeriesPlayback must then be a
-// pure persist, never a re-display of the stale series over whatever is now
-// actually showing.
-func TestCommandHandler_SetSeriesPlayback_DefaultPlaybackInvalidatesTheSeriesCache(t *testing.T) {
-	ctrl := gomock.NewController(t)
-	defer ctrl.Finish()
-
-	mockExecutor := newRoutableExecutor(ctrl)
-	mockPlayer := mocks.NewMockPlayer(ctrl)
-	mockDP1 := mocks.NewMockDP1(ctrl)
-	mockStatusPoller := mocks.NewMockStatusPoller(ctrl)
-	logger := zaptest.NewLogger(t)
-	handler := commandrouter.New(mockExecutor, mocks.CommandSender{Player: mockPlayer}, mockDP1, mockStatusPoller, nil, nil, nil, nil, wrapper.NewJSON(), logger)
-	commandrouter.SetSeriesPlayback(handler, newSeriesPlaybackStore(t), logger)
-
-	group := &dp1.ResolvedSeriesGroup{
-		Representative: seriesEditionItem("item-series"),
-		Editions:       []dp1playlist.PlaylistItem{seriesEditionItem("a"), seriesEditionItem("b"), seriesEditionItem("c")},
-		Resolved:       true,
-	}
-	initialPlan := dp1.CastPlan{Segments: []dp1.CastSegment{{Group: group}}}
-	mockDP1.EXPECT().
-		ResolveSeriesCastPlan(gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any()).
-		Return(initialPlan).
-		Times(1)
-
-	// Exactly two player sends: the initial series display request, then
-	// displayDefaultPlaylist. setSeriesPlayback below must NOT trigger a
-	// third — recastForMode must see an invalidated cache.
-	mockPlayer.EXPECT().
-		Send(gomock.Any()).
-		Return(playerOkResponse(), nil).
-		Times(2)
-	mockStatusPoller.EXPECT().ForceRefresh().Times(2)
-
-	playlistMap := map[string]interface{}{
-		"dpVersion": "1.0.0",
-		"title":     "t",
-		"id":        "playlist-1",
-		"items": []interface{}{map[string]interface{}{
-			"id":     "item-series",
-			"source": "https://cdn.artworks.feralfile.io/0.mp4",
-			"provenance": map[string]interface{}{
-				"type":     "seriesRegistry",
-				"contract": map[string]interface{}{"chain": "evm", "seriesId": 387},
-			},
-		}},
-	}
-	_, err := handler.Process(context.Background(), commands.Command{
-		Type:      commands.CMD_DISPLAY_PLAYLIST,
-		Arguments: map[string]interface{}{"dp1_call": playlistMap},
-	})
-	require.NoError(t, err)
-
-	_, err = handler.Process(context.Background(), commands.Command{
-		Type:      commands.CMD_DISPLAY_DEFAULT_PLAYLIST,
-		Arguments: map[string]interface{}{},
-	})
-	require.NoError(t, err)
-
-	result, err := handler.Process(context.Background(), commands.Command{
-		Type:      commands.CMD_SET_SERIES_PLAYBACK,
-		Arguments: map[string]interface{}{"seriesPlayback": "first"},
-	})
-	require.NoError(t, err)
-	assert.Equal(t, true, result.(map[string]interface{})["ok"], "the setting itself must still persist")
 }
 
 // deadSourcesProber answers VerdictDead (HTTP 404) for every source in dead
@@ -1737,12 +1659,8 @@ func TestCommandHandler_SetSeriesPlayback_RecastDoesNotPushAGuessedSeqWhenAnothe
 // pins run-reviewer's consolidated F1 on pass 4 of this fix (2026-11-16): a
 // random-mode group's edition is decided once, at this display request's own Narrow
 // call — a displayAt schedule only defers WHEN that decided edition
-// reaches the screen, never WHAT it is. Before this fix, the push's own
-// survival check read playlist.Items AFTER the scheduler narrowed it down
-// to the active-now cohort, so an entirely-future display (the player is
-// never even sent anything — deferred:true) dropped the pick with no
-// survivor at all, leaving playlist-refresher with nothing to learn about
-// a display request that was genuinely accepted.
+// reaches the screen, never WHAT it is. The host receives the whole
+// schedule, so an entirely-future group's pick is pushed on acceptance.
 func TestCommandHandler_DisplayPlaylist_PushesTheAcceptedPickEvenWhenTheGroupIsDisplayAtDeferred(t *testing.T) {
 	ctrl := gomock.NewController(t)
 	defer ctrl.Finish()
@@ -1761,7 +1679,7 @@ func TestCommandHandler_DisplayPlaylist_PushesTheAcceptedPickEvenWhenTheGroupIsD
 		func(c context.Context, _ time.Duration) error { <-c.Done(); return c.Err() },
 	).AnyTimes()
 
-	sched := playlistschedule.New(ctx, mocks.CommandSender{Player: mockPlayer}, mockClock, func() *time.Location { return time.UTC }, logger)
+	sched := playlistschedule.New(func() *time.Location { return time.UTC }, logger)
 	handler := commandrouter.New(mockExecutor, mocks.CommandSender{Player: mockPlayer}, mockDP1, mockStatusPoller, nil, nil, nil, sched, wrapper.NewJSON(), logger)
 	commandrouter.SetSeriesPlayback(handler, newSeriesPlaybackStore(t), logger)
 
@@ -1791,8 +1709,8 @@ func TestCommandHandler_DisplayPlaylist_PushesTheAcceptedPickEvenWhenTheGroupIsD
 		Return(plan).
 		Times(1)
 
-	// Entirely future cohort: the player must never be sent anything.
-	mockPlayer.EXPECT().Send(gomock.Any()).Times(0)
+	// Entirely future cohort: the host still receives the whole schedule.
+	mockPlayer.EXPECT().Send(gomock.Any()).Return(playerOkResponse(), nil).Times(1)
 	mockStatusPoller.EXPECT().ForceRefresh().Times(1)
 
 	playlistMap := map[string]interface{}{
@@ -1813,8 +1731,7 @@ func TestCommandHandler_DisplayPlaylist_PushesTheAcceptedPickEvenWhenTheGroupIsD
 		Arguments: map[string]interface{}{"dp1_call": playlistMap},
 	})
 	require.NoError(t, err)
-	require.Equal(t, map[string]interface{}{"message": map[string]interface{}{"ok": true, "deferred": true}}, result,
-		"sanity: this display request is entirely future, so the scheduler defers it rather than sending anything")
+	require.Equal(t, true, result.(map[string]interface{})["message"].(map[string]interface{})["ok"])
 
 	require.Len(t, recorded, 1, "the random pick must be pushed even though its own segment is not due to display yet")
 	assert.Equal(t, key, recorded[0].Key)

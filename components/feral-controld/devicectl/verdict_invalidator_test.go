@@ -38,14 +38,11 @@ func TestSendDisplayDefaultPlaylist_InvalidatesVerdictBeforeSend(t *testing.T) {
 		}).
 		Times(1)
 
-	pushed := 0
 	e := &executor{logger: zap.NewNop(), player: mocks.CommandSender{Player: mockPlayer}}
-	e.setWithPlayerPush(func(fn func()) { pushed++; fn() })
 	SetVerdictInvalidator(e, active.Clear, zap.NewNop())
 
 	require.NoError(t, e.sendDisplayDefaultPlaylist(context.Background()))
 
-	assert.Equal(t, 1, pushed, "the send runs inside the push section")
 	assert.False(t, attestedAtSend, "the stale verdict must be gone before the send")
 }
 
