@@ -77,6 +77,10 @@ main() {
     rotate_log "$LOG_PATH" "$ROTATION_DIR"
     cleanup_old_logs "$LOG_PATH" "$ROTATION_DIR"
   done
+  # The retired web player's log is no longer written or listed above, so
+  # nothing else would ever prune what upgraded devices still hold, and
+  # uploadLogs would keep bundling it.
+  rm -rf /home/feralfile/.logs/feral-player.log /home/feralfile/.logs/backup/feral-player
 
   echo "Log rotation done: $(date)"
 }
