@@ -52,16 +52,29 @@ measurement showed it wrong** — the list that follows is the whole of it.
    (answered the same bytes for the same key on 2026-12-18). The owner's
    principle "no gateway written in FF OS" is **not met for chain reads**:
    like web3's list, this is a list of public nodes written into the device.
-9. **Real works are gzip (§9, unresolved).** Both measured collections —
-   Tezos Mandala (`KT1DKBvxiwDR7qazNuuxCxY2AaXnoytmDE7H`, key `001`,
-   843 bytes `1f8b…`) and `KT1EH8yKXkRoxNkULRB1dSuwhkKyi5LJH82o` (key `0DB`,
-   825 bytes `1f8b…`, an SVG once decompressed) — store **gzip** values with no
-   key extension. D1 and D4 serve the bytes as delivered as `text/html`, so
-   those works display as noise. Nothing in this implementation decompresses;
-   whether the player should read a gzip magic number and serve
-   `Content-Encoding: gzip` (a generic format fact, but a change to D1) is the
-   owner's call. Their `contents` key (the TZIP-16 JSON document) is plain
-   and displays.
+9. **Real works are gzip (owner's call, decided 2026-12-18): amends D1.** Both
+   measured collections — Tezos Mandala (`KT1DKBvxiwDR7qazNuuxCxY2AaXnoytmDE7H`,
+   key `001`, 843 bytes `1f8b…`) and `KT1EH8yKXkRoxNkULRB1dSuwhkKyi5LJH82o`
+   (key `0DB`, 825 bytes `1f8b…`) — store **gzip** values with no key
+   extension, so as delivered they displayed as noise. The reader now detects
+   the gzip magic bytes (`1f 8b`) and serves the decompressed value. Kept
+   narrow:
+   - **gzip only.** No other codec, no nested gzip, only the first gzip member
+     is read; a value that does not open with the magic is untouched.
+   - **Bounded.** Output is capped at `MaxWorkBytes` (1 MiB) while it is being
+     read, so a small stored value cannot expand into memory; over the cap is
+     `ErrTooLarge` (a gzip bomb ends there). A value with the magic that does
+     not decode, or decodes to nothing, is `ErrBadEncoding`, never served raw.
+   - **The second node is compared on the stored bytes**, before decoding, so
+     the consensus check is about what the chain holds.
+   - **Content type.** A key with an extension keeps web3's table (D4). A key
+     with no extension is sniffed from the decoded bytes: SVG by its root
+     element, otherwise an image/audio/video signature, otherwise `text/html`.
+     Without this the decoded SVG would be served as `text/html`.
+   - Verified on mainnet: `001` decodes to a 4,767-byte `image/svg+xml`
+     (block 16291906, smartpy, confirmed by tzkt); `0DB` to a 4,392-byte
+     `image/svg+xml`. Their `contents` key (the TZIP-16 JSON document) is plain
+     and unchanged.
 
 ## 1. What the scheme is
 
@@ -304,7 +317,8 @@ fake node for everything else (no test dials a public node).
      D4 serves even the decompressed SVG as `text/html`. Decompressing would be
      the player learning one collection's convention, the failure the issue
      describes ("a player that needs to know a function name has already
-     failed"). Not decided here.
+     failed"). Decided later by the owner: decode gzip by its magic bytes
+     (amendment 9).
 - **What an absent key returns** from a node (§4.3).
 - **Whether `dp1-go` v0.10.0 and the DP-1 schema accept a `tezos-storage:`
   `source`.** `PlaylistItem.Source` is a plain string in dp1-go; the schema's
