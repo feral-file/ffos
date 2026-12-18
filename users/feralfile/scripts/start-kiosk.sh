@@ -93,21 +93,6 @@ wait_for_vt1() {
 
 wait_for_vt1
 
-# Observe the socket only after both display gates open. Watchdog owns recovery.
-signal_player_ready() {
-    for attempt in $(seq 1 90); do
-        if python3 /home/feralfile/scripts/player_health.py
-        then
-            systemctl --user start chromium-ready.target
-            return
-        fi
-        sleep 1
-    done
-    echo 'Native player readiness timed out; watchdog owns recovery' >&2
-    return 1
-}
-signal_player_ready &
-
 # Start cage with bash, which auto-detects the active output, applies the saved
 # rotation, and starts Chromium. -s allows VT switching (developer console on
 # tty2, see wait_for_vt1 above); cage forbids it by default.

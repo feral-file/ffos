@@ -92,10 +92,9 @@ func TestSystemdMonitor_PlayerServiceFailedIsTracked(t *testing.T) {
 	assertMetricCount(t, metrics, "service_failed_incident 1", 1)
 }
 
-// After decoupling from chromium-ready.target, an inactive feral-controld is a
+// controld runs unconditionally (no longer torn down with the kiosk), so an inactive feral-controld is a
 // genuine fault: it must be reported as a failure (per-service metric + incident
-// notification), not the old Info-level "expected teardown". The target state is
-// no longer consulted.
+// notification), not the old Info-level "expected teardown".
 func TestSystemdMonitor_InactiveControld_ReportedAsFailure(t *testing.T) {
 	monitor, collector := newTestSystemdMonitor(t)
 	ctx := context.Background()
@@ -209,14 +208,7 @@ for arg in "$@"; do
 done
 
 if [ "$verb" = "is-active" ]; then
-  case "$unit" in
-    "chromium-ready.target")
-      echo "${FF_TEST_CHROMIUM_READY_STATE:-inactive}"
-      ;;
-    *)
-      echo "active"
-      ;;
-  esac
+  echo "active"
   exit 0
 fi
 
