@@ -2008,8 +2008,8 @@ The deployed player must accept `mintPairingDisplay` requests with states
 confirm each display update it accepts.
 
 When the mint-pairing attempt reaches a terminal state, `feral-controld`
-hides the overlay with `state: "hidden"` so normal artwork playback remains on
-the same player page. This hide is attempted after success, controller
+hides the overlay with `state: "hidden"` so normal artwork playback continues
+underneath. This hide is attempted after success, controller
 rejection, approval expiry, controller/service cancellation, and terminal
 failure. During process shutdown, terminal broker/relayer delivery and display
 cleanup are bounded so mint-pairing cleanup fits within `feral-controld`'s
@@ -2427,7 +2427,7 @@ The outcome must not include the browser session token.
 ## Offline Artwork Caching Inbound Messages
 
 `feral-controld` can download a DP-1 playlist item into a local cache so
-`ff-player` can play it back without internet access — a software
+the native player can play it back without internet access — a software
 (HTML/JS) item via a headless-Chromium capture, or any other single-file
 mime type (image/video/audio/SVG/`model/gltf`/PDF/unrecognized) via a
 browser-free direct HTTP download. This is a `commandrouter`-owned command family (same

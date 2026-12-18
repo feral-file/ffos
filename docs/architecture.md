@@ -41,12 +41,12 @@ Each service in `components/` has exactly one responsibility. That boundary must
 | `feral-watchdog` | Consume health signals and decide recovery actions (restart, clean disk, reboot) | Go |
 | `feral-controld` | Relayer connection and command routing **plus** the full device-setup domain: SoftAP provisioning, captive portal, OTA gate, on-screen setup narration, claiming, factory reset, log upload, and the LAN hub | Go |
 
-`feral-setupd` and `launcher-ui` no longer exist. The setup/recovery daemon was merged into `feral-controld` (see "The setupd merge" below); the Chromium kiosk is now launched directly by `users/feralfile/scripts/start-kiosk.sh` (unit `chromium-kiosk.service`), not by a `launcher-ui` process. The repository contains no Rust.
+`feral-setupd` and `launcher-ui` no longer exist. The setup/recovery daemon was merged into `feral-controld` (see "The setupd merge" below); the kiosk (`feral-display` under Cage; the unit keeps its old name, `chromium-kiosk.service`) is launched directly by `users/feralfile/scripts/start-kiosk.sh`, not by a `launcher-ui` process. The repository contains no Rust.
 
 Rules for each boundary:
 
 - `feral-sys-monitord` is a **publisher only**. It must not make recovery decisions, reboot the system, or call other services. Callers pull from it via RPC or subscribe to its signals.
-- `feral-watchdog` is the **single owner of recovery policy**. It decides when to restart Chromium, clean disk pressure, or reboot. Raw telemetry collection does not belong here; that belongs in `feral-sys-monitord`.
+- `feral-watchdog` is the **single owner of recovery policy**. It decides when to restart the kiosk, clean disk pressure, or reboot. Raw telemetry collection does not belong here; that belongs in `feral-sys-monitord`.
 - `feral-controld` is the **connectivity, command orchestration, and device-setup hub**. Since the setupd merge it deliberately owns first-run provisioning and recovery as well as runtime command routing — including the network dead-end **escape policy** (AP session bounds, the recheck cadence, the setup-incomplete episode, teardown narration invariants), described in `DEVICE_LIFECYCLE.md`, "AP session policy and network escape cadence". It remains the highest-risk service for architectural sprawl: keep the setup domain (`softap`, `portal`, `provisioning`, `wifictl`, `otagate`, `setupui`) and the runtime domain (`relayer`, `commandrouter`, `devicectl`, `playercontrol`, `playerlink`, `hub`) as legible sub-packages, and do not let unrelated device policy that belongs in `feral-watchdog` leak in.
 
 ---
@@ -214,8 +214,7 @@ Each service owns its own state files exclusively. No service should read or wri
 | earlyoom/oom-state | `/var/lib/oom_state/chromium-oom-kill-count` | Chromium OOM kill count (read by `controld` OOM recoverer) |
 | earlyoom/oom-state | `/var/lib/oom_state/chromium-oom-kill-handled-count` | Handled OOM kill count (written by `controld` OOM recoverer) |
 | `feral-watchdog` | `/home/feralfile/.state/failed_recovery_version` | Version of a recovery candidate that failed to boot |
-| `feral-watchdog` | `/home/feralfile/.state/watchdog-chromium-fallback.json` | Consecutive boots that ended in a Chromium fallback-hold reboot (ffos-user#254); at the cap the watchdog parks on the fallback screen instead of rebooting. Deleted on the first healthy CDP check; an unreadable record reads as zero (reboot, never park) |
-| `chromium-kiosk` (`start-kiosk.sh`) | `/home/feralfile/.state/player-bundle-fingerprint` | Content fingerprint of the player bundle at the last purge that resolved a complete fingerprint (guard for issue #234); a defensive purge on an unreadable bundle deliberately leaves it unchanged so the next start retries |
+| `feral-watchdog` | `/home/feralfile/.state/watchdog-chromium-fallback.json` | Consecutive boots that ended in a Chromium fallback-hold reboot (ffos-user#254); at the cap the watchdog parks on the fallback screen instead of rebooting. Deleted on the first healthy native socket probe; an unreadable record reads as zero (reboot, never park) |
 
 The former `feral-setupd` state file (`/home/feralfile/.state/setupd`, with `setup_phase` / `pre_failure_phase` / `topic_id` / `connected`) is gone. The merged OTA gate (`otagate`) tracks update state in memory (`Mode`/`Result` enums and an in-memory permanent-failure latch) rather than persisting a durable setup-phase machine; the relayer topic lives in `controld.state`; the live setup/provisioning state is derived from the `provisioning` machine, not a file.
 
@@ -271,7 +270,7 @@ be removed or repurposed in isolation.
 4. The native player's command socket (`playerlink`) is used by `feral-controld` (playback commands, overlays, setup narration) and probed by `feral-watchdog` (health). Normal playback opens no DevTools port; the only product DevTools endpoint is the offline cache's own capture Chromium (`:9223`), driven by `feral-controld` alone.
 5. Provisioning has exactly one owner (`feral-controld`, via SoftAP + captive portal). There is no BLE/GATT surface and no second provisioning path.
 6. State files under `/home/feralfile/.state/` are single-owner. No two services write the same file.
-7. The Chromium kiosk is launched by `start-kiosk.sh`; it does not restart Chromium after a crash — `feral-watchdog` or systemd does.
+7. The kiosk (`feral-display` under Cage) is launched by `start-kiosk.sh`; it does not restart the host after a crash — `feral-watchdog` or systemd does.
 8. The LAN hub listener (port 1111) binds unconditionally when `enableHub` is on (its default); it is the LAN recovery channel and must not be re-gated on internet or relayer state. mDNS discoverability, by contrast, is link-keyed.
 9. `feral-controld`'s startup brings the hub, mDNS, and provisioning up before the relayer init and the player-link wiring, and the relayer connect is never fatal. Do not reorder so that a relayer or player socket failure can abort setup.
 10. `feral-sys-monitord` exposes D-Bus RPC (`GetConnectivityStatus`, `GetSysMetrics`), relied on by `feral-controld`. Do not remove without a coordinated update to all callers.

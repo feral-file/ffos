@@ -1625,8 +1625,9 @@ type captureGuard struct {
 	rewrite func(rawURL string, headers map[string]string) (newURL string, newHeaders []map[string]string, apply bool)
 	// redirectDocument, when set (the media-health L1 render only), answers
 	// a DOCUMENT request it claims with a synthetic 301 to the returned
-	// Location instead of continuing it — the kiosk's answer to a bare CID
-	// with a query (uarewrite.Interceptor.redirectDocument). A `url`
+	// Location instead of continuing it — how a bare CID with a query must
+	// be opened (the native host navigates its directory form, feral-display
+	// gateway_document_url). A `url`
 	// override would keep the document's own URL bare, so its relative
 	// assets resolve under `/ipfs/` and fail (PR #443 review, F30). Nothing
 	// is dialed for the 301; the redirected request is paused again and
