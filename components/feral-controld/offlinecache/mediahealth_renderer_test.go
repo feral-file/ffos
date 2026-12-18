@@ -529,55 +529,6 @@ func TestMediaHealthRenderer_ContainedChildIsNotEvidence(t *testing.T) {
 	require.NoError(t, err)
 }
 
-// F20 (round 4): every render runs in its own disposable browser context,
-// so whatever storage the page or any of its frames wrote — including a
-// frame removed mid-render — dies with the context. The browser
-// conversation: create the context, a page in it, attach flat, render on
-// that session, dispose the context on every exit path.
-func TestMediaHealthRenderer_DisposableBrowserContext(t *testing.T) {
-	browser := newRenderSession()
-	browser.replies["Target.createBrowserContext"] = json.RawMessage(`{"browserContextId":"BC1"}`)
-	browser.replies["Target.createTarget"] = json.RawMessage(`{"targetId":"T1"}`)
-	browser.replies["Target.attachToTarget"] = json.RawMessage(`{"sessionId":"S1"}`)
-	browser.shot = pngOf(color.White, 8, 8)
-	r := newTestRenderer(t)
-	frame, err := r.renderInDisposableContext(context.Background(), browser, "https://art.example/p", time.Millisecond)
-	require.NoError(t, err)
-	require.NotNil(t, frame)
-
-	assert.Equal(t, true, browser.params["Target.createBrowserContext"]["disposeOnDetach"])
-	assert.Equal(t, "BC1", browser.params["Target.createTarget"]["browserContextId"])
-	assert.Equal(t, "about:blank", browser.params["Target.createTarget"]["url"])
-	assert.Equal(t, "T1", browser.params["Target.attachToTarget"]["targetId"])
-	assert.Equal(t, true, browser.params["Target.attachToTarget"]["flatten"])
-	assert.Equal(t, "BC1", browser.params["Target.disposeBrowserContext"]["browserContextId"])
-	bm := browser.methods()
-	assert.Equal(t, "Target.disposeBrowserContext", bm[len(bm)-1], "disposed last")
-	page := browser.child("S1")
-	require.NotNil(t, page, "the render ran on the attached page session")
-	assert.Contains(t, page.methods(), "Page.navigate")
-	assert.Contains(t, page.methods(), "Page.captureScreenshot")
-	assert.NotContains(t, browser.methods(), "Page.navigate", "never on the browser session")
-
-	// A failed render still disposes the context.
-	browser = newRenderSession()
-	browser.replies["Target.createBrowserContext"] = json.RawMessage(`{"browserContextId":"BC2"}`)
-	browser.replies["Target.createTarget"] = json.RawMessage(`{"targetId":"T2"}`)
-	browser.replies["Target.attachToTarget"] = json.RawMessage(`{"sessionId":"S2"}`)
-	browser.replies["Page.navigate@S2"] = json.RawMessage(`{"frameId":"F","errorText":"net::ERR_FAILED"}`)
-	_, err = r.renderInDisposableContext(context.Background(), browser, "https://art.example/p", time.Millisecond)
-	require.Error(t, err)
-	assert.Equal(t, "BC2", browser.params["Target.disposeBrowserContext"]["browserContextId"])
-
-	// No context: unavailable, nothing else attempted.
-	browser = newRenderSession()
-	browser.fail["Target.createBrowserContext"] = errors.New("simulated")
-	_, err = r.renderInDisposableContext(context.Background(), browser, "https://art.example/p", time.Millisecond)
-	require.Error(t, err)
-	assert.ErrorIs(t, err, mediahealth.ErrRendererUnavailable)
-	assert.NotContains(t, browser.methods(), "Target.createTarget")
-}
-
 // F26 (round 4): the status is the main frame's LATEST document — a page
 // that replaces itself onto an error page is judged by that page — and a
 // child frame's document never counts.

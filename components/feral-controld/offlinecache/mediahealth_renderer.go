@@ -9,7 +9,6 @@ import (
 	"fmt"
 	"image"
 	"image/png"
-	go_http "net/http"
 	"sort"
 	"strings"
 	"sync"
@@ -19,7 +18,6 @@ import (
 
 	"github.com/feral-file/ffos-user/components/feral-controld/contentpath"
 	"github.com/feral-file/ffos-user/components/feral-controld/mediahealth"
-	"github.com/feral-file/ffos-user/components/feral-controld/wrapper"
 )
 
 // mediaHealthRenderer is the media-health L1 render probe over the offline
@@ -30,15 +28,13 @@ import (
 // included, goes through the reserved-address policy exactly as a
 // capture's does, plus the kiosk's gateway policy on each request.
 //
-// Unlike a capture, each render runs in its OWN DISPOSABLE BROWSER CONTEXT
-// (Target.createBrowserContext, disposed when the render ends): storage a
-// page writes — its own, a child frame's partitioned storage, a frame the
-// page removed mid-render — dies with the context and can never reach a
-// later render or an offline capture, which share the browser process but
-// never a context. That is the whole reason the render dials the BROWSER
-// endpoint rather than the capturer's single page target. Nothing is
-// stored; the viewport is pinned so the pHash is comparable; the only
-// output is the frame plus the main document's status.
+// Unlike a capture, each render runs in its OWN feral-display process with
+// a fresh profile (removed when the render ends): storage a page writes —
+// its own, a child frame's partitioned storage, a frame the page removed
+// mid-render — dies with the profile and can never reach a later render or
+// an offline capture. Nothing is stored; the viewport is pinned so the
+// pHash is comparable; the only output is the frame plus the main
+// document's status.
 type mediaHealthRenderer struct {
 	c       *capturer
 	routing MediaHealthRouting
@@ -187,9 +183,6 @@ const (
 	renderNavigateWindow = 30 * time.Second
 	// renderScreenshotWindow bounds the capture call.
 	renderScreenshotWindow = 20 * time.Second
-	// renderTeardownWindow bounds disposing the render's browser context
-	// after the render (on its own context: the render's may be gone).
-	renderTeardownWindow = 10 * time.Second
 	// maxScreenshotBytes caps the PNG the browser hands back; a 1024x1024
 	// capture is far below it.
 	maxScreenshotBytes = 8 << 20
@@ -201,29 +194,14 @@ const (
 // Render implements mediahealth.Renderer.
 func (r *mediaHealthRenderer) Render(ctx context.Context, wireURL string, settle time.Duration) (*mediahealth.Frame, error) {
 	c := r.c
-	if d, ok := c.downloader.(*downloader); ok && d.usesFeralDisplay() {
-		return r.renderInFreshWorker(ctx, d, wireURL, settle)
+	d, ok := c.downloader.(*downloader)
+	if !ok {
+		return nil, fmt.Errorf("%w: no headless feral-display", mediahealth.ErrRendererUnavailable)
 	}
-	endpoint, err := c.downloader.Acquire(ctx)
-	if err != nil {
-		return nil, fmt.Errorf("%w: acquire headless chromium: %w", mediahealth.ErrRendererUnavailable, err)
-	}
-	defer c.downloader.Release()
-
-	browser, err := dialBrowserSession(ctx, endpoint, c.cdpClient, c.dialer, c.json, c.io, c.logger)
-	if err != nil {
-		return nil, fmt.Errorf("%w: dial browser: %w", mediahealth.ErrRendererUnavailable, err)
-	}
-	defer func() { _ = browser.Close() }()
-	return r.renderInDisposableContext(ctx, browser, wireURL, settle)
-}
-
-func (r *mediaHealthRenderer) renderInFreshWorker(ctx context.Context, d *downloader, wireURL string, settle time.Duration) (*mediahealth.Frame, error) {
-	c := r.c
 	// CEF's initial page is explicitly off-screen. A page created through
 	// Target.createTarget can load but fail to return a static screenshot.
-	// A fresh profile gives the initial page the same storage isolation as
-	// the disposable CDP context, with no overlap with an offline capture.
+	// A fresh profile per render gives the initial page its storage
+	// isolation, with no overlap with an offline capture.
 	endpoint, err := d.acquire(ctx, true)
 	if err != nil {
 		return nil, fmt.Errorf("%w: acquire headless feral-display: %w", mediahealth.ErrRendererUnavailable, err)
@@ -246,98 +224,6 @@ func (r *mediaHealthRenderer) renderInFreshWorker(ctx context.Context, d *downlo
 			_ = page.Close()
 		}()
 	}()
-	return r.renderOnSession(ctx, page, wireURL, settle)
-}
-
-// dialBrowserSession dials the browser target itself (/json/version's
-// webSocketDebuggerUrl), the only session that can create and dispose
-// browser contexts. Same plain loopback client and dialer as the page
-// dial: our own browser is a trusted destination.
-func dialBrowserSession(ctx context.Context, endpoint string, httpClient wrapper.HTTPClient, dialer wrapper.WebSocketDialer, jsonWrapper wrapper.JSON, ioWrapper wrapper.IO, logger *zap.Logger) (CDPSession, error) {
-	ctx, cancel := context.WithTimeout(ctx, defaultDialTimeout)
-	defer cancel()
-	req, err := httpClient.NewRequest(go_http.MethodGet, endpoint+"/json/version", nil)
-	if err != nil {
-		return nil, fmt.Errorf("build version request: %w", err)
-	}
-	resp, err := httpClient.Do(req.WithContext(ctx))
-	if err != nil {
-		return nil, fmt.Errorf("fetch version: %w", err)
-	}
-	defer func() { _ = resp.Body.Close() }()
-	body, err := ioWrapper.ReadAll(resp.Body)
-	if err != nil {
-		return nil, fmt.Errorf("read version: %w", err)
-	}
-	var version struct {
-		WebSocketDebuggerURL string `json:"webSocketDebuggerUrl"`
-	}
-	if err := jsonWrapper.Unmarshal(body, &version); err != nil {
-		return nil, fmt.Errorf("parse version: %w", err)
-	}
-	if version.WebSocketDebuggerURL == "" {
-		return nil, fmt.Errorf("no browser target at %s", endpoint)
-	}
-	conn, _, err := dialer.DialContext(ctx, version.WebSocketDebuggerURL, nil)
-	if err != nil {
-		return nil, fmt.Errorf("dial browser target: %w", err)
-	}
-	return NewCDPSession(conn, jsonWrapper, logger), nil
-}
-
-// renderInDisposableContext creates a browser context for this render,
-// a page in it, attaches (flat) and renders on that page session, then
-// disposes the context — which closes the page and deletes every byte of
-// storage the render produced, whichever frame wrote it and whether or not
-// that frame still existed at the end. On an injectable browser session so
-// the conversation can be pinned without a browser.
-func (r *mediaHealthRenderer) renderInDisposableContext(ctx context.Context, browser CDPSession, wireURL string, settle time.Duration) (*mediahealth.Frame, error) {
-	c := r.c
-	raw, err := browser.Send(ctx, "Target.createBrowserContext", map[string]interface{}{"disposeOnDetach": true})
-	if err != nil {
-		return nil, fmt.Errorf("%w: Target.createBrowserContext: %w", mediahealth.ErrRendererUnavailable, err)
-	}
-	var created struct {
-		BrowserContextID string `json:"browserContextId"`
-	}
-	if err := json.Unmarshal(raw, &created); err != nil || created.BrowserContextID == "" {
-		return nil, fmt.Errorf("%w: Target.createBrowserContext: no browserContextId", mediahealth.ErrRendererUnavailable)
-	}
-	// Disposed on every exit path, on its own bounded context: the
-	// render's context may be the thing that expired. disposeOnDetach
-	// above is the backstop for a session that dies before this runs.
-	defer func() {
-		disposeCtx, cancel := context.WithTimeout(context.Background(), renderTeardownWindow)
-		defer cancel()
-		if _, err := browser.Send(disposeCtx, "Target.disposeBrowserContext", map[string]interface{}{"browserContextId": created.BrowserContextID}); err != nil {
-			c.logger.Warn("media health render: could not dispose the render's browser context; it is disposed when the browser connection detaches", zap.Error(err))
-		}
-	}()
-
-	raw, err = browser.Send(ctx, "Target.createTarget", map[string]interface{}{
-		"url": "about:blank", "browserContextId": created.BrowserContextID,
-	})
-	if err != nil {
-		return nil, fmt.Errorf("%w: Target.createTarget: %w", mediahealth.ErrRendererUnavailable, err)
-	}
-	var target struct {
-		TargetID string `json:"targetId"`
-	}
-	if err := json.Unmarshal(raw, &target); err != nil || target.TargetID == "" {
-		return nil, fmt.Errorf("%w: Target.createTarget: no targetId", mediahealth.ErrRendererUnavailable)
-	}
-	raw, err = browser.Send(ctx, "Target.attachToTarget", map[string]interface{}{"targetId": target.TargetID, "flatten": true})
-	if err != nil {
-		return nil, fmt.Errorf("%w: Target.attachToTarget: %w", mediahealth.ErrRendererUnavailable, err)
-	}
-	var attached struct {
-		SessionID string `json:"sessionId"`
-	}
-	if err := json.Unmarshal(raw, &attached); err != nil || attached.SessionID == "" {
-		return nil, fmt.Errorf("%w: Target.attachToTarget: no sessionId", mediahealth.ErrRendererUnavailable)
-	}
-	page := browser.ForSession(attached.SessionID)
-	defer func() { _ = page.Close() }()
 	return r.renderOnSession(ctx, page, wireURL, settle)
 }
 
@@ -378,7 +264,7 @@ func (r *mediaHealthRenderer) renderOnSession(ctx context.Context, session CDPSe
 		}
 	}
 	// Before the navigate, so its first request is covered. (No cache or
-	// storage reset: the browser context is brand new.)
+	// storage reset: the profile is brand new.)
 	if _, err := session.Send(ctx, "Fetch.enable", fetchEnablePatternAll()); err != nil {
 		return nil, fmt.Errorf("media health render: Fetch.enable: %w", err)
 	}

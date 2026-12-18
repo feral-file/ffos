@@ -246,10 +246,11 @@ type OfflineCacheConfig struct {
 	// CaptureWindowMs bounds how long one capture observes network
 	// activity before finalizing; <=0 uses the capturer's own default.
 	CaptureWindowMs int `json:"captureWindowMs,omitempty"`
-	// HeadlessBinaryPath/HeadlessUserDataDir/HeadlessDebugPort configure
-	// the browser runtime and DevTools endpoint for offline capture and L1.
-	// The nightly probe runs feral-display with a fresh profile per render.
-	HeadlessBinaryPath          string `json:"headlessBinaryPath,omitempty"`
+	// HeadlessUserDataDir/HeadlessDebugPort configure the headless
+	// feral-display profile and DevTools endpoint for offline capture and
+	// L1. The nightly probe uses a fresh profile per render. The former
+	// headlessBinaryPath key is ignored like any unknown key: capture
+	// always runs /usr/bin/feral-display.
 	HeadlessUserDataDir         string `json:"headlessUserDataDir,omitempty"`
 	HeadlessDebugPort           int    `json:"headlessDebugPort,omitempty"`
 	HeadlessIdleTeardownSeconds int    `json:"headlessIdleTeardownSeconds,omitempty"`
