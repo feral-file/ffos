@@ -27,7 +27,7 @@ This file defines the repository-wide rules for coding agents working in `ffos`.
 ## Architecture and API design
 - Architecture direction: `docs/architecture.md`
 - API and protocol direction: `docs/api-design.md`
-- Both docs are filled. Read them before making cross-service changes or adding new interfaces.
+- Read both before making cross-service changes or adding new interfaces.
 - Wire contracts and ledger: `docs/ff1-control-v1.md`, `docs/controld-inbound-controller-messages.md`, and `RELEASES.md` (release ledger). Implementation behavior lives in code and tests rather than narrative feature docs.
 
 ## Release guardrail: one shipping path
@@ -71,14 +71,9 @@ This file defines the repository-wide rules for coding agents working in `ffos`.
   <file>` rather than a heredoc or `$(...)`.
 
 ## Required workflow for substantial work
-1. Read this file.
-2. Read `PLANS.md` if the work is large, vague, or architectural.
-3. Read the relevant component `AGENTS.md` files for the services you touch.
-4. Read the relevant `.cursor/rules/` files.
-5. Summarize the current flow and constraints before changing behavior.
-
-Canonical sequence:
-`context -> design -> implementation -> verification -> review`
+Read `PLANS.md` when the work is large, vague, or architectural, and the
+component `AGENTS.md` and `.cursor/rules/` files for the code you touch.
+Finish with the verification gates and the review contract below.
 
 ## Verification gates
 Scope every command to what you touched. Each `components/<name>` is its own Go module.

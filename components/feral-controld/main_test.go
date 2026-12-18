@@ -80,7 +80,6 @@ type testSetup struct {
 	mockRelayer      *mocks.MockRelayer
 	mockDBus         *mocks.MockDBus
 	mockMediator     *mocks.MockMediator
-	mockOOMRecoverer *mocks.MockOOMRecoverer
 	mockExecutor     *mocks.MockExecutor
 	mockDeviceStatus *mocks.MockDeviceStatus
 	mockStatusPoller *mocks.MockStatusPoller
@@ -117,7 +116,6 @@ func setup(t *testing.T) *testSetup {
 		mockRelayer:      mocks.NewMockRelayer(ctrl),
 		mockDBus:         mocks.NewMockDBus(ctrl),
 		mockMediator:     mocks.NewMockMediator(ctrl),
-		mockOOMRecoverer: mocks.NewMockOOMRecoverer(ctrl),
 		mockExecutor:     mocks.NewMockExecutor(ctrl),
 		mockDeviceStatus: mocks.NewMockDeviceStatus(ctrl),
 		mockStatusPoller: mocks.NewMockStatusPoller(ctrl),
@@ -165,7 +163,6 @@ func setup(t *testing.T) *testSetup {
 		ts.mockStatusPoller,
 		ts.mockWatchdog,
 		ts.mockMediator,
-		ts.mockOOMRecoverer,
 		ts.mockExecutor,
 		ts.mockRefresher,
 		nil,
@@ -1116,7 +1113,6 @@ func TestInitializeApp(t *testing.T) {
 	assert.NotNil(t, app.Relayer)
 	assert.NotNil(t, app.DBus)
 	assert.NotNil(t, app.Mediator)
-	assert.NotNil(t, app.OOMRecoverer)
 	assert.NotNil(t, app.Executor)
 	assert.NotNil(t, app.DeviceStatus)
 	assert.NotNil(t, app.StatusPoller)
@@ -1182,7 +1178,6 @@ func TestInitializeTestApp(t *testing.T) {
 	mockRelayer := mocks.NewMockRelayer(ctrl)
 	mockDBus := mocks.NewMockDBus(ctrl)
 	mockMediator := mocks.NewMockMediator(ctrl)
-	mockOOMRecoverer := mocks.NewMockOOMRecoverer(ctrl)
 	mockExecutor := mocks.NewMockExecutor(ctrl)
 	mockDeviceStatus := mocks.NewMockDeviceStatus(ctrl)
 	mockStatusPoller := mocks.NewMockStatusPoller(ctrl)
@@ -1221,7 +1216,6 @@ func TestInitializeTestApp(t *testing.T) {
 		mockStatusPoller,
 		mockWatchdog,
 		mockMediator,
-		mockOOMRecoverer,
 		mockExecutor,
 		mockRefresher,
 		nil,
@@ -1234,7 +1228,6 @@ func TestInitializeTestApp(t *testing.T) {
 	assert.Equal(t, mockRelayer, app.Relayer)
 	assert.Equal(t, mockDBus, app.DBus)
 	assert.Equal(t, mockMediator, app.Mediator)
-	assert.Equal(t, mockOOMRecoverer, app.OOMRecoverer)
 	assert.Equal(t, mockExecutor, app.Executor)
 	assert.Equal(t, mockDeviceStatus, app.DeviceStatus)
 	assert.Equal(t, mockStatusPoller, app.StatusPoller)

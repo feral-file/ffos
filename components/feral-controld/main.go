@@ -44,7 +44,6 @@ import (
 	"github.com/feral-file/ffos-user/components/feral-controld/netmetrics"
 	"github.com/feral-file/ffos-user/components/feral-controld/offlinecache"
 	"github.com/feral-file/ffos-user/components/feral-controld/onchfs"
-	oomrecovery "github.com/feral-file/ffos-user/components/feral-controld/oom-recovery"
 	"github.com/feral-file/ffos-user/components/feral-controld/overlay"
 	"github.com/feral-file/ffos-user/components/feral-controld/playercontrol"
 	"github.com/feral-file/ffos-user/components/feral-controld/playerlink"
@@ -103,7 +102,6 @@ type app struct {
 	Relayer           relayer.Relayer
 	DBus              dbus.DBus
 	Mediator          mediator.Mediator
-	OOMRecoverer      oomrecovery.Recoverer
 	Executor          devicectl.Executor
 	DeviceStatus      status.DeviceStatus
 	StatusPoller      status.Poller
@@ -1202,8 +1200,8 @@ func initializeApp(
 		}
 	}
 
-	// Command handler. The raw handler serves internal daemon lifecycle flows
-	// (e.g. OOM recovery) directly; external ingress (relayer + LAN hub) is
+	// Command handler. The raw handler serves internal daemon flows (e.g.
+	// playlistschedule cutovers) directly; external ingress (relayer + LAN hub) is
 	// wrapped with command-storm protection so both paths share one set of
 	// rate/concurrency guards (see feral-file/ffos-user#208). Internal recovery
 	// must never be shed by external client traffic, so it bypasses the gate.
@@ -1451,9 +1449,6 @@ func initializeApp(
 		// Same generation fence for the refresher's force-displays.
 		playlist_refresher.SetSessionGeneration(playlistRefresher, session.Generation, logger)
 	}
-
-	// OOM Recoverer — internal lifecycle flow, uses the raw (ungated) handler.
-	oomRecoverer := oomrecovery.New(poller, rawCmdHandler, logger)
 
 	// Mediator
 	mediator := mediator.New(context, relayer, dbusClient, cmdHandler, executor, playlistRefresher, json, logger)
@@ -1815,7 +1810,6 @@ func initializeApp(
 		Relayer:                 relayer,
 		DBus:                    dbusClient,
 		Mediator:                mediator,
-		OOMRecoverer:            oomRecoverer,
 		Executor:                executor,
 		DeviceStatus:            deviceStatus,
 		StatusPoller:            poller,
@@ -1861,7 +1855,6 @@ func initializeTestApp(
 	statusPoller status.Poller,
 	watchdog watchdog.Watchdog,
 	mediator mediator.Mediator,
-	oomRecoverer oomrecovery.Recoverer,
 	executor devicectl.Executor,
 	dynamicPlaylistRefresher playlist_refresher.Refresher,
 	mintPairing mintpairing.Service,
@@ -1883,7 +1876,6 @@ func initializeTestApp(
 		Relayer:           relayer,
 		DBus:              dbus,
 		Mediator:          mediator,
-		OOMRecoverer:      oomRecoverer,
 		Executor:          executor,
 		DeviceStatus:      deviceStatus,
 		StatusPoller:      statusPoller,

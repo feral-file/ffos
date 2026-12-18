@@ -20,14 +20,6 @@ fi
 # Volume is best-effort: audio failure must not block service startup.
 pamixer --set-volume "$PACTL_PERCENT" || echo "WARN: pamixer failed to set volume to $PACTL_PERCENT"
 
-# Reset chromium OOM recovery state on each boot. Best-effort (F-03): a
-# permission/fs failure here costs one boot's OOM-counter reset, not the boot.
-if [ -d /var/lib/oom_state ]; then
-    echo "0" > /var/lib/oom_state/chromium-oom-kill-count || echo "WARN: could not reset chromium-oom-kill-count"
-    echo "0" > /var/lib/oom_state/chromium-oom-kill-handled-count || echo "WARN: could not reset chromium-oom-kill-handled-count"
-    echo "0" > /var/lib/oom_state/chromium-oom-kill-last-event || echo "WARN: could not reset chromium-oom-kill-last-event"
-fi
-
 # Backward compatibility: Disable and stop old services if they are enabled.
 # Best-effort for the same F-03 reason as the starts below: this cleanup runs
 # BEFORE controld — the only recovery path — ever starts, and a disable/stop
