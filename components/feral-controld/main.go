@@ -199,13 +199,32 @@ func main() {
 		basicLogger.Error("Failed to initialize Cloudflare log streaming; using local logger", zap.Error(streamErr))
 	} else {
 		finalLogger = streamedLogger
-		defer func() {
-			if err := streamCloser.Close(); err != nil {
-				fmt.Fprintf(go_os.Stderr, "Failed to flush Cloudflare logs: %s\n", err)
-			}
-		}()
 		finalLogger.Info("Cloudflare log streaming initialized")
 	}
+
+	// The display host's log streams as service "player": component label and
+	// level only, under its own sampling rate (playerlog package).
+	playerStream, playerStreamErr := logger.NewPlayerStream(streamConfig, deviceIDFromHostname())
+	if playerStreamErr != nil {
+		finalLogger.Error("Failed to initialize player log streaming", zap.Error(playerStreamErr))
+	}
+	// Both streams flush concurrently: each may spend its whole shutdown
+	// budget, and in sequence they would outlast SHUTDOWN_TIMEOUT.
+	closeStreams := func() {
+		var wg sync.WaitGroup
+		if playerStream != nil {
+			wg.Go(func() { _ = playerStream.Close() })
+		}
+		if streamErr == nil {
+			wg.Go(func() {
+				if err := streamCloser.Close(); err != nil {
+					fmt.Fprintf(go_os.Stderr, "Failed to flush Cloudflare logs: %s\n", err)
+				}
+			})
+		}
+		wg.Wait()
+	}
+	defer closeStreams()
 
 	// Initialize app
 	app := initializeApp(
@@ -227,14 +246,7 @@ func main() {
 	// initializeApp (see app.Cancel).
 	ctx, cancel := app.Ctx, app.Cancel
 	defer cancel()
-
-	// The display host's log streams as service "player": component label and
-	// level only, under its own sampling rate (playerlog package).
-	playerStream, playerStreamErr := logger.NewPlayerStream(streamConfig, deviceIDFromHostname())
-	if playerStreamErr != nil {
-		app.Logger.Error("Failed to initialize player log streaming", zap.Error(playerStreamErr))
-	} else if playerStream != nil {
-		defer func() { _ = playerStream.Close() }()
+	if playerStream != nil {
 		go playerlog.NewFollower(playerlog.DefaultPath, playerStream).Run(ctx)
 	}
 
@@ -250,9 +262,7 @@ func main() {
 		app.Clock.Sleep(SHUTDOWN_TIMEOUT)
 		app.Logger.Error("Shutdown timed out, forcing exit...",
 			zap.Duration("timeout", SHUTDOWN_TIMEOUT))
-		if streamErr == nil {
-			_ = streamCloser.Close()
-		}
+		closeStreams()
 
 		app.OS.Exit(1)
 	}()

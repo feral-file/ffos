@@ -73,7 +73,10 @@ var hostPrefixes = []struct {
 	{"feral-display: ", labelHost, levelFatal},
 	{"CEF refused the next host tick", labelHost, levelFatal},
 	{"CEF shutdown exceeded", labelHost, levelFatal},
-	{"ERROR: Wayland display connection closed", labelHost, levelFatal},
+	{"Cannot resolve feral-display executable", labelHost, levelFatal},
+	{"A private browser profile is required", labelHost, levelFatal},
+	// SDL's notice when cage goes away: every kiosk stop prints it.
+	{"ERROR: Wayland display connection closed", labelHost, levelWarn},
 	{"media worker: ", labelMedia, levelError},
 	{"media raster: ", labelMedia, levelInfo},
 	// libmpv messages: the host forwards only warn and error (media_load.hpp).
@@ -94,7 +97,10 @@ var hostPrefixes = []struct {
 	{"Closing a subscriber", labelProtocol, levelWarn},
 	{"Cannot create the off-screen browser", labelCapture, levelError},
 	{"Cannot register captured response streams", labelCapture, levelError},
-	{"Player health check failed", labelKiosk, levelError},
+	{"Native player readiness timed out", labelKiosk, levelError},
+	// wlroots asserts in wlr_backend_finish while cage tears down; it is the
+	// shutdown path of every kiosk stop, not a crash of a running wall.
+	{"cage: backend/backend.c:", labelCompositor, levelWarn},
 	{"cage: ", labelCompositor, levelFatal},
 }
 
@@ -136,8 +142,8 @@ func classify(line string) (label, level string, ok bool) {
 		level, ok := mapLevel(m[1])
 		return labelKiosk, level, ok
 	}
-	if egressLine.MatchString(line) {
-		return labelEgress, levelError, true
+	if loc := egressLine.FindStringIndex(line); loc != nil {
+		return classifyEgress(line[loc[1]:])
 	}
 	for _, p := range hostPrefixes {
 		if strings.HasPrefix(line, p.prefix) {
@@ -145,6 +151,20 @@ func classify(line string) (label, level string, ok bool) {
 		}
 	}
 	return "", "", false
+}
+
+// classifyEgress judges a Go log line from the egress proxy. Its net/http
+// server reports refused artwork requests as "http: proxy error: …": that is
+// a work reaching for a route the sandbox does not grant, not a device fault.
+// The proxy's only own log calls are its two log.Fatal exits.
+func classifyEgress(text string) (string, string, bool) {
+	if strings.HasPrefix(text, "http: proxy error: non-public address") {
+		return "", "", false
+	}
+	if strings.HasPrefix(text, "http: ") {
+		return labelEgress, levelInfo, true
+	}
+	return labelEgress, levelFatal, true
 }
 
 func classifyCEF(severity, location, line string) (string, string, bool) {
@@ -159,7 +179,9 @@ func classifyCEF(severity, location, line string) (string, string, bool) {
 	// Known startup noise: CEF cannot reach a session or system D-Bus on the
 	// FF1 and retries per process (thousands of lines a day), and Ozone
 	// reports the same Wayland/Vulkan notice for every browser process.
-	if strings.HasPrefix(location, "dbus/") || strings.Contains(line, "is not compatible with Vulkan") {
+	// The DevTools pipe closes whenever the host retires a browser.
+	if strings.HasPrefix(location, "dbus/") || strings.Contains(line, "is not compatible with Vulkan") ||
+		strings.HasPrefix(location, "content/browser/devtools/devtools_pipe_handler.cc") {
 		return "", "", false
 	}
 	dir, _, _ := strings.Cut(location, "/")

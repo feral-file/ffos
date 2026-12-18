@@ -7,6 +7,7 @@ import (
 	"io"
 	"io/fs"
 	"os"
+	"path/filepath"
 	"time"
 )
 
@@ -54,7 +55,12 @@ type Follower struct {
 	partial []byte
 	// skipping is set while the tail of an over-long line is discarded.
 	skipping bool
-	budget   map[string]*labelWindow
+	// joined is set once the file that existed at startup has been opened
+	// (at its end) or seen to be absent. Until then an open joins at the end,
+	// so a failed first open cannot later replay the day's file; after it,
+	// any newly opened file is new and is read from its start.
+	joined bool
+	budget map[string]*labelWindow
 }
 
 type labelWindow struct {
@@ -70,7 +76,7 @@ func NewFollower(path string, sink Sink) *Follower {
 // Run follows the file until ctx is done.
 func (f *Follower) Run(ctx context.Context) {
 	defer f.close()
-	f.step(true)
+	f.step()
 	close(f.ready)
 	ticker := time.NewTicker(f.poll)
 	defer ticker.Stop()
@@ -79,18 +85,18 @@ func (f *Follower) Run(ctx context.Context) {
 		case <-ctx.Done():
 			return
 		case <-ticker.C:
-			f.step(false)
+			f.step()
 		}
 	}
 }
 
-// step reads whatever was appended since the last poll. At startup an
-// existing file is joined at its end.
-func (f *Follower) step(startup bool) {
+// step reads whatever was appended since the last poll.
+func (f *Follower) step() {
 	info, err := os.Stat(f.path)
 	if err != nil {
 		if errors.Is(err, fs.ErrNotExist) {
 			f.close()
+			f.joined = true
 		}
 		return
 	}
@@ -102,13 +108,14 @@ func (f *Follower) step(startup bool) {
 		}
 	}
 	if f.file == nil {
-		file, err := os.Open(f.path)
+		file, err := os.Open(filepath.Clean(f.path))
 		if err != nil {
 			return
 		}
 		f.file, f.offset = file, 0
-		if startup {
+		if !f.joined {
 			f.offset = info.Size()
+			f.joined = true
 		}
 	}
 	size := info.Size()
