@@ -18,11 +18,12 @@ const (
 	// ride every support bundle with zero uploader change. log-rotation.sh
 	// cannot copy-truncate these files — it rotates only the exact paths
 	// listed in log_paths.conf, and this subdirectory is not one of them
-	// (verified against the script). Cost, accepted for the first release:
-	// /home is discarded on OTA subvolume promotion. Plan branch B2, a
-	// directory under /var/log, would survive it; it was deferred because it
-	// needs an image change, when this could ship as a package update. That
-	// update path is now removed.
+	// (verified against the script). An image update keeps what was here
+	// when feral-system-update.sh snapshotted the root, before its download:
+	// the new root starts from that snapshot and the image sync excludes
+	// ~/.logs. Lines written after the snapshot, during the download and
+	// install, are lost. /var/log is not excluded, so the sync would delete
+	// it. A factory reset replaces the whole root and discards either.
 	DefaultDir = "/home/feralfile/.logs/netlog"
 
 	// DefaultMaxTotalBytes caps the whole ring. Far below uploadLogs'

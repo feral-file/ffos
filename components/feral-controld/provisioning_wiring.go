@@ -103,12 +103,6 @@ type setupNarrationUI interface {
 	ShowSoftAPQRRetry(ssid, psk, portalURL, reason string)
 	ShowJoinFailed(reason string)
 	ShowConnecting(message string)
-	// ShowConnectingOrHide is the ap-recheck flavor. It used to hide the
-	// overlay on a player without `connecting`, because the blink recurs
-	// unboundedly on claimed frames and a false failure title over exhibition
-	// artwork is worse than a blank overlay. The player now ships in the same
-	// image and always has the state, so this is ShowConnecting.
-	ShowConnectingOrHide(message string)
 	ShowSetupError(reason string)
 	ShowJoining()
 	Hide()
@@ -400,7 +394,7 @@ func (n *setupNotifier) OnStateChange(s provisioning.State, d provisioning.Detai
 		case provisioning.ReasonAPRecheck:
 			// The recheck blink narrates on BOTH claim states.
 			n.narrating = true
-			n.ui.ShowConnectingOrHide(n.withIdentity(d.Message))
+			n.ui.ShowConnecting(n.withIdentity(d.Message))
 		case provisioning.ReasonBootOffline,
 			provisioning.ReasonBootNoInternet,
 			provisioning.ReasonBootLinkUnknown,

@@ -1308,8 +1308,8 @@ func initializeApp(
 		mediaHealthReplayable = func(source string) bool { return offlineCache.HasReplayableItem(source) }
 	}
 	mediaHealthCfg := config.Get().MediaHealthTuning(logger)
-	// The probe sends the kiosk's own User-Agent (kiosk_useragent.go), read
-	// from the kiosk's DevTools endpoint for the app's lifetime.
+	// The probe sends the player's own User-Agent (kiosk_useragent.go), read
+	// once from the player at start (state.get engine.userAgent).
 	kioskUA := newNativeKioskUserAgent(nativePlayer, logger)
 	mediaHealthSvc, mediaHealthLookahead := wireMediaHealth(mediaHealthCfg, uaPolicy, uaPolicy != nil, kioskUA.Get, mediaHealthOnline.Load, mediaHealthReplayable, logger)
 	// Wired with media health off too: BrokenSources.Current says why.
