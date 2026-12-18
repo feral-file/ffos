@@ -163,6 +163,15 @@ int main(int argc, char** argv) {
       check(wire.receive(c, invalid_clear)["error"]["code"] == "invalid_params", "Cache clear accepts no arguments");
       check(wire.receive(c, clear)["result"]["outcome"] == "applied", "Cache clear reports completion");
       check(wire.receive(c, clear)["result"]["outcome"] == "applied" && clears == 1, "Cache clear retry returns its original receipt");
+      // presentation.layout is a query: no instance, generation or key.
+      ff::Json layout_query = {{"v",1},{"id","layout"},{"method","presentation.layout"},
+                               {"params",ff::Json::object()},{"deadlineMs",ff::wall_ms()+1000}};
+      check(wire.receive(c, layout_query)["error"]["code"] == "unsupported", "Core backend composites no frames");
+      wire.set_presentation_layout([] { return ff::Json{{"revision", 3}, {"clean", true}}; });
+      auto layout_reply = wire.receive(c, layout_query);
+      check(layout_reply["result"]["revision"] == 3 && layout_reply["result"]["clean"] == true, "Layout query returns the presentation record");
+      auto layout_args = layout_query; layout_args["params"] = {{"x", 1}};
+      check(wire.receive(c, layout_args)["error"]["code"] == "invalid_params", "Layout query accepts no arguments");
       for(const auto& fixture:fixtures["requests"]){
         ff::Json request={{"v",1},{"id","fixture"},{"method","state.get"},{"params",ff::Json::object()},
           {"instance",p.instance()},{"generation",p.generation()},{"key",ff::uuid()},{"deadlineMs",ff::wall_ms()+1000}};

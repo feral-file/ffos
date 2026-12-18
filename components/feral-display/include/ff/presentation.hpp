@@ -6,6 +6,7 @@
 #include "ff/surface.hpp"
 #include "ff/frame_clock.hpp"
 #include "ff/presentation_feedback.hpp"
+#include "ff/frame_layout.hpp"
 #include <SDL.h>
 #include <GLES3/gl3.h>
 #include <EGL/egl.h>
@@ -65,7 +66,15 @@ class Presentation {
   PresentedFrame outcome(uint64_t serial) const { return feedback_->outcome(serial); }
   PresentedFrame latest_presented() const { return feedback_->latest(); }
   int wake_fd() const { return feedback_->fd(); }
+  // The layout of the last submitted frame (presentation.layout). Safe to
+  // call from SwapControl's thread.
+  Json layout() const { return layout_record_.read(LayoutRecord::Clock::now()); }
  private:
+  // Built by draw() for the frame it composes; published by submit() once
+  // that frame is swapped, so a reader never sees a layout that is not shown.
+  FrameLayout pending_layout_;
+  bool pending_covered_ = false;
+  LayoutRecord layout_record_;
   std::unique_ptr<PresentationFeedback> feedback_;
   uint64_t frame_serial_ = 0;
   SDL_Window* window_ = nullptr;

@@ -286,7 +286,7 @@ func keepsConnection(err error) bool {
 
 func readOnly(method string) bool {
 	switch method {
-	case "state.get", "health.get", "artworkPermissions.get", "policy.get", "history.list", "history.resolve", "playlist.get":
+	case "state.get", "health.get", "artworkPermissions.get", "policy.get", "history.list", "history.resolve", "playlist.get", "presentation.layout":
 		return true
 	default:
 		return false

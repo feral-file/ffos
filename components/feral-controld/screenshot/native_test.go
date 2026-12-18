@@ -78,6 +78,6 @@ func TestNativeCaptureReportsUnavailableOutput(t *testing.T) {
 	require.ErrorIs(t, err, ErrBusy)
 	_, err = n.Capture(t.Context(), Bounds{Height: -1})
 	require.Error(t, err)
-	_, err = n.CaptureArtwork(t.Context(), 1)
-	require.ErrorIs(t, err, ErrUnavailable)
+	_, err = NewNative().CaptureArtwork(t.Context(), 1)
+	require.ErrorIs(t, err, ErrUnavailable, "no layout source: the player cannot say what it drew")
 }
