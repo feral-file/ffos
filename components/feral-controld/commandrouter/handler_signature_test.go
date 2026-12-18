@@ -617,10 +617,10 @@ func TestCommandHandler_Process_DisplayPlaylist_ReplyWithoutRuntimeAttestsNothin
 	assert.False(t, found)
 }
 
-// TestCommandHandler_Process_SchedulePlay_FencesOneGenerationOn: the host only
-// stores a schedule_play cast and executes it later, one generation on. Until
-// then the current generation is still the document already on screen.
-func TestCommandHandler_Process_SchedulePlay_FencesOneGenerationOn(t *testing.T) {
+// TestCommandHandler_Process_SchedulePlay_AttestsNothing: the host only stores
+// a schedule_play cast and runs it after an unknown number of generation
+// bumps, so no fence names it; the verdict is omitted, never misplaced.
+func TestCommandHandler_Process_SchedulePlay_AttestsNothing(t *testing.T) {
 	ts := setup(t)
 	defer ts.teardown()
 	active := wireVerification(ts)
@@ -634,10 +634,10 @@ func TestCommandHandler_Process_SchedulePlay_FencesOneGenerationOn(t *testing.T)
 	_, err := ts.handler.Process(ts.ctx, command)
 	require.NoError(t, err)
 
-	_, found := active.Lookup(castAt, "later-1", "")
-	assert.False(t, found, "the scheduled cast has not executed yet")
-	_, found = active.Lookup(sigverify.Fence{Instance: castAt.Instance, Generation: castAt.Generation + 1}, "later-1", "")
-	assert.True(t, found)
+	for gen := castAt.Generation; gen <= castAt.Generation+3; gen++ {
+		_, found := active.Lookup(sigverify.Fence{Instance: castAt.Instance, Generation: gen}, "later-1", "")
+		assert.False(t, found, "generation %d", gen)
+	}
 }
 
 // TestCheckStatus_CarriesTheFencedVerdict: the checkStatus reply reports the

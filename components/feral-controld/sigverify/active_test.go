@@ -98,19 +98,6 @@ func TestActive_ClearDropsCurrent(t *testing.T) {
 	assert.False(t, ok)
 }
 
-// TestActive_PendingIsNotLookedUpUntilPromoted: a deferred request's verdict
-// must not describe the playlist still on screen, even when both share the
-// URL — only a promotion (the cutover push) moves it into current.
-// TestActive_FreshCastDropsPending: a new display request replaces the schedule, so a
-// verdict parked by an earlier deferred display request must never be promoted later.
-// TestActive_UnverifiedPendingClearsOnPromote: a scheduled document without
-// a verdict (cached copy) must not inherit the previous document's verdict
-// when its cohort reaches the screen — promotion clears current. Until the
-// cutover the showing document keeps its own.
-// TestActive_RestagedPendingReplacesEarlierPending: a future-only refresh
-// that replaces the schedule restages pending, so the cutover promotes the
-// document the schedule actually holds, not the one first deferred.
-
 // TestActive_FenceBindsTheVerdictToTheHostCast pins the native trust rule: a
 // verdict answers only for an occurrence its own cast (or what the host did
 // with it later) presented on the same host instance.
@@ -185,18 +172,35 @@ func TestActive_SoftRefreshSameVerdictKeepsAnswering(t *testing.T) {
 	assert.True(t, hit)
 }
 
-// Identical items: the host does not advance the generation and keeps the
-// document and its signatures, so the attested verdict still describes it.
-func TestActive_SoftRefreshWithoutGenerationChangeKeepsPrior(t *testing.T) {
+// No generation bump with the same verdict: the attestation stands.
+func TestActive_SoftRefreshWithoutGenerationChangeKeepsAnUnchangedVerdict(t *testing.T) {
 	var a sigverify.Active
 	a.Set("a", "", sigverify.StatusValid, at)
 
-	prior, _ := a.BeginSoft(sigverify.StatusUnsigned)
-	a.FinishSoft(prior, sigverify.StatusUnsigned, at)
+	prior, _ := a.BeginSoft(sigverify.StatusValid)
+	a.FinishSoft(prior, sigverify.StatusValid, at)
 
 	st, hit := a.Lookup(at, "a", "")
 	assert.True(t, hit)
 	assert.Equal(t, sigverify.StatusValid, st)
+}
+
+// A (invalid) on screen; soft B (valid) is deferred by the host, which bumps
+// while A's occurrence stays behind; soft C reverts to A's items, so the host
+// cancels B without a bump and restamps A at B's generation. Restoring B's
+// "valid" there would vouch for A. A changed verdict without a bump clears.
+func TestActive_SoftRefreshRevertAfterDeferredUpdateClears(t *testing.T) {
+	var a sigverify.Active
+	a.Set("a", "", sigverify.StatusInvalid, at)
+	next := sigverify.Fence{Instance: "host-a", Generation: 5}
+
+	prior, _ := a.BeginSoft(sigverify.StatusValid)
+	a.FinishSoft(prior, sigverify.StatusValid, next)
+	prior, _ = a.BeginSoft(sigverify.StatusInvalid)
+	a.FinishSoft(prior, sigverify.StatusInvalid, next)
+
+	_, hit := a.Lookup(next, "a", "")
+	assert.False(t, hit)
 }
 
 func TestActive_SoftRefreshOnAnotherInstanceClears(t *testing.T) {

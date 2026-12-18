@@ -1038,10 +1038,9 @@ func (r *refresher) processPlayingPlaylist(forceCast bool) (err error) {
 		// closure — under WithPlayerPush — so it is ordered against display requests
 		// and cutovers. A force-display (now_display) replaces the artwork at
 		// once, so its verdict is published outright; a verdict-less push
-		// (the cached-copy fallback) CLEARS the slot (pending too) rather
-		// than leaving a previous verdict standing for the same URL. A SOFT
-		// refresh was reconciled before the send and nothing more is known
-		// after it.
+		// (the cached-copy fallback) CLEARS the slot rather than leaving a
+		// previous verdict standing for the same URL. A SOFT refresh binds
+		// its verdict at the reply's generation (Active.FinishSoft).
 		if sendErr == nil && r.activeVerdict != nil {
 			switch {
 			case refreshVerdict == nil:
