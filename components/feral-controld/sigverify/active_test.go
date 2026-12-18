@@ -86,89 +86,6 @@ func TestActive_SetReplacesPreviousSlot(t *testing.T) {
 // after accepting a refresh:true push, so the slot must stay honest across
 // both phases (feral-file/ffos-user#339 review).
 
-func TestActive_ReconcileSoft_DifferingIDsBecomeIDOnly(t *testing.T) {
-	var a sigverify.Active
-	url := "https://example.com/p.json"
-	a.Set("old", url, sigverify.StatusValid, at)
-
-	a.ReconcileSoft("new", url, sigverify.StatusInvalid)
-
-	st, ok := a.Lookup(at, "old", url)
-	assert.True(t, ok, "while the old document still shows its verdict stands")
-	assert.Equal(t, sigverify.StatusValid, st)
-	_, ok = a.Lookup(at, "new", url)
-	assert.False(t, ok, "once the new document shows, nothing attests for it")
-	_, ok = a.Lookup(at, "", url)
-	assert.False(t, ok, "a URL-only reply cannot say which document it describes")
-
-	a.Set("fresh", url, sigverify.StatusUnsigned, at)
-	st, ok = a.Lookup(at, "", url)
-	assert.True(t, ok, "a fresh display request restores the URL fallback")
-	assert.Equal(t, sigverify.StatusUnsigned, st)
-}
-
-// TestActive_ReconcileSoft_IDOnlyIsSticky: once the slot is id-only, a later
-// soft refresh — even one whose verdict equals the stored one — must not
-// restore the URL fallback: the differing-verdict document may still show.
-func TestActive_ReconcileSoft_IDOnlyIsSticky(t *testing.T) {
-	var a sigverify.Active
-	url := "https://example.com/p.json"
-	a.Set("A", url, sigverify.StatusValid, at)
-	a.ReconcileSoft("B", url, sigverify.StatusInvalid) // A→B, verdict changed: id-only
-	a.ReconcileSoft("C", url, sigverify.StatusValid)   // B→C accepted, B may still show
-
-	_, ok := a.Lookup(at, "", url)
-	assert.False(t, ok, "URL-only reply while B may show: attest nothing")
-	_, ok = a.Lookup(at, "C", url)
-	assert.False(t, ok)
-	st, ok := a.Lookup(at, "A", url)
-	assert.True(t, ok, "a reply naming A is still A")
-	assert.Equal(t, sigverify.StatusValid, st)
-
-	a.Set("C", url, sigverify.StatusValid, at) // a force display resolves it
-	st, ok = a.Lookup(at, "", url)
-	assert.True(t, ok)
-	assert.Equal(t, sigverify.StatusValid, st)
-}
-
-// TestActive_FencedPromoter_SkipsPromotionAcrossGenerationBump: a push whose
-// accepted reply arrives after the page generation moved was answered by a
-// page that is gone; promoting on it would attest for the new page.
-// TestActive_ClearCurrentKeepsPending: player-owned replacement (reconnect,
-// default playback) drops what controld attested but not the schedule's
-// parked verdict, which the reconnect re-push promotes again.
-func TestActive_ReconcileSoft_SameStatusRefreshesIdentity(t *testing.T) {
-	var a sigverify.Active
-	url := "https://example.com/p.json"
-	a.Set("", url, sigverify.StatusValid, at)
-
-	a.ReconcileSoft("", url, sigverify.StatusValid)
-
-	st, ok := a.Lookup(at, "", url)
-	assert.True(t, ok, "whichever document shows, valid is true of it")
-	assert.Equal(t, sigverify.StatusValid, st)
-}
-
-func TestActive_ReconcileSoft_ChangedStatusURLOnlyClears(t *testing.T) {
-	var a sigverify.Active
-	url := "https://example.com/p.json"
-	a.Set("", url, sigverify.StatusValid, at)
-
-	a.ReconcileSoft("", url, sigverify.StatusUnsigned)
-
-	_, ok := a.Lookup(at, "", url)
-	assert.False(t, ok, "two indistinguishable documents with different verdicts: attest nothing")
-}
-
-func TestActive_ReconcileSoft_NoCurrentStaysUnattested(t *testing.T) {
-	var a sigverify.Active
-
-	a.ReconcileSoft("id", "https://example.com/p.json", sigverify.StatusValid)
-
-	_, ok := a.Lookup(at, "id", "https://example.com/p.json")
-	assert.False(t, ok)
-}
-
 // TestActive_ClearDropsCurrent: a verdict-less push (cached copy) for the
 // same URL must not leave the earlier verdict standing.
 func TestActive_ClearDropsCurrent(t *testing.T) {
@@ -230,16 +147,73 @@ func TestActive_ZeroFenceNeverMatches(t *testing.T) {
 	assert.False(t, ok)
 }
 
-// TestActive_ReconcileSoftKeepsTheEarlierFence: a soft refresh the host
-// accepts at a later generation may keep the outgoing work presented; the
-// unchanged verdict is true of both, so the earlier cast's occurrence still
-// matches the refreshed identity's verdict.
-func TestActive_ReconcileSoftKeepsTheEarlierFence(t *testing.T) {
+// The native host keeps the cast's id and URL across a soft refresh and moves
+// what it shows onto the new generation, so the refreshed verdict is bound to
+// the cast's identity at the reply's generation (feral-display playback.update).
+func TestActive_SoftRefreshBindsNewVerdictToCastIdentityAtNewGeneration(t *testing.T) {
 	var a sigverify.Active
-	a.Set("pl-1", "https://example.com/p.json", sigverify.StatusValid, at)
-	a.ReconcileSoft("", "https://example.com/p.json", sigverify.StatusValid)
+	a.Set("a", "https://example.com/feed", sigverify.StatusValid, at)
 
-	st, ok := a.Lookup(at, "", "https://example.com/p.json")
+	prior, ok := a.BeginSoft(sigverify.StatusUnsigned)
 	assert.True(t, ok)
+	// In flight: the new items may land before the reply, so the old verdict
+	// must not answer for the cast's id meanwhile.
+	_, hit := a.Lookup(sigverify.Fence{Instance: "host-a", Generation: 5}, "a", "")
+	assert.False(t, hit, "a changed verdict is withdrawn while the soft refresh is in flight")
+
+	a.FinishSoft(prior, sigverify.StatusUnsigned, sigverify.Fence{Instance: "host-a", Generation: 5})
+
+	st, hit := a.Lookup(sigverify.Fence{Instance: "host-a", Generation: 5}, "a", "")
+	assert.True(t, hit, "the host still reports the cast's id for the refreshed items")
+	assert.Equal(t, sigverify.StatusUnsigned, st)
+	_, hit = a.Lookup(at, "a", "")
+	assert.False(t, hit, "an occurrence from before the refresh (deferred update) is not attested")
+}
+
+func TestActive_SoftRefreshSameVerdictKeepsAnswering(t *testing.T) {
+	var a sigverify.Active
+	a.Set("a", "", sigverify.StatusValid, at)
+
+	prior, ok := a.BeginSoft(sigverify.StatusValid)
+	assert.True(t, ok)
+	st, hit := a.Lookup(at, "a", "")
+	assert.True(t, hit, "an unchanged verdict is true of either document")
 	assert.Equal(t, sigverify.StatusValid, st)
+
+	a.FinishSoft(prior, sigverify.StatusValid, sigverify.Fence{Instance: "host-a", Generation: 5})
+	_, hit = a.Lookup(sigverify.Fence{Instance: "host-a", Generation: 5}, "a", "")
+	assert.True(t, hit)
+}
+
+// Identical items: the host does not advance the generation and keeps the
+// document and its signatures, so the attested verdict still describes it.
+func TestActive_SoftRefreshWithoutGenerationChangeKeepsPrior(t *testing.T) {
+	var a sigverify.Active
+	a.Set("a", "", sigverify.StatusValid, at)
+
+	prior, _ := a.BeginSoft(sigverify.StatusUnsigned)
+	a.FinishSoft(prior, sigverify.StatusUnsigned, at)
+
+	st, hit := a.Lookup(at, "a", "")
+	assert.True(t, hit)
+	assert.Equal(t, sigverify.StatusValid, st)
+}
+
+func TestActive_SoftRefreshOnAnotherInstanceClears(t *testing.T) {
+	var a sigverify.Active
+	a.Set("a", "", sigverify.StatusValid, at)
+
+	prior, _ := a.BeginSoft(sigverify.StatusValid)
+	a.FinishSoft(prior, sigverify.StatusValid, sigverify.Fence{Instance: "host-b", Generation: 1})
+
+	_, hit := a.Lookup(sigverify.Fence{Instance: "host-b", Generation: 1}, "a", "")
+	assert.False(t, hit)
+}
+
+func TestActive_SoftRefreshCannotEstablishAFirstAttestation(t *testing.T) {
+	var a sigverify.Active
+
+	_, ok := a.BeginSoft(sigverify.StatusValid)
+
+	assert.False(t, ok)
 }
