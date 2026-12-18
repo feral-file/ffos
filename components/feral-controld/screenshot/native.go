@@ -33,9 +33,11 @@ type Layout struct {
 	Revision      uint64
 	Age           time.Duration
 	Width, Height int
-	Artwork       *Rect
-	Clean         bool
-	Masks         []Rect
+	// Occurrence is the player occurrence the frame drew, "" for none.
+	Occurrence string
+	Artwork    *Rect
+	Clean      bool
+	Masks      []Rect
 }
 
 // LayoutSource reads the player's current frame layout.
@@ -265,7 +267,7 @@ func (n *Native) CaptureArtwork(ctx context.Context, maxEdge int) (*ArtworkFrame
 			masks = append(masks, r)
 		}
 	}
-	return &ArtworkFrame{Image: frame, Masks: masks, Clipped: true, CapturedAt: time.Now().UTC()}, nil
+	return &ArtworkFrame{Image: frame, Masks: masks, Clipped: true, Occurrence: before.Occurrence, CapturedAt: time.Now().UTC()}, nil
 }
 
 func intersect(a, b Rect) Rect {

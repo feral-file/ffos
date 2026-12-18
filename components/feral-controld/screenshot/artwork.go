@@ -18,7 +18,9 @@ type ArtworkFrame struct {
 	Masks []image.Rectangle
 	// Clipped is false when no artwork element was found and the whole
 	// viewport was captured instead.
-	Clipped    bool
+	Clipped bool
+	// Occurrence is the player occurrence the captured frame showed.
+	Occurrence string
 	CapturedAt time.Time
 }
 

@@ -130,6 +130,39 @@ func TestWallCapture_DropsAFrameIfTheWallMoved(t *testing.T) {
 	}
 }
 
+// The status poll is seconds old. If the player already presents B while the
+// mount still says A, a frame of B must be filed under neither.
+func TestWallCapture_DropsAFrameOfAnotherOccurrence(t *testing.T) {
+	clock := &testClock{t: time.Now()}
+	b := blankFrame()
+	b.Occurrence = "occurrence-b"
+	a := artFrame()
+	a.Occurrence = "occurrence-a"
+	cap := &fakeWall{frames: []*WallFrame{b, a}}
+	svc, w := newWallRig(t, clock, cap)
+	src := "https://o/a"
+	seedSoftware(t, svc.Store(), src)
+	w.ObservePresented("occurrence-a")
+	w.Observe([]string{src}, 0, ready())
+	clock.Advance(DefaultWallSettle)
+	assert.False(t, w.Step(context.Background()), "B's frame is not A's evidence")
+	rec, err := svc.Store().Get(src)
+	require.NoError(t, err)
+	assert.Nil(t, rec.Wall)
+
+	// The next poll sees the same work presented again as a new occurrence:
+	// a new mount, and a frame of that occurrence counts.
+	w.ObservePresented("occurrence-a2")
+	w.Observe([]string{src}, 0, ready())
+	a.Occurrence = "occurrence-a2"
+	clock.Advance(DefaultWallSettle)
+	assert.True(t, w.Step(context.Background()))
+	rec, err = svc.Store().Get(src)
+	require.NoError(t, err)
+	require.NotNil(t, rec.Wall)
+	assert.Equal(t, RenderOK, rec.Wall.Verdict)
+}
+
 func TestWallCapture_MostlyMaskedIsNotEvidence(t *testing.T) {
 	clock := &testClock{t: time.Now()}
 	f := blankFrame()

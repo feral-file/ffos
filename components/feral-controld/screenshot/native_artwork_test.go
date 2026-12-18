@@ -70,7 +70,7 @@ func fakeCompositor(t *testing.T, randr, wantScale string, w, h int, artwork ima
 const hdOutput = `[{"name":"HDMI-A-1","enabled":true,"transform":"normal","scale":1,"modes":[{"width":1920,"height":1080,"current":true}]}]`
 
 func cleanLayout() Layout {
-	return Layout{Revision: 7, Age: time.Second, Width: 1920, Height: 1080, Clean: true,
+	return Layout{Revision: 7, Age: time.Second, Width: 1920, Height: 1080, Clean: true, Occurrence: "o1",
 		Artwork: &Rect{X: 96, Y: 54, Width: 1728, Height: 972}}
 }
 
@@ -95,6 +95,7 @@ func TestNativeCaptureArtworkCropsToTheStageAndMapsMasks(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, 2, source.calls, "the capture is bracketed by two layout reads")
 	require.True(t, frame.Clipped)
+	require.Equal(t, "o1", frame.Occurrence, "the frame names the occurrence the player drew")
 	require.Equal(t, image.Rect(0, 0, 864, 486), frame.Image.Bounds())
 	for _, p := range []image.Point{{0, 0}, {863, 0}, {0, 485}, {863, 485}, {432, 243}} {
 		require.Equal(t, red, frame.Image.At(p.X, p.Y), "only artwork pixels are kept, at %v", p)

@@ -33,6 +33,9 @@ type WallCapture struct {
 	// renderStatus is 2 (committed and on screen). A different source or
 	// index, or leaving 2, is a new mount.
 	mount wallMount
+	// presented is the player's presented occurrence at the last status poll
+	// (ObservePresented), the identity a native capture must match.
+	presented string
 }
 
 type wallMount struct {
@@ -41,6 +44,9 @@ type wallMount struct {
 	index    int
 	readyAt  time.Time
 	captured bool
+	// occurrence is the presented occurrence the mount was armed for; ""
+	// when the player reports none.
+	occurrence string
 }
 
 // WallFrame is one capture of the artwork on the wall, with the player's own
@@ -49,6 +55,9 @@ type WallFrame struct {
 	Image   image.Image
 	Masks   []image.Rectangle
 	Clipped bool
+	// Occurrence is the player occurrence the captured frame showed, when the
+	// capturer knows it. A frame of another occurrence is not this mount's.
+	Occurrence string
 }
 
 // WallCapturer captures the artwork on the wall (the screenshot package's
@@ -128,6 +137,17 @@ func NewWallCapture(cfg WallCaptureConfig) *WallCapture {
 	return &WallCapture{cfg: cfg}
 }
 
+// ObservePresented records the player's presented occurrence from the same
+// status poll, before Observe. nil-safe.
+func (w *WallCapture) ObservePresented(occurrence string) {
+	if w == nil {
+		return
+	}
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	w.presented = occurrence
+}
+
 // Observe takes one player status poll: the wall's sources, the index on
 // screen and its render status (2 = committed and on screen). nil-safe.
 func (w *WallCapture) Observe(sources []string, index int, renderStatus *int) {
@@ -143,8 +163,8 @@ func (w *WallCapture) Observe(sources []string, index int, renderStatus *int) {
 		return
 	}
 	src := sources[index]
-	if w.mount.readyAt.IsZero() || w.mount.source != src || w.mount.index != index {
-		w.mount = wallMount{seq: w.mount.seq + 1, source: src, index: index, readyAt: now}
+	if w.mount.readyAt.IsZero() || w.mount.source != src || w.mount.index != index || w.mount.occurrence != w.presented {
+		w.mount = wallMount{seq: w.mount.seq + 1, source: src, index: index, readyAt: now, occurrence: w.presented}
 	}
 }
 
@@ -198,6 +218,12 @@ func (w *WallCapture) Step(ctx context.Context) bool {
 	w.mu.Unlock()
 	if moved {
 		w.cfg.Logger.Debug("media health: wall changed during the capture; frame dropped", zap.String("source", redactForLog(m.source)))
+		return false
+	}
+	// The status poll is seconds old: the player may already show another
+	// occurrence that the mount has not seen yet. Its frame is not this one's.
+	if frame.Occurrence != m.occurrence {
+		w.cfg.Logger.Debug("media health: wall frame shows another occurrence; frame dropped", zap.String("source", redactForLog(m.source)))
 		return false
 	}
 	if UnmaskedFraction(frame.Image, frame.Masks) < w.cfg.MinUnmasked {
