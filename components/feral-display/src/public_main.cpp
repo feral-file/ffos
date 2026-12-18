@@ -17,6 +17,7 @@
 #include "ff/video_decode_fallback.hpp"
 #include "ff/renderer_path.hpp"
 #include "ff/server.hpp"
+#include "ff/sha256.hpp"
 namespace {
 volatile std::sig_atomic_t stopping = 0;
 void stop(int) { stopping = 1; }
@@ -206,6 +207,13 @@ extern "C" int ff_host(int argc, char** argv) {
       }
       return resolution.mode;
     };
+    // The occurrence waiting for its copy, and when to look for it again.
+    int64_t local_look_at = 0;
+    std::string local_waiting;
+    playback.set_local_ready([&](const std::string& source) {
+      std::error_code error;
+      return std::filesystem::exists(std::filesystem::path(bundle_root) / "items" / (ff::sha256_hex(source) + ".json"), error);
+    });
     std::string backdrop_id;
     auto applied_permissions = playback.global_policy();
     bool backdrop_attempted = false;
@@ -288,15 +296,27 @@ extern "C" int ff_host(int argc, char** argv) {
         resolution = {};
       }
       if (const auto& next = playback.desired();
-          next && playback.connectivity_known() && next->stage != "failed" &&
-          !clients.contains(next->id) && !media.contains(next->id)) {
+          next && (now_ms >= local_look_at || next->id != local_waiting) && playback.connectivity_known() &&
+          next->stage != "failed" && !clients.contains(next->id) && !media.contains(next->id)) {
         // A copy, taken only here: a carried work is megabytes, and failed()
-        // below changes the selection.
-        const auto desired = next;
+        // below changes the selection. Not const: the copy is loaded from the
+        // device's own copy when controld named one.
+        auto desired = next;
         try {
           artwork_cache.stop_warming();
           const bool live_capture = playback.offline_capture_active();
+          if (!live_capture) desired->item = ff::loaded_item(desired->item);
           auto cache_mode = live_capture ? std::optional<std::string>("") : resolve_source(*desired);
+          if (cache_mode && cache_mode->empty() && !live_capture &&
+              ff::virtual_cache_source(desired->item.at("source"))) {
+            // Not in the store yet. There is nowhere else to load it from, so
+            // look again in a moment instead of starting a renderer to fail.
+            playback.awaiting_local(desired->id);
+            resolution = {};
+            local_look_at = now_ms + 1000;
+            local_waiting = desired->id;
+            cache_mode.reset();
+          } else if (cache_mode) playback.local_found(desired->id);
           const auto render_item = (!live_capture && resolution.capture) ? resolution.capture->render_item(desired->item) : desired->item;
           if (cache_mode && *cache_mode != "liveDocument" && !live_capture && ff::native_media(render_item))
             media.emplace(desired->id,
@@ -327,7 +347,7 @@ extern "C" int ff_host(int argc, char** argv) {
         if (it != clients.end() && it->second->needs_software_video()) {
           // Remember the work before the rebuild so the same occurrence, and
           // every later one after a reboot, launches with software decoding.
-          software_video.add(desired->item.value("source", ""));
+          software_video.add(ff::loaded_item(desired->item).value("source", ""));
           playback.release_input();
           clients.erase(it);
         } else if (it != clients.end() && (it->second->resize_stalled() || it->second->hint_stale())) {
@@ -348,6 +368,7 @@ extern "C" int ff_host(int argc, char** argv) {
         if (!client.resolved_native_mime.empty() && playback.desired() &&
             playback.desired()->id == it->first) {
           auto rendering = *playback.desired();
+          rendering.item = ff::loaded_item(rendering.item);
           rendering.item["mimeType"] = client.resolved_native_mime;
           playback.release_input();
           auto id = it->first;
