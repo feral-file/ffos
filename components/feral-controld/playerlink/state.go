@@ -25,7 +25,7 @@ type WaitingSource struct {
 }
 
 // PlaylistRef names a playlist document the player holds, in place of the
-// document itself (protocol version 2). Digest is the lowercase hex SHA-256
+// document itself. Digest is the lowercase hex SHA-256
 // of the document's compact JSON, the bytes `playlist.get` returns.
 type PlaylistRef struct {
 	Digest    string `json:"digest"`
@@ -52,10 +52,6 @@ type PlayOutcome struct {
 }
 
 type Snapshot struct {
-	// Only a negotiated host strips publisher-supplied private plan fields.
-	// This bit must travel with this snapshot, even across a subsequent reconnect.
-	PlaybackPlanV1 bool `json:"-"`
-
 	// LiveObserved carries the network URLs a live online web artwork fetched,
 	// published once after load settles so controld can cache it offline without
 	// launching a second headless browser (feral-file#3635).
@@ -72,10 +68,9 @@ type Snapshot struct {
 	Selected          *Occurrence     `json:"selected"`
 	Presented         *Occurrence     `json:"presented"`
 	Composition       *Composition    `json:"composition"`
-	// On a version 2 connection the player sends the *Ref fields and no
-	// documents. Client.Snapshot returns them as sent; SnapshotWithPlaylists
-	// also fills the documents from a cache, so its readers see the same bytes
-	// on either version. Watch deliveries are left as sent.
+	// The player sends the *Ref fields and no documents. Client.Snapshot
+	// returns them as sent; SnapshotWithPlaylists also fills the documents
+	// from a cache. Watch deliveries are left as sent.
 	Playlist             json.RawMessage `json:"playlist"`
 	PlaylistRef          *PlaylistRef    `json:"playlistRef,omitempty"`
 	PlaylistURL          string          `json:"playlistUrl"`
@@ -110,7 +105,7 @@ type Snapshot struct {
 	Recovery            *RecoveryStatus      `json:"recovery,omitempty"`
 	PresentationFailure *PresentationFailure `json:"presentationFailure,omitempty"`
 	// Schedule is the pending one-shot cast, null when none. Only its presence
-	// is read here; on version 2 it carries a playlistRef instead of the document.
+	// is read here; it carries a playlistRef instead of the document.
 	Schedule        json.RawMessage  `json:"schedule"`
 	ScheduleOutcome *ScheduleOutcome `json:"scheduleOutcome"`
 	PendingUpdate   *PendingUpdate   `json:"pendingUpdate"`
@@ -132,13 +127,7 @@ func (s Snapshot) HoldsPlayback() bool {
 	if s.Stopped {
 		return false
 	}
-	if s.PlaylistRef != nil {
-		return s.PlaylistRef.ItemCount > 0
-	}
-	var playlist struct {
-		Items []json.RawMessage `json:"items"`
-	}
-	return json.Unmarshal(s.Playlist, &playlist) == nil && len(playlist.Items) > 0
+	return s.PlaylistRef != nil && s.PlaylistRef.ItemCount > 0
 }
 
 // PendingUpdate identifies a durable source refresh waiting for a slot boundary.
@@ -254,9 +243,8 @@ type Receipt struct {
 	AcceptedCompositionRevision *uint64 `json:"acceptedCompositionRevision,omitempty"`
 }
 
-// Snapshot reads host state. On protocol version 2 its playlists are
-// references only (PlaylistRef and siblings) and the document fields are
-// empty; on version 1 the documents are present. Fences, readiness, input and
+// Snapshot reads host state. Its playlists are references only (PlaylistRef
+// and siblings) and the document fields are empty. Fences, readiness, input and
 // controls use it: they never read a playlist, and they must not depend on a
 // document fetch succeeding (feral-file/feral-file#3597 review).
 func (c *Client) Snapshot(ctx context.Context) (Snapshot, error) {
@@ -271,7 +259,7 @@ func (c *Client) Snapshot(ctx context.Context) (Snapshot, error) {
 }
 
 // SnapshotWithPlaylists reads host state with every playlist document filled
-// in, on either protocol version. Only readers of a playlist call it: the
+// in. Only readers of a playlist call it: the
 // status poller and checkStatus.
 func (c *Client) SnapshotWithPlaylists(ctx context.Context) (Snapshot, error) {
 	// A reference can name a document the player replaced between the
@@ -297,18 +285,12 @@ func (c *Client) SnapshotWithPlaylists(ctx context.Context) (Snapshot, error) {
 // Validate rejects identity contradictions before they can authorize an input
 // target or attach a trusted verdict. Additive unknown fields remain allowed.
 // CurrentItemCount is the number of items in the current playlist, read from
-// the reference when the document itself was not sent.
+// its reference.
 func (s Snapshot) CurrentItemCount() int {
-	if s.PlaylistRef != nil {
-		return s.PlaylistRef.ItemCount
-	}
-	var playlist struct {
-		Items []json.RawMessage `json:"items"`
-	}
-	if json.Unmarshal(s.Playlist, &playlist) != nil {
+	if s.PlaylistRef == nil {
 		return 0
 	}
-	return len(playlist.Items)
+	return s.PlaylistRef.ItemCount
 }
 
 // PlayOrder returns the shuffled play order for a current playlist of count

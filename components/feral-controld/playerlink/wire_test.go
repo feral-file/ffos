@@ -364,11 +364,12 @@ func TestWatchRejectsInconsistentHostState(t *testing.T) {
 		want    string
 	}{
 		{"version mismatch", Hello{Version: 3}, good, 4, nil, "negotiation mismatch"},
-		{"initial identity", Hello{Version: 1, Instance: "host", Snapshot: good}, Snapshot{}, 4, nil, "invalid host identity"},
-		{"subscribe cursor", Hello{Version: 1, Instance: "host", Snapshot: good}, good, 3, nil, "initial cursor mismatch"},
-		{"repeated event", Hello{Version: 1, Instance: "host", Snapshot: good}, good, 4, &notification{Version: 1, Event: "state", Previous: 4, Cursor: 4, Snapshot: good}, "event identity/cursor mismatch"},
-		{"invalid event", Hello{Version: 1, Instance: "host", Snapshot: good}, good, 4, &notification{Version: 1, Event: "state", Previous: 4, Cursor: 5, Snapshot: Snapshot{}}, "invalid host identity"},
-		{"disconnected stream", Hello{Version: 1, Instance: "host", Snapshot: good}, good, 4, nil, "native watch:"},
+		{"version 1 player", Hello{Version: 1, Instance: "host", Snapshot: good}, good, 4, nil, "negotiation mismatch"},
+		{"initial identity", Hello{Version: ReferenceVersion, Instance: "host", Snapshot: good}, Snapshot{}, 4, nil, "invalid host identity"},
+		{"subscribe cursor", Hello{Version: ReferenceVersion, Instance: "host", Snapshot: good}, good, 3, nil, "initial cursor mismatch"},
+		{"repeated event", Hello{Version: ReferenceVersion, Instance: "host", Snapshot: good}, good, 4, &notification{Version: 1, Event: "state", Previous: 4, Cursor: 4, Snapshot: good}, "event identity/cursor mismatch"},
+		{"invalid event", Hello{Version: ReferenceVersion, Instance: "host", Snapshot: good}, good, 4, &notification{Version: 1, Event: "state", Previous: 4, Cursor: 5, Snapshot: Snapshot{}}, "invalid host identity"},
+		{"disconnected stream", Hello{Version: ReferenceVersion, Instance: "host", Snapshot: good}, good, 4, nil, "native watch:"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			dir, err := os.MkdirTemp("/tmp", "ff-watch-")
@@ -403,7 +404,7 @@ func TestWatchRejectsInconsistentHostState(t *testing.T) {
 			deliveries := 0
 			err = client.Watch(t.Context(), func(d SnapshotDelivery) { deliveries++; require.True(t, d.Initial) })
 			require.ErrorContains(t, err, tc.want)
-			if negotiable(tc.hello.Version) && tc.initial.Validate() == nil && tc.initial.Revision == tc.cursor {
+			if tc.hello.Version == ReferenceVersion && tc.initial.Validate() == nil && tc.initial.Revision == tc.cursor {
 				require.Equal(t, 1, deliveries)
 			} else {
 				require.Zero(t, deliveries)
@@ -448,7 +449,7 @@ func TestSnapshotRejectsInconsistentOccurrences(t *testing.T) {
 }
 
 func TestCommandClientRejectsInvalidHostReplies(t *testing.T) {
-	good := Hello{Version: 1, Instance: "host", Snapshot: Snapshot{Instance: "host", Generation: 3}}
+	good := Hello{Version: ReferenceVersion, Instance: "host", Snapshot: Snapshot{Instance: "host", Generation: 3}}
 	for _, tc := range []struct {
 		name   string
 		hello  Hello
@@ -459,8 +460,8 @@ func TestCommandClientRejectsInvalidHostReplies(t *testing.T) {
 		want   string
 	}{
 		{"wrong handshake version", Hello{Version: 3, Instance: "host", Snapshot: Snapshot{Instance: "host", Generation: 3}}, "state.get", nil, nil, nil, "inconsistent negotiation"},
+		{"version 1 player", Hello{Version: 1, Instance: "host", Snapshot: Snapshot{Instance: "host", Generation: 3}}, "state.get", nil, nil, nil, "inconsistent negotiation"},
 		{"capsule unavailable", good, "playback.replace", nil, &Preconditions{RequiredCapability: "offlineCapsule.v1"}, nil, "unsupported"},
-		{"setup overlay unavailable", good, "overlay.set", map[string]any{"owner": "setup"}, nil, nil, "unsupported"},
 		{"host switched", good, "state.get", nil, nil, map[string]any{"instance": "other"}, "identity changed"},
 		{"invalid generation", good, "state.get", nil, nil, map[string]any{"generation": 0}, "generation"},
 		{"invalid result type", good, "state.get", nil, nil, []int{5}, "unmarshal"},
@@ -514,7 +515,6 @@ func TestCPPPlaybackPlanContract(t *testing.T) {
 	check := func() Snapshot {
 		state, err := client.SnapshotWithPlaylists(ctx)
 		require.NoError(t, err)
-		require.True(t, state.PlaybackPlanV1)
 		require.Equal(t, "fill", state.Selected.Display.Scaling)
 		require.False(t, state.Selected.Display.UserOverrides)
 		var saved struct {
@@ -544,33 +544,4 @@ func TestCPPPlaybackPlanContract(t *testing.T) {
 	launchCPPHost(t, dir)
 	require.NoError(t, client.Close())
 	check()
-}
-
-func TestLegacyHostOmitsPlaybackPlan(t *testing.T) {
-	client := New("")
-	c, server := net.Pipe()
-	client.connection = c
-	defer func() { _ = client.Close() }()
-	got := make(chan Request, 1)
-	go func() {
-		defer func() { _ = server.Close() }()
-		defer close(got)
-		hello := Hello{Version: 1, Instance: "host", Snapshot: Snapshot{Instance: "host", Generation: 3}}
-		for _, result := range []any{hello, Receipt{Outcome: "accepted"}} {
-			var request Request
-			if ReadFrame(server, &request) != nil {
-				return
-			}
-			if request.Method == "playback.replace" {
-				got <- request
-			}
-			if WriteFrame(server, map[string]any{"v": Version, "id": request.ID, "result": result}) != nil {
-				return
-			}
-		}
-	}()
-	params := map[string]any{"playlist": map[string]any{"title": "Work"}, "playbackPlan": map[string]any{"version": 1}}
-	require.NoError(t, client.Call(t.Context(), "playback.replace", params, nil, nil))
-	require.Equal(t, map[string]any{"playlist": params["playlist"]}, (<-got).Params)
-	require.Contains(t, params, "playbackPlan")
 }

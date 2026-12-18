@@ -2,7 +2,6 @@ package playerlink
 
 import (
 	"context"
-	"encoding/json"
 	"testing"
 	"time"
 
@@ -99,7 +98,7 @@ func TestReconcilerPresentedHook(t *testing.T) {
 				s := Snapshot{Instance: d.instance, Generation: 1, Revision: 1, Host: "responsive"}
 				if d.presented != "" {
 					s.Presented = &Occurrence{ID: d.presented, Generation: 1, Stage: "presented", NavigationCommitted: true}
-					s.PresentedPlaylist = []byte(`{}`)
+					s.PresentedPlaylistRef = &PlaylistRef{Digest: digestOf(`{}`)}
 				}
 				if d.invalid {
 					s.Host = "unresponsive"
@@ -188,8 +187,8 @@ func TestReconcilerScheduleHookRetriesWhenTheNewCastIsPresented(t *testing.T) {
 		{"next-midnight", &incoming, false},
 	} {
 		w.updates <- SnapshotDelivery{Snapshot: Snapshot{Instance: "one", Generation: 1, Revision: 1, Host: "responsive",
-			Presented:         &Occurrence{ID: "work", Generation: 1, Stage: "presented", NavigationCommitted: true},
-			PresentedPlaylist: json.RawMessage(`{}`), PresentedOwnsCast: step.owns,
+			Presented:            &Occurrence{ID: "work", Generation: 1, Stage: "presented", NavigationCommitted: true},
+			PresentedPlaylistRef: &PlaylistRef{Digest: digestOf(`{}`)}, PresentedOwnsCast: step.owns,
 			ScheduleOutcome: &ScheduleOutcome{ID: step.execution}}}
 		select {
 		case <-fired:

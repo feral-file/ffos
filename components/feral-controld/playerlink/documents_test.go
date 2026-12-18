@@ -153,29 +153,14 @@ const (
 	documentB = `{"id":"b","items":[{"duration":1,"source":"https://example.org/b"},{"duration":1,"source":"https://example.org/c"}]}`
 )
 
-func TestClientOffersBothVersionsNewestFirst(t *testing.T) {
-	host := &fakeHost{version: 1, snapshots: []map[string]any{baseSnapshot()}}
+func TestClientOffersOnlyReferenceVersion(t *testing.T) {
+	host := &fakeHost{version: 2, snapshots: []map[string]any{baseSnapshot()}}
 	client := connect(t, host)
 	_, err := client.SnapshotWithPlaylists(testContext(t))
 	require.NoError(t, err)
 	host.mu.Lock()
 	defer host.mu.Unlock()
-	require.Equal(t, []int{ReferenceVersion, Version}, host.offered)
-}
-
-func TestVersion1SnapshotKeepsItsDocuments(t *testing.T) {
-	// A released player selects version 1 and sends documents; nothing is
-	// fetched and the documents arrive exactly as sent.
-	snapshot := baseSnapshot()
-	snapshot["playlist"] = json.RawMessage(documentA)
-	host := &fakeHost{version: 1, snapshots: []map[string]any{snapshot}}
-	client := connect(t, host)
-
-	state, err := client.SnapshotWithPlaylists(testContext(t))
-	require.NoError(t, err)
-	require.JSONEq(t, documentA, string(state.Playlist))
-	require.Nil(t, state.PlaylistRef)
-	require.Zero(t, host.count("playlist.get"))
+	require.Equal(t, []int{ReferenceVersion}, host.offered)
 }
 
 func TestVersion2SnapshotFetchesEachDocumentOnce(t *testing.T) {
@@ -190,7 +175,7 @@ func TestVersion2SnapshotFetchesEachDocumentOnce(t *testing.T) {
 	for range 3 {
 		state, err := client.SnapshotWithPlaylists(ctx)
 		require.NoError(t, err)
-		// Readers see the documents as on version 1, byte for byte.
+		// Readers see the documents byte for byte as the player holds them.
 		require.Equal(t, documentA, string(state.Playlist))
 		require.Equal(t, documentA, string(state.PresentedPlaylist))
 		require.Equal(t, digestOf(documentA), state.PlaylistRef.Digest)
@@ -388,16 +373,6 @@ func TestCPPPlaylistReferences(t *testing.T) {
 	require.Len(t, decoded.Items, 200)
 	require.Equal(t, "Ünïcode \"quoted\" title", decoded.Items[0].Title)
 
-	// A released controld (version 1 only) on the same player reads the same
-	// bytes from the snapshot itself.
-	released := New(client.Path)
-	released.versions = []int{Version}
-	t.Cleanup(func() { _ = released.Close() })
-	old, err := released.SnapshotWithPlaylists(ctx)
-	require.NoError(t, err)
-	require.Nil(t, old.PlaylistRef)
-	require.Equal(t, string(state.Playlist), string(old.Playlist), "both versions hand readers the same document bytes")
-
 	watchCtx, stop := context.WithCancel(ctx)
 	defer stop()
 	delivered := make(chan Snapshot, 1)
@@ -415,19 +390,5 @@ func TestCPPPlaylistReferences(t *testing.T) {
 		require.Empty(t, watched.Playlist, "a subscription delivers the reference, never the document")
 	case <-ctx.Done():
 		t.Fatal("no watch delivery")
-	}
-}
-
-func TestSnapshotPlanTrustComesOnlyFromHello(t *testing.T) {
-	for _, supported := range []bool{false, true} {
-		state := baseSnapshot()
-		state["playbackPlanV1"] = !supported
-		host := &fakeHost{version: 2, snapshots: []map[string]any{state}}
-		if supported {
-			host.hello = map[string]any{"capabilities": []string{"playback.plan.v1"}}
-		}
-		snapshot, err := connect(t, host).SnapshotWithPlaylists(t.Context())
-		require.NoError(t, err)
-		require.Equal(t, supported, snapshot.PlaybackPlanV1)
 	}
 }

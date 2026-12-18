@@ -55,7 +55,7 @@ func TestLivePlayerCapturer_ForwardsFullItemAndFencesPreemption(t *testing.T) {
 					switch req.Method {
 					case "hello":
 						reply["result"] = map[string]any{
-							"version":  playerlink.Version,
+							"version":  playerlink.ReferenceVersion,
 							"instance": "host",
 							"snapshot": map[string]any{
 								"instance":   "host",
