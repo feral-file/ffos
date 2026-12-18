@@ -17,25 +17,13 @@ jobs:
   linux:
     runs-on: ubuntu-24.04
     timeout-minutes: 60
-    env:
-      DOCKER_BUILD_RECORD_UPLOAD: 'false'
-      DOCKER_BUILD_SUMMARY: 'false'
     steps:
       - uses: actions/checkout@v4
-      - uses: docker/setup-buildx-action@v4
+      # Not cached: with a buildx gha cache the image must still be exported
+      # into docker on every run, which measured slower than this plain build
+      # (#275).
       - name: Build Linux toolchain image
-        # The apt layers come from the cache while the Dockerfile is unchanged,
-        # so the toolchain stays as develop last built it until the Dockerfile
-        # changes or the entry is evicted. Only develop writes this cache: an
-        # entry a PR or another branch writes is readable there alone and would push out
-        # develop's (the repository cache is capped).
-        uses: docker/build-push-action@v7
-        with:
-          context: components/feral-display
-          tags: ff-native-build
-          load: true
-          cache-from: type=gha,scope=feral-display-toolchain
-          cache-to: ${{ github.ref == 'refs/heads/develop' && 'type=gha,mode=max,scope=feral-display-toolchain' || '' }}
+        run: docker build -t ff-native-build components/feral-display
       - name: Key the pinned third-party builds
         id: deps
         # The image's package list keys the cache, not the Dockerfile alone:
