@@ -48,6 +48,11 @@ test "$count" -eq 5
 # whose feral-controld lacks this marker.
 grep -qx 'feral-controld-control-v1' "$root/var/lib/pacman/local/feral-controld-$(jq -r '.packages["feral-controld"].version' "$manifest")/desc"
 test -L "$root/usr/bin/$display"
+# feral-controld reads IPFS works through this node and has no other source for
+# them, so an image that starts it must carry it.
+if test -e "$root/home/feralfile/systemd-services/feral-ipfs.service"; then
+  compgen -G "$root/var/lib/pacman/local/kubo-*" >/dev/null || { echo "feral-ipfs.service ships without kubo" >&2; exit 1; }
+fi
 
 # Content the image leaves out (archiso-ff1/pacman.conf NoExtract and the
 # feral-display recipe). Read from the squashfs listing, not an extracted
