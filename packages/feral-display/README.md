@@ -10,4 +10,4 @@ python3 packages/feral-display/prepare.py \
   --version "$pkgver" --epoch "$commit_epoch" --output /tmp/ff1-cef-package
 ```
 
-Run `makepkg` in that directory. Pacman replaces either legacy package name. The image supplies the matching Cage session and service configuration.
+Run `makepkg` in that directory. Installed by hand over a legacy player package, pacman offers to remove that package, because they conflict. The image supplies the matching Cage session and service configuration.

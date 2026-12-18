@@ -5,9 +5,6 @@ pkgrel=1
 pkgdesc='FF1 native artwork player with libmpv and CEF Views'
 arch=('x86_64')
 conflicts=('feral-player' 'ff-player' 'ff-player-native')
-# ff-player-native is not in replaces: on a separate package update, an old
-# native session had to keep its matching package. That update is now removed.
-replaces=('feral-player' 'ff-player')
 license=('custom')
 depends=('glibc' 'gcc-libs' 'sqlite' 'sdl2-compat' 'libglvnd' 'mesa'
          'vulkan-radeon' 'pango' 'qrencode' 'nss' 'alsa-lib' 'libcups' 'at-spi2-core'
