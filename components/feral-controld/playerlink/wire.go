@@ -16,18 +16,12 @@ import (
 // Version is the envelope version (`v`) of every request, reply and event.
 const Version = 1
 
-// ReferenceVersion is the protocol version in which a snapshot names its
-// playlists by digest instead of carrying them, and `playlist.get` returns a
-// document (feral-display protocol/README.md, feral-file/feral-file#3597).
-// It is negotiated per connection by hello; the envelope stays at Version.
+// ReferenceVersion is the only protocol version this client speaks: a
+// snapshot names its playlists by digest instead of carrying them, and
+// `playlist.get` returns a document (feral-display protocol/README.md,
+// feral-file/feral-file#3597). hello offers only it, because controld ships
+// with its player in one image; the envelope stays at Version.
 const ReferenceVersion = 2
-
-// offeredVersions is what hello sends, newest first. A player that knows
-// only version 1 selects it, and this client then reads documents from the
-// snapshot exactly as before.
-var offeredVersions = []int{ReferenceVersion, Version}
-
-func negotiable(version int) bool { return version == Version || version == ReferenceVersion }
 
 // MaxFrameBytes is the largest frame this build reads or writes: a 16 MiB
 // playlist plus the request or reply around it (feral-display json.hpp

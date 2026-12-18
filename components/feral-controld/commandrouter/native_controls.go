@@ -19,8 +19,8 @@ import (
 // command instead of applying it to a work the controller did not observe.
 type NativeControlPlayer interface {
 	Snapshot(context.Context) (playerlink.Snapshot, error)
-	// SnapshotWithPlaylists also fills the playlist documents (player
-	// protocol version 2 sends references). Only checkStatus needs them.
+	// SnapshotWithPlaylists also fills the playlist documents (the player
+	// sends references). Only checkStatus needs them.
 	SnapshotWithPlaylists(context.Context) (playerlink.Snapshot, error)
 	Call(context.Context, string, any, any, *playerlink.Preconditions) error
 }

@@ -214,8 +214,8 @@ func DefaultGateConfig() GateConfig {
 		// query tier like getRecentlyPlayed; the handler rejects a non-empty
 		// request for the same dedupe-key reason.
 		commands.CMD_GET_MEDIA_HEALTH: query,
-		// getPlaylistItems reads one player snapshot (the whole document on a
-		// version 1 player) and the store for one page, so it is a query like
+		// getPlaylistItems reads one player snapshot (and its playlist
+		// document) and the store for one page, so it is a query like
 		// getMediaHealth; its request is parsed strictly for the same
 		// dedupe-key reason. setStatusForm is an in-memory write with no I/O
 		// and stays at the Default budget.

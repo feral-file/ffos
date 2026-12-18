@@ -811,7 +811,7 @@ func (p *policyPlayer) Send(_ context.Context, command commands.Command) (any, e
 func TestStaticInlinePolicyRefreshRetainsNativeOriginal(t *testing.T) {
 	const digest = "1234567890abcdef1234567890abcdef1234567890abcdef1234567890abcdef"
 	snapshot := playerlink.Snapshot{
-		Instance: "host", Generation: 1, Revision: 1, Host: "responsive", Context: "curated", PlaybackPlanV1: true,
+		Instance: "host", Generation: 1, Revision: 1, Host: "responsive", Context: "curated",
 		Playlist: json.RawMessage(`{"id":"p","items":[{"source":"https://example.org/safe"},{"source":"https://example.org/grown","contentRating":"mature"}],"ffPlanV1":{"version":1,"original":{"id":"p","sha256":"` + digest + `","verification":"valid"}}}`),
 	}
 	current, err := status.NativePlayerStatus(snapshot)
