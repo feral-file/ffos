@@ -34,11 +34,6 @@ type slot struct {
 	id     string
 	url    string
 	status Status
-	// idOnly disables the URL fallback on current: two documents with
-	// different verdicts share this URL (a soft refresh replaced one with
-	// the other), so only a reply naming the id can be attributed. Cleared
-	// by the next Set.
-	idOnly bool
 	// at is the native host cast that put this document on screen. A slot
 	// without one never matches: only a host reply proves where it landed.
 	at Fence
@@ -57,6 +52,11 @@ type Fence struct {
 	Generation uint64
 }
 
+// Known limit: a future-only displayAt cast keeps the outgoing work on screen,
+// and the host stamps that work's next slots with the new generation. If the
+// outgoing and incoming documents share an id (or are both URL-only on the
+// same URL) and their verdicts differ, those slots are attributed to the new
+// verdict until the first cohort activates. Distinct ids miss, which is safe.
 func (f Fence) admits(at Fence) bool {
 	return f.Instance != "" && at.Instance == f.Instance && at.Generation >= f.Generation
 }
@@ -69,9 +69,6 @@ func (s slot) matches(id, url string) bool {
 	// the same URL (a republished document is a different document).
 	if id != "" && s.id != "" {
 		return id == s.id
-	}
-	if s.idOnly {
-		return false
 	}
 	// Empty keys never match, so an on-screen playlist with neither an id
 	// nor a URL is a miss rather than a false hit on an empty stored key.
@@ -96,49 +93,57 @@ func (a *Active) Clear() {
 	a.current = slot{}
 }
 
-// ReconcileSoft records the outcome of a SOFT refresh (refresh:true): the
-// player accepted the document but may keep the current item on screen
-// until it ends, so acceptance alone does not prove the new document is
-// showing. Three cases, each honest about that ambiguity:
-//
-//   - the verdict is unchanged: current is refreshed to the new identity.
-//     Whichever document is showing, the status reported is true of it.
-//   - both documents carry ids, they differ, and the verdict changed:
-//     current keeps the old document's verdict but becomes id-only. A reply
-//     naming the old id is a hit while it still shows and one naming the new
-//     id is a miss; a URL-only reply — which cannot say which document it
-//     describes — is a miss too. Id-only is sticky: later soft refreshes
-//     leave the slot untouched, however their verdicts compare, because the
-//     ambiguity they would resolve against is still on screen. Only Set
-//     (force-display) or a clear ends it.
-//   - identity cannot separate them (URL-only, or same id) and the verdict
-//     changed: current is cleared. Nothing may attest a status that is true
-//     of only one of two documents the poller cannot tell apart.
-func (a *Active) ReconcileSoft(id, url string, status Status) {
+// Attestation is the slot's content, handed out so a soft refresh can bind
+// the new verdict to the cast's identity once the host has replied.
+type Attestation struct {
+	ID, URL string
+	Status  Status
+	At      Fence
+}
+
+// BeginSoft starts a SOFT refresh (refresh:true, the host's playback.update)
+// of the attested cast and returns that attestation. The native host keeps the
+// cast's document and replaces only its items: the playlist id and URL on
+// screen stay the cast's, not the fetched document's. When the new verdict
+// differs, the slot is cleared until the reply says where the new items
+// landed; from the moment the send lands, an occurrence of the new items
+// would otherwise match the old verdict by the cast's id. ok is false when
+// nothing was attested: a soft refresh cannot establish a first attestation
+// (controld does not know the identity the host keeps).
+func (a *Active) BeginSoft(status Status) (prior Attestation, ok bool) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	if !a.current.set {
-		// Nothing was attested; a soft refresh cannot establish a first
-		// attestation either (the old, unattested document may still show).
-		return
+		return Attestation{}, false
 	}
-	if a.current.idOnly {
-		// Already unresolved: two documents with different verdicts may be
-		// on screen, and another acceptance does not say which. Only a
-		// force-display or player-owned replacement resolves it.
-		return
+	c := a.current
+	prior = Attestation{ID: c.id, URL: c.url, Status: c.status, At: c.at}
+	if c.status != status {
+		a.current = slot{}
 	}
-	if a.current.status == status {
-		// The fence stays at the earlier cast: the outgoing document may still
-		// be the one presented, and the status is true of it as well.
-		a.current = slot{set: true, id: id, url: url, status: status, at: a.current.at}
-		return
+	return prior, true
+}
+
+// FinishSoft records a soft refresh the host accepted at the reply's fence at.
+// When the host advanced the generation, every occurrence at or after it shows
+// the refreshed items (the host moves a retained occurrence onto the refreshed
+// document at the new generation), so the new verdict is bound there under the
+// cast's identity; an older occurrence (a deferred update's outgoing work)
+// misses. When it did not (identical items: the host keeps the document and its
+// signatures), the screen still shows the attested document and prior stands.
+// A different instance means the host restarted under the send: nothing is
+// attested.
+func (a *Active) FinishSoft(prior Attestation, status Status, at Fence) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	switch {
+	case at.Instance == "" || at.Instance != prior.At.Instance || at.Generation < prior.At.Generation:
+		a.current = slot{}
+	case at.Generation == prior.At.Generation:
+		a.current = slot{set: true, id: prior.ID, url: prior.URL, status: prior.Status, at: prior.At}
+	default:
+		a.current = slot{set: true, id: prior.ID, url: prior.URL, status: status, at: at}
 	}
-	if id != "" && a.current.id != "" && id != a.current.id {
-		a.current.idOnly = true
-		return
-	}
-	a.current = slot{}
 }
 
 // Lookup returns the current status when the occurrence presented at

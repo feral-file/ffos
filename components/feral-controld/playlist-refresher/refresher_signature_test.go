@@ -44,12 +44,13 @@ func signedFixture(t *testing.T) []byte {
 	return raw
 }
 
-// TestRefresher_SoftRefresh_ReconcilesWithoutAttestingOnAcceptance: a soft
-// refresh (refresh:true) may leave the old item on screen, so the slot is
-// reconciled, not overwritten. Here the URL-only slot held "unsigned" and
-// the refreshed document is valid: the poller cannot tell the two apart, so
-// the slot is cleared rather than attesting valid for whichever shows.
-func TestRefresher_SoftRefresh_ReconcilesWithoutAttestingOnAcceptance(t *testing.T) {
+// TestRefresher_SoftRefresh_BindsTheNewVerdictAtTheReplyGeneration: the host
+// applies a soft refresh (refresh:true, playback.update) under the cast's own
+// id and URL and moves what it shows onto the new generation. A changed
+// verdict is withdrawn before the send, then bound to the cast's identity at
+// the reply's generation; the outgoing occurrence (earlier generation) is not
+// attested.
+func TestRefresher_SoftRefresh_BindsTheNewVerdictAtTheReplyGeneration(t *testing.T) {
 	ts := setup(t)
 	defer ts.teardown()
 	setupBackgroundMocks(ts)
@@ -79,7 +80,9 @@ func TestRefresher_SoftRefresh_ReconcilesWithoutAttestingOnAcceptance(t *testing
 		case sent <- struct{}{}:
 		default:
 		}
-		return playerOKResponse(), nil
+		return map[string]interface{}{"message": map[string]interface{}{
+			"ok": true, "runtime": map[string]interface{}{"instance": castAt.Instance, "generation": castAt.Generation + 1},
+		}}, nil
 	}).AnyTimes()
 
 	ts.refresher.Start()
@@ -92,7 +95,11 @@ func TestRefresher_SoftRefresh_ReconcilesWithoutAttestingOnAcceptance(t *testing
 	ts.refresher.Stop()
 
 	_, found := active.Lookup(castAt, "", playlistURL)
-	assert.False(t, found, "a changed verdict on a soft refresh must not be attested on acceptance")
+	assert.False(t, found, "the occurrence from before the refresh is not attested")
+	refreshed := sigverify.Fence{Instance: castAt.Instance, Generation: castAt.Generation + 1}
+	st, found := active.Lookup(refreshed, "", playlistURL)
+	assert.True(t, found, "the refreshed items are attested under the cast's URL")
+	assert.Equal(t, sigverify.StatusValid, st)
 }
 
 // TestRefresher_SoftRefresh_SameVerdictKeepsAnnotation: when the refreshed

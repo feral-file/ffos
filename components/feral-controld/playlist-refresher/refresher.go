@@ -946,15 +946,17 @@ func (r *refresher) processPlayingPlaylist(forceCast bool) (err error) {
 		// player may show the new document, and the status poller could
 		// match the previous one by URL before the reply is processed. A
 		// force-display clears outright and re-publishes below; a soft refresh
-		// reconciles now (the player may or may not swap, and acceptance
-		// will not say — see Active.ReconcileSoft); a verdict-less push
-		// clears. A failed send leaves the slot in that state: an omission.
+		// keeps the cast's identity on the host and is bound after the reply
+		// (Active.BeginSoft/FinishSoft); a verdict-less push clears. A failed
+		// send leaves the slot in that state: an omission.
+		var softPrior sigverify.Attestation
+		softAttested := false
 		if r.activeVerdict != nil {
 			switch {
 			case refreshVerdict == nil || forceCast:
 				r.activeVerdict.Clear()
 			default:
-				r.activeVerdict.ReconcileSoft(refreshPlaylistID, schedulerSource.PlaylistURL, refreshVerdict.Status)
+				softPrior, softAttested = r.activeVerdict.BeginSoft(refreshVerdict.Status)
 			}
 		}
 		generationBefore := r.currentGeneration()
@@ -981,7 +983,7 @@ func (r *refresher) processPlayingPlaylist(forceCast bool) (err error) {
 			switch {
 			case refreshVerdict == nil:
 				r.activeVerdict.Clear()
-			case forceCast && r.currentGeneration() != generationBefore:
+			case r.currentGeneration() != generationBefore:
 				// The page moved under this send: its accepted reply
 				// belongs to a document that is gone. Leave current as
 				// the bump hook left it (cleared); the new generation's
@@ -991,8 +993,10 @@ func (r *refresher) processPlayingPlaylist(forceCast bool) (err error) {
 				instance, generation, _ := playerresponse.Runtime(result)
 				r.activeVerdict.Set(refreshPlaylistID, schedulerSource.PlaylistURL, refreshVerdict.Status,
 					sigverify.Fence{Instance: instance, Generation: generation})
-			default:
-				// Soft refresh: already reconciled before the send.
+			case softAttested:
+				instance, generation, _ := playerresponse.Runtime(result)
+				r.activeVerdict.FinishSoft(softPrior, refreshVerdict.Status,
+					sigverify.Fence{Instance: instance, Generation: generation})
 			}
 		}
 	}
