@@ -243,6 +243,10 @@ type DeviceLocalMaterializer struct {
 	// protected are the SourceKeys of the playlist last passed to Ensure:
 	// reclaiming space never evicts a work the wall is about to show.
 	protected map[string]bool // guarded by mu
+	// active are the SourceKeys of the IPFS works on the list the player last
+	// reported (Prioritize). A list passed to Ensure may still be refused, so
+	// until the player takes it the works of the one on screen are wanted too.
+	active map[string]bool // guarded by mu
 
 	// writeMu serializes this producer's writes and, when standalone, its
 	// GC: every blob it writes is referenced by a saved record before a GC

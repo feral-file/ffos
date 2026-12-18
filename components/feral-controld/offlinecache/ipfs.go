@@ -125,8 +125,9 @@ func (m *DeviceLocalMaterializer) Prioritize(items []dp1playlist.PlaylistItem, i
 	for _, job := range m.inflight {
 		waiting = append(waiting, job)
 	}
+	retrying := len(m.retries) > 0
 	m.mu.Unlock()
-	if len(waiting) == 0 {
+	if len(waiting) == 0 && !retrying {
 		return
 	}
 	// The whole list counts, not only its length and position: a list
@@ -147,13 +148,18 @@ func (m *DeviceLocalMaterializer) Prioritize(items []dp1playlist.PlaylistItem, i
 		return
 	}
 	ranks := make(map[string]int64, len(items))
+	active := make(map[string]bool, len(items))
 	for i := range items {
 		// Last first, so a work listed twice keeps its sooner place.
 		n := len(items) - 1 - i
 		if local, ok := contentpath.IPFSLocalSource(items[(index+n)%len(items)].Source); ok {
 			ranks[local] = int64(n)
+			active[SourceKey(local)] = true
 		}
 	}
+	m.mu.Lock()
+	m.active = active
+	m.mu.Unlock()
 	for _, job := range waiting {
 		if rank, ok := ranks[job.source]; ok {
 			job.rank.Store(rank)
@@ -162,11 +168,13 @@ func (m *DeviceLocalMaterializer) Prioritize(items []dp1playlist.PlaylistItem, i
 	m.ipfsAdmission.wake()
 }
 
-// wanted reports whether the current playlist still has the work.
+// wanted reports whether the work is on the list last passed to Ensure or on
+// the one the player last reported: a refused cast leaves the reads of the
+// list on screen running.
 func (m *DeviceLocalMaterializer) wanted(key string) bool {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	return m.protected[key]
+	return m.protected[key] || m.active[key]
 }
 
 // retryLater starts the read again after a pause, unless the content itself

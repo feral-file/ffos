@@ -204,6 +204,41 @@ func TestIPFSPriorityFollowsAReplacedList(t *testing.T) {
 	close(reader.gate)
 }
 
+// A cast that is refused after Ensure saw it leaves the reads of the list on
+// screen running. Once the player takes a new list, the old reads stop.
+func TestIPFSRefusedCastKeepsTheListOnScreen(t *testing.T) {
+	list := func(qs ...string) (items []dp1playlist.PlaylistItem) {
+		for _, q := range qs {
+			items = append(items, dp1playlist.PlaylistItem{Source: "ipfs://" + ipfsCID + "/?" + q})
+		}
+		return items
+	}
+	for _, taken := range []bool{false, true} {
+		store, _ := newTestStore(t)
+		reader := &fakeIPFS{files: map[string]string{"index.html": "x"}, gate: make(chan struct{})}
+		m := newTestMaterializer(t, store, nil, offlinecache.DeviceLocalMaterializerConfig{IPFS: reader, StagingDir: t.TempDir()})
+		shown := list("a", "b", "c", "d", "e", "f")
+		m.Ensure(t.Context(), shown, 0)
+		m.Prioritize(shown, 0)
+		require.Eventually(t, func() bool { return len(reader.fetched()) == 3 }, 5*time.Second, 5*time.Millisecond)
+		cast := []dp1playlist.PlaylistItem{{Source: "https://example.org/dead.png"}}
+		if taken {
+			cast = list("new")
+		}
+		m.Ensure(t.Context(), cast, 0)
+		if taken {
+			m.Prioritize(cast, 0)
+		}
+		close(reader.gate)
+		m.DrainForTest()
+		if taken {
+			assert.ElementsMatch(t, []string{"a", "b", "c", "new"}, reader.fetched(), "the player took the new list")
+		} else {
+			assert.ElementsMatch(t, []string{"a", "b", "c", "d", "e", "f"}, reader.fetched(), "the cast was refused")
+		}
+	}
+}
+
 // Reads still queued when the playlist changes are dropped, so the new one
 // does not wait behind them.
 func TestIPFSQueueFollowsThePlaylist(t *testing.T) {
