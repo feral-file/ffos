@@ -2272,38 +2272,6 @@ func TestRefresher_URLRefresh_SkipsObsoleteStatusAfterAuthorityChange(t *testing
 	assert.GreaterOrEqual(t, fakeSched.pushCallsCount(), 1, "obsolete status must re-check under the push lock")
 }
 
-func futureOnlyPlaylist(displayAt time.Time) *dp1.Playlist {
-	value := displayAt.UTC().Format(time.RFC3339)
-	return &dp1.Playlist{Playlist: dp1playlist.Playlist{Items: []dp1playlist.PlaylistItem{{
-		ID:        "future-b",
-		Title:     "Future B",
-		Source:    "https://example.com/future-b.html",
-		DisplayAt: &value,
-	}}}}
-}
-
-type sourceStore struct {
-	source playlistschedule.Source
-}
-
-func (s *sourceStore) Load() (*playlistschedule.Source, error) {
-	if s.source.IsZero() {
-		return nil, nil
-	}
-	source := s.source
-	return &source, nil
-}
-
-func (s *sourceStore) Save(source playlistschedule.Source) error {
-	s.source = source
-	return nil
-}
-
-func (s *sourceStore) Clear() error {
-	s.source = playlistschedule.Source{}
-	return nil
-}
-
 func TestRefresher_DefaultPlaylistReconcilesCacheWithoutRecasting(t *testing.T) {
 	ctrl := gomock.NewController(t)
 	ctx, cancel := context.WithCancel(context.Background())
