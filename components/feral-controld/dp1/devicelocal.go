@@ -8,7 +8,8 @@ import (
 
 // A device-local source is one the device resolves itself rather than a host
 // it dials: an onchfs tree read from chain (onchfs.go) or a web3 contract
-// call (web3.go) or an Arweave transaction (arweave.go). Both are rewritten to a reserved `.invalid` origin before
+// call (web3.go), a tezos-storage big-map value (tezosstorage.go) or an Arweave
+// transaction (arweave.go). All are rewritten to a reserved `.invalid` origin before
 // an item leaves this package, so the player, the offline-cache key, media
 // health and the replay scope all see one identity per work.
 //
@@ -19,8 +20,8 @@ import (
 // is why adding a second scheme had to touch each of them — the mechanism
 // feral-file#3599 retires.
 
-// DeviceLocalSource returns the device-local source for a raw onchfs:// or
-// web3:// source, or source unchanged when it is neither. Callers that take
+// DeviceLocalSource returns the device-local source for a raw onchfs://,
+// web3:// or tezos-storage:// source, or source unchanged when it is neither. Callers that take
 // a source from outside (the app's download and clear commands) use it so a
 // raw URI and the source the player carries reach the same cache key.
 func DeviceLocalSource(source string) string {
@@ -30,7 +31,10 @@ func DeviceLocalSource(source string) string {
 	if mapped := Web3Source(source); mapped != source {
 		return mapped
 	}
-	return ArweaveSource(source)
+	if mapped := ArweaveSource(source); mapped != source {
+		return mapped
+	}
+	return TezosStorageSource(source)
 }
 
 // DeviceLocalSourceVariants lists every device-local source source can be
@@ -47,13 +51,16 @@ func DeviceLocalSourceVariants(source string) []string {
 	if mapped := ArweaveSource(source); mapped != source {
 		return []string{mapped}
 	}
+	if mapped := TezosStorageSource(source); mapped != source {
+		return []string{mapped}
+	}
 	return nil
 }
 
 // SameDeviceLocalWork reports whether a and b name the same device-local
 // work, whatever form either is in.
 func SameDeviceLocalWork(a, b string) bool {
-	return SameOnchfsWork(a, b) || SameWeb3Work(a, b) || SameArweaveWork(a, b)
+	return SameOnchfsWork(a, b) || SameWeb3Work(a, b) || SameArweaveWork(a, b) || SameTezosStorageWork(a, b)
 }
 
 // mapDeviceLocalSources returns items with every device-local source
@@ -85,5 +92,8 @@ func deviceLocalItemSource(item dp1playlist.PlaylistItem) string {
 	if mapped := Web3Source(item.Source); mapped != item.Source {
 		return mapped
 	}
-	return ArweaveSource(item.Source)
+	if mapped := ArweaveSource(item.Source); mapped != item.Source {
+		return mapped
+	}
+	return TezosStorageSource(item.Source)
 }
