@@ -37,6 +37,7 @@ import (
 	"github.com/feral-file/ffos-user/components/feral-controld/mocks"
 	"github.com/feral-file/ffos-user/components/feral-controld/playlistschedule"
 	"github.com/feral-file/ffos-user/components/feral-controld/sigverify"
+	"github.com/feral-file/ffos-user/components/feral-controld/status"
 	"github.com/feral-file/ffos-user/components/feral-controld/wrapper"
 )
 
@@ -637,4 +638,28 @@ func TestCommandHandler_Process_SchedulePlay_FencesOneGenerationOn(t *testing.T)
 	assert.False(t, found, "the scheduled cast has not executed yet")
 	_, found = active.Lookup(sigverify.Fence{Instance: castAt.Instance, Generation: castAt.Generation + 1}, "later-1", "")
 	assert.True(t, found)
+}
+
+// TestCheckStatus_CarriesTheFencedVerdict: the checkStatus reply reports the
+// same verdict the periodic player_status does, from the same fenced slot.
+func TestCheckStatus_CarriesTheFencedVerdict(t *testing.T) {
+	ts := setup(t)
+	defer ts.teardown()
+	active := wireVerification(ts)
+	s := controlSnapshot()
+	s.PresentedPlaylist = json.RawMessage(`{"id":"pl-1","items":[{"source":"https://example.org/same"}]}`)
+	commandrouter.SetNativeControls(ts.handler, &controlPlayer{state: s})
+	check := func() *string {
+		result, err := ts.handler.Process(ts.ctx, commands.Command{Type: "checkStatus"})
+		require.NoError(t, err)
+		return result.(map[string]any)["message"].(*status.PlayerStatus).SignatureStatus
+	}
+
+	assert.Nil(t, check(), "nothing recorded")
+	active.Set("pl-1", "", sigverify.StatusValid, sigverify.Fence{Instance: "host-one", Generation: 3})
+	assert.Nil(t, check(), "the presented occurrence predates the cast")
+	active.Set("pl-1", "", sigverify.StatusValid, sigverify.Fence{Instance: "host-one", Generation: 2})
+	got := check()
+	require.NotNil(t, got)
+	assert.Equal(t, "valid", *got)
 }

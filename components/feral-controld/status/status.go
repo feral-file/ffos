@@ -631,6 +631,13 @@ func (s *poller) annotatePlaylistSummary(playerStatus *PlayerStatus) {
 // deliberately silent: reporting a verdict for a playlist controld did not
 // verify would be worse than reporting none.
 func (s *poller) annotateSignatureStatus(playerStatus *PlayerStatus) {
+	AnnotateSignatureStatus(playerStatus, s.verificationLookup)
+}
+
+// AnnotateSignatureStatus sets PlayerStatus.SignatureStatus from lookup (see
+// Poller.SetVerificationLookup), for the periodic player_status and the
+// checkStatus reply alike. A nil lookup leaves the field absent.
+func AnnotateSignatureStatus(playerStatus *PlayerStatus, lookup func(instance string, generation uint64, id, url string) (string, bool)) {
 	// The reply was decoded straight into PlayerStatus, so a player (or a
 	// spoofed reply) could have supplied this field. It is controld-owned:
 	// drop whatever arrived and set it only from the lookup below.
@@ -645,10 +652,10 @@ func (s *poller) annotateSignatureStatus(playerStatus *PlayerStatus) {
 	// Only a presented occurrence can be attributed to a host cast: nothing
 	// on screen (loading, waiting for a source) has nothing to attest.
 	runtime := playerStatus.Runtime
-	if s.verificationLookup == nil || runtime == nil || runtime.Presented == nil {
+	if lookup == nil || runtime == nil || runtime.Presented == nil {
 		return
 	}
-	if verdict, ok := s.verificationLookup(runtime.Instance, runtime.Presented.Generation, id, url); ok {
+	if verdict, ok := lookup(runtime.Instance, runtime.Presented.Generation, id, url); ok {
 		playerStatus.SignatureStatus = &verdict
 	}
 }
