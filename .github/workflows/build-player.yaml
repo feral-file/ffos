@@ -17,13 +17,46 @@ jobs:
   linux:
     runs-on: ubuntu-24.04
     timeout-minutes: 60
+    env:
+      DOCKER_BUILD_RECORD_UPLOAD: 'false'
+      DOCKER_BUILD_SUMMARY: 'false'
     steps:
       - uses: actions/checkout@v4
+      - uses: docker/setup-buildx-action@v4
       - name: Build Linux toolchain image
-        run: docker build -t ff-native-build components/feral-display
+        # The apt layers come from the cache while the Dockerfile is unchanged,
+        # so the toolchain stays as develop last built it until the Dockerfile
+        # changes or the entry is evicted. Only develop writes this cache: an
+        # entry a PR writes is readable by that PR alone and would push out
+        # develop's (the repository cache is capped).
+        uses: docker/build-push-action@v7
+        with:
+          context: components/feral-display
+          tags: ff-native-build
+          load: true
+          cache-from: type=gha,scope=feral-display-toolchain
+          cache-to: ${{ github.event_name == 'push' && 'type=gha,mode=max,scope=feral-display-toolchain' || '' }}
+      - name: Key the pinned third-party builds
+        id: deps
+        # The image's package list keys the cache, not the Dockerfile alone:
+        # the unpinned apt layer changes whenever it is rebuilt.
+        run: echo "toolchain=$(docker run --rm ff-native-build cat /toolchain-packages.txt | sha256sum | cut -c1-16)" >> "$GITHUB_OUTPUT"
+      # wlroots, FFmpeg, libplacebo and mpv are pinned and take most of the
+      # build. The key holds every input that decides their install prefixes;
+      # no restore-keys, because a near match is a stale prefix.
+      - uses: actions/cache@v6
+        id: deps-cache
+        with:
+          path: |
+            components/feral-display/build-presentation/prefix
+            components/feral-display/build-media/prefix
+          key: feral-display-deps-${{ steps.deps.outputs.toolchain }}-${{ hashFiles('components/feral-display/Dockerfile', 'components/feral-display/dependencies.json', 'components/feral-display/tools/build-ff1.sh', 'components/feral-display/tools/build-presentation.sh', 'components/feral-display/tools/build-ffmpeg.sh', 'components/feral-display/tools/build-media.sh') }}
       - name: Build and test Cage host, CEF and native media workers
+        # ubuntu-24.04 runners of a public repository have 4 vCPUs.
         run: |
-          docker run --rm -v "$PWD/components:/workspace/components" -w /workspace/components/feral-display ff-native-build sh tools/build-ff1.sh
+          docker run --rm -v "$PWD/components:/workspace/components" -w /workspace/components/feral-display \
+            -e FF_BUILD_JOBS=4 -e FF_PREBUILT_DEPS=${{ steps.deps-cache.outputs.cache-hit == 'true' && '1' || '0' }} \
+            ff-native-build sh tools/build-ff1.sh
       - uses: actions/setup-go@v5
         with:
           go-version: '1.26.0'

@@ -21,7 +21,7 @@ export PKG_CONFIG_PATH="$PWD/build-media/prefix/lib/pkgconfig:$PKG_CONFIG_PATH"
 export LD_LIBRARY_PATH="$PWD/build-media/prefix/lib:$PWD/build-presentation/prefix/lib"
 cmake -S . -B "$trial/build" -G Ninja -DCMAKE_BUILD_TYPE=Release \
   -DFF_WITH_CEF=ON -DCEF_ROOT="$trial/sdk" -DCMAKE_INSTALL_PREFIX=/usr
-cmake --build "$trial/build" -j3
+cmake --build "$trial/build" -j "${FF_BUILD_JOBS:-3}"
 ctest --test-dir "$trial/build" --output-on-failure
 # schema.json is generated: a hand edit that the generator does not match
 # drifts unnoticed (it did in feral-file#3597 step 3).
