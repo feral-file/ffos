@@ -12,6 +12,10 @@ mkdir -p "$prefix"
 build() {
  name=$1; archive=$2; shift 2
  if [ ! -d "$root/vendor/$name" ]; then tar -xf "$root/vendor/$archive" -C "$root/vendor"; fi
+ # FF_PREBUILT_DEPS=1: CI restored the prefix from a cache keyed on every
+ # input that decides it (.github/workflows/build-player.yaml). The source is
+ # still unpacked because the install ships its license.
+ if [ "${FF_PREBUILT_DEPS:-}" = 1 ]; then return; fi
  meson setup "$root/build-presentation/$name" "$root/vendor/$name" \
    --prefix "$prefix" --libdir lib --buildtype release --wrap-mode nodownload "$@"
  meson compile -C "$root/build-presentation/$name" -j "${FF_BUILD_JOBS:-3}"
