@@ -133,7 +133,7 @@ func classify(line string) (label, level string, ok bool) {
 		// start and nothing at Info afterwards; start-kiosk.sh's own Info line
 		// already marks the start. Only its warnings and errors stream.
 		level, ok := mapLevel(m[1])
-		if !ok || level == levelInfo {
+		if !ok || level == levelInfo || embeddedWlrootsNoise(line) {
 			return "", "", false
 		}
 		return labelCompositor, level, true
@@ -151,6 +151,25 @@ func classify(line string) (label, level string, ok bool) {
 		}
 	}
 	return "", "", false
+}
+
+// embeddedWlrootsNoise matches the two errors that feral-display's own
+// embedded wlroots (src/browser_surface.c, the compositor its CEF browsers
+// draw into) prints each time the host starts an artwork browser, so once per
+// artwork change (about every five minutes on a rotating playlist):
+//   - "[EGL] command: eglSwapInterval, error: EGL_BAD_CONTEXT": wlroots' EGL
+//     debug callback seeing SDL's Wayland_GLES_MakeCurrent call
+//     eglSwapInterval after Presentation::activate() releases the context
+//     wlroots left current (SDL_GL_MakeCurrent(window, nullptr)). Nothing is
+//     current at that call; the next MakeCurrent sets the interval anyway.
+//   - "[types/wlr_linux_dmabuf_v1.c:…] Failed to get backend DRM FD": the
+//     embedded compositor's headless backend has no DRM device to advertise
+//     in DMA-BUF feedback; imports still go through its renderer.
+//
+// Both are a constant per-device baseline, not a fault.
+func embeddedWlrootsNoise(line string) bool {
+	return strings.Contains(line, "[ERROR] [EGL] command: eglSwapInterval, error: EGL_BAD_CONTEXT (0x3006)") ||
+		(strings.Contains(line, "[ERROR] [types/wlr_linux_dmabuf_v1.c:") && strings.HasSuffix(line, "] Failed to get backend DRM FD"))
 }
 
 // classifyEgress judges a Go log line from the egress proxy. Its net/http
