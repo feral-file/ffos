@@ -615,3 +615,27 @@ func TestCommandHandler_Process_FutureOnlyCast_AttestsNothing(t *testing.T) {
 		assert.False(t, found, "generation %d", gen)
 	}
 }
+
+// TestCommandHandler_Process_ControllerSoftRefresh_AttestsNothing: a
+// controller's refresh:true becomes playback.update, which the host can defer
+// (keeping the outgoing document selected under the same id) and later
+// reselect at the reply's generation. No fence names what it will show.
+func TestCommandHandler_Process_ControllerSoftRefresh_AttestsNothing(t *testing.T) {
+	ts := setup(t)
+	defer ts.teardown()
+	active := wireVerification(ts)
+
+	raw := []byte(`{"dpVersion":"1.1.0","id":"pl-x","title":"t","items":[{"id":"i","source":"https://example.com/a"}]}`)
+	command := inlineCast(ts, raw, inlineTyped("pl-x"))
+	command.Arguments["refresh"] = true
+	ts.mockPlayer.EXPECT().Send(gomock.Any()).Return(playerOkResponse(), nil).AnyTimes()
+	ts.mockStatusPoller.EXPECT().ForceRefresh().AnyTimes()
+
+	_, err := ts.handler.Process(ts.ctx, command)
+	require.NoError(t, err)
+
+	for gen := castAt.Generation; gen <= castAt.Generation+2; gen++ {
+		_, found := active.Lookup(sigverify.Fence{Instance: castAt.Instance, Generation: gen}, "pl-x", "")
+		assert.False(t, found, "generation %d", gen)
+	}
+}
