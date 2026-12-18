@@ -22,7 +22,7 @@ var (
 	}
 
 	// servicesReportInactiveAsFailure lists services whose INACTIVE reading is a
-	// hard fault. feral-controld was formerly PartOf=chromium-ready.target and
+	// hard fault. feral-controld was formerly PartOf= the kiosk's readiness target and
 	// legitimately torn down with it (the old "expected teardown" window); it has
 	// since been decoupled and runs unconditionally at boot, so an inactive
 	// reading now means it failed to stay up and must be reported (metric +
@@ -119,8 +119,8 @@ func (m *SystemdMonitor) check(ctx context.Context) error {
 		// recent-exit grace is already applied upstream in
 		// checkSystemdUserServiceStatus, which returns ACTIVE for a recently
 		// exited service). INACTIVE is down only for the services that must run
-		// unconditionally now that controld is decoupled from
-		// chromium-ready.target; for player/sys-monitord inactive stays a
+		// unconditionally now that controld is decoupled from the kiosk;
+		// for player/sys-monitord inactive stays a
 		// log-only observation, preserving their prior behavior.
 		lastState := m.lastServiceStates[service]
 		wasDown := m.isServiceDown(service, lastState)
@@ -148,7 +148,7 @@ func (m *SystemdMonitor) check(ctx context.Context) error {
 				zap.String("service", service),
 				zap.String("dependency", service))
 		case SYSTEMD_SERVICE_STATUS_INACTIVE:
-			// With controld no longer PartOf=chromium-ready.target there is no
+			// With controld no longer tied to the kiosk there is no
 			// "expected teardown" window: every monitored service is meant to be
 			// up, so any inactive reading is an Error. controld additionally
 			// escalates to a failure metric via the nowDown block — except
