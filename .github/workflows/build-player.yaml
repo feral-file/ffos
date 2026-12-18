@@ -27,7 +27,7 @@ jobs:
         # The apt layers come from the cache while the Dockerfile is unchanged,
         # so the toolchain stays as develop last built it until the Dockerfile
         # changes or the entry is evicted. Only develop writes this cache: an
-        # entry a PR writes is readable by that PR alone and would push out
+        # entry a PR or another branch writes is readable there alone and would push out
         # develop's (the repository cache is capped).
         uses: docker/build-push-action@v7
         with:
@@ -35,7 +35,7 @@ jobs:
           tags: ff-native-build
           load: true
           cache-from: type=gha,scope=feral-display-toolchain
-          cache-to: ${{ github.event_name == 'push' && 'type=gha,mode=max,scope=feral-display-toolchain' || '' }}
+          cache-to: ${{ github.ref == 'refs/heads/develop' && 'type=gha,mode=max,scope=feral-display-toolchain' || '' }}
       - name: Key the pinned third-party builds
         id: deps
         # The image's package list keys the cache, not the Dockerfile alone:
