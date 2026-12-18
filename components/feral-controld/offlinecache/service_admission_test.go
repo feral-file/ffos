@@ -112,9 +112,8 @@ func TestService_Admission_DeniedJobStaysQueuedThenProceeds(t *testing.T) {
 
 	// Client-visible progression ran forward, exactly once each — deferral
 	// added no extra notifications.
-	assert.Equal(t, []offlinecache.ItemState{
-		offlinecache.StateQueued, offlinecache.StateDownloading, offlinecache.StateReady,
-	}, obs.statesFor(item.Source))
+	waitForObservedStates(t, obs, item.Source,
+		offlinecache.StateQueued, offlinecache.StateDownloading, offlinecache.StateReady)
 }
 
 // TestService_Admission_MediaSkipsPastDeferredSoftware pins the skip-scan
@@ -319,9 +318,8 @@ func TestService_Admission_DeferredMediaNeverDropped(t *testing.T) {
 	waitForState(t, ts.service, item.Source, offlinecache.StateReady)
 	// The client saw queued -> downloading -> ready; no failure was ever
 	// announced for a job that only had to wait.
-	assert.Equal(t, []offlinecache.ItemState{
-		offlinecache.StateQueued, offlinecache.StateDownloading, offlinecache.StateReady,
-	}, obs.statesFor(item.Source))
+	waitForObservedStates(t, obs, item.Source,
+		offlinecache.StateQueued, offlinecache.StateDownloading, offlinecache.StateReady)
 }
 
 // TestService_Admission_DeferredSoftwareNeverExpires pins the no-deadline
@@ -516,4 +514,15 @@ func TestService_Admission_SoftwareSkipsPastDeferredMedia(t *testing.T) {
 
 	gate.setDenied(offlinecache.ClassMedia, false)
 	waitForState(t, ts.service, media.Source, offlinecache.StateReady)
+}
+
+// waitForObservedStates waits for the observer to have seen exactly want.
+// The service updates the item's status before it notifies, so a status
+// read can see the final state while the last notification is still on its
+// way; asserting the observer right after waitForState is a race.
+func waitForObservedStates(t *testing.T, obs *recordingObserver, source string, want ...offlinecache.ItemState) {
+	t.Helper()
+	require.Eventually(t, func() bool { return len(obs.statesFor(source)) >= len(want) },
+		2*time.Second, 5*time.Millisecond, "observer never saw %v", want)
+	assert.Equal(t, want, obs.statesFor(source))
 }
