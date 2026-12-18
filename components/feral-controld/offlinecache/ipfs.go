@@ -194,7 +194,10 @@ func (m *DeviceLocalMaterializer) retryLater(item dp1playlist.PlaylistItem, fail
 		if m.base.Err() != nil {
 			return
 		}
-		if !m.wanted(key) {
+		// A later cast may have stored the work in the meantime. Reading it
+		// again would cost a slot, the staging space, and perhaps older works
+		// reclaimed to make room.
+		if !m.wanted(key) || m.fresh(item.Source, deviceLocalRefreshWithin) {
 			m.mu.Lock()
 			delete(m.retries, key)
 			m.mu.Unlock()

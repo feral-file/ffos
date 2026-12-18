@@ -294,6 +294,28 @@ func TestIPFSFailureIsTriedAgainWhileItCouldWork(t *testing.T) {
 	}
 }
 
+// A retry that comes due after a later cast stored the work reads nothing.
+func TestIPFSRetryAfterTheWorkArrivedReadsNothing(t *testing.T) {
+	restore := offlinecache.SetIPFSRetryDelaysForTest(300 * time.Millisecond)
+	defer restore()
+	store, _ := newTestStore(t)
+	reader := &fakeIPFS{files: map[string]string{"index.html": "x"}, err: errors.New("connection refused")}
+	m := newTestMaterializer(t, store, nil, offlinecache.DeviceLocalMaterializerConfig{IPFS: reader, StagingDir: t.TempDir()})
+	source := "ipfs://" + ipfsCID + "/"
+	items := []dp1playlist.PlaylistItem{{Source: source}}
+	m.Ensure(t.Context(), items, 0)
+	require.Eventually(t, func() bool { return len(reader.fetched()) == 1 }, 5*time.Second, time.Millisecond)
+	reader.mu.Lock()
+	reader.err = nil
+	reader.mu.Unlock()
+	stored := func() bool { _, err := store.LoadItem(offlinecache.SourceKey(ipfsLocal(t, source))); return err == nil }
+	// The cast again, before the retry is due: this read stores the work.
+	require.Eventually(t, func() bool { m.Ensure(t.Context(), items, 0); return stored() }, 5*time.Second, 10*time.Millisecond)
+	time.Sleep(600 * time.Millisecond)
+	m.DrainForTest()
+	assert.Len(t, reader.fetched(), 2, "the retry found the stored copy")
+}
+
 // A full disk gives way to the work on the playlist, oldest played first, and
 // only as far as it has to (PR #606 review F2).
 func TestIPFSMakesRoomByDroppingOlderWorks(t *testing.T) {
