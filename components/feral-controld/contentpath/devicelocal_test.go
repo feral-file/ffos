@@ -23,6 +23,9 @@ func TestDeviceLocalSchemesMatchTheSourceSwitch(t *testing.T) {
 	sources := map[contentpath.DeviceLocalScheme]string{
 		contentpath.SchemeWeb3:   web3.SourceURL(),
 		contentpath.SchemeOnchfs: onchfs.SourceURL(),
+		contentpath.SchemeTezosStorage: contentpath.TezosStorage{
+			Contract: mandala, Network: "mainnet", Key: "001",
+		}.SourceURL(),
 	}
 	for want, src := range sources {
 		got := contentpath.DeviceLocalSourceScheme(src)

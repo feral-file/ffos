@@ -370,6 +370,11 @@ func contentTypeForPath(p string) string {
 	return typeByExt(last)
 }
 
+// ContentTypeByName is the content type a name's extension gives, text/html
+// when it has none the table knows. The tezosstorage reader serves a key by
+// the same table (design D4 of docs/tezos-storage.md: "as web3").
+func ContentTypeByName(name string) string { return typeByExt(name) }
+
 func typeByExt(name string) string {
 	if ct, ok := mimeByExt[strings.ToLower(path.Ext(name))]; ok {
 		return ct

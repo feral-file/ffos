@@ -90,6 +90,11 @@ const (
 	// here fell through to the source guard and the app's download command
 	// answered a classification failure (round 3 review, F-D; round 6, D4).
 	ClassWeb3 = MediaClass(contentpath.SchemeWeb3)
+
+	// ClassTezosStorage is a device-local tezos-storage source
+	// (https://<KT1 hash>.<network>.tezos-storage.invalid/<key>). Derived from
+	// the scheme like the two above.
+	ClassTezosStorage = MediaClass(contentpath.SchemeTezosStorage)
 )
 
 // IsDeviceHeldClass reports whether a class is one the device produces itself
