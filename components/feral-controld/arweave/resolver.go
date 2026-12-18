@@ -21,6 +21,14 @@ import (
 // answered the same endpoints on that day and is left out of the defaults only
 // because it was dropped from the gateway fallback on 2026-11-06 (whole-file
 // requests answered 402); it can be added through config.
+//
+// These are gateways, and they stay for ANS-104 data items on purpose (owner,
+// 2026-12-18): an item is a member of a bundle and peers know bundles, not
+// items, so only a gateway maps item -> bundle (GraphQL bundledIn, x-ar-io-root-*).
+// What must stay true: the device verifies id, signature and size itself, so a
+// gateway can fail to answer but never forge content. Removing them needs the
+// playlist to carry bundle id + offset/size (docs/arweave.md "Why ANS-104 uses a
+// gateway").
 var DefaultEndpoints = []string{"https://turbo-gateway.com", "https://arweave.net"}
 
 // endpointCooldown is how long a node that failed is moved to the back.
