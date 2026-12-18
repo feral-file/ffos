@@ -51,34 +51,6 @@ type StreamingConfig struct {
 	PlayerSampleRate *float64 `json:"playerSampleRate,omitempty"`
 }
 
-// StreamEndpoint returns the effective upload endpoint shared by daemon and
-// player log delivery.
-func StreamEndpoint(config *StreamingConfig) string {
-	return config.normalized().Endpoint
-}
-
-// StreamAPIKey returns the credential used by both controld and the player
-// proxy. The key stays server-side and is never exposed to the browser bundle.
-func StreamAPIKey(config *StreamingConfig) string {
-	return strings.TrimSpace(config.normalized().APIKey)
-}
-
-// StreamEnvironment returns the trusted deployment label attached server-side
-// to both daemon and player records.
-func StreamEnvironment(config *StreamingConfig) string {
-	return config.normalized().Environment
-}
-
-// StreamSampleRate returns the normalized daemon session sampling rate.
-func StreamSampleRate(config *StreamingConfig) float64 {
-	return *config.normalized().SampleRate
-}
-
-// StreamPlayerSampleRate returns the normalized player session sampling rate.
-func StreamPlayerSampleRate(config *StreamingConfig) float64 {
-	return *config.normalized().PlayerSampleRate
-}
-
 func (c *StreamingConfig) normalized() StreamingConfig {
 	if c == nil {
 		one := 1.0
@@ -176,23 +148,91 @@ func AddCloudflare(base *zap.Logger, config *StreamingConfig, deviceID string) (
 		return nil, nil, fmt.Errorf("base logger is nil")
 	}
 	cfg := config.normalized()
-	if *cfg.SampleRate == 0 {
+	writer, err := newStreamWriter(cfg, *cfg.SampleRate, deviceID)
+	if err != nil {
+		return base, nil, err
+	}
+	if writer == nil {
 		return base, nopCloser{}, nil
 	}
+
+	// Debug mode is a local diagnostic choice. Keeping the remote threshold at
+	// Info prevents periodic debug records from manufacturing sessions.
+	core := &cloudflareCore{writer: writer, level: zap.LevelEnablerFunc(func(level zapcore.Level) bool {
+		return level >= zapcore.InfoLevel
+	})}
+	return base.WithOptions(zap.WrapCore(func(existing zapcore.Core) zapcore.Core {
+		return zapcore.NewTee(existing, core)
+	})), writer, nil
+}
+
+// PlayerService is the FF1 stream's service name for the display host
+// (feral-display, its CEF and libmpv workers, and the kiosk compositor).
+const PlayerService = "player"
+
+// Stream is one service's session-sampled delivery to the FF1 Pipeline for a
+// producer that is not a zap logger. It shares the daemon's batching, session
+// boundaries and upload policy; only the service name and the sampling rate
+// differ, so a change to one service's volume cannot move the other's.
+type Stream struct {
+	writer  *streamWriter
+	service string
+}
+
+// NewPlayerStream returns the player's stream, or nil when
+// logStreaming.playerSampleRate is 0. Like AddCloudflare it fails without an
+// API key or a device ID rather than upload under a shared identity.
+func NewPlayerStream(config *StreamingConfig, deviceID string) (*Stream, error) {
+	cfg := config.normalized()
+	writer, err := newStreamWriter(cfg, *cfg.PlayerSampleRate, deviceID)
+	if err != nil || writer == nil {
+		return nil, err
+	}
+	return &Stream{writer: writer, service: PlayerService}, nil
+}
+
+// Emit queues one record without blocking. message must be a fixed label
+// chosen by the caller, never free text from the producer: the public stream
+// is unauthenticated and its records are not redacted again here.
+func (s *Stream) Emit(at time.Time, level, message string) {
+	record := streamRecord{
+		Timestamp:   at.UTC().Format(time.RFC3339Nano),
+		Level:       level,
+		Service:     s.service,
+		Environment: s.writer.environment,
+		DeviceID:    s.writer.deviceID,
+		Message:     message,
+		emittedAt:   at,
+	}
+	select {
+	case s.writer.records <- record:
+	default:
+		// Same fuse as the zap core: a log storm drops records, never blocks.
+	}
+}
+
+// Close flushes the final partial session within the shutdown budget.
+func (s *Stream) Close() error { return s.writer.Close() }
+
+// newStreamWriter starts the delivery worker, or returns nil when sampleRate
+// is 0 (that service's remote delivery is off).
+func newStreamWriter(cfg StreamingConfig, sampleRate float64, deviceID string) (*streamWriter, error) {
+	if sampleRate == 0 {
+		return nil, nil
+	}
 	if strings.TrimSpace(cfg.APIKey) == "" {
-		return base, nil, fmt.Errorf("cloudflare API key is empty")
+		return nil, fmt.Errorf("cloudflare API key is empty")
 	}
 	if strings.TrimSpace(deviceID) == "" {
-		return base, nil, fmt.Errorf("device id is empty")
+		return nil, fmt.Errorf("device id is empty")
 	}
-
 	uploadCtx, cancel := context.WithCancel(context.Background())
 	writer := &streamWriter{
 		endpoint:    cfg.Endpoint,
 		apiKey:      strings.TrimSpace(cfg.APIKey),
 		environment: cfg.Environment,
 		deviceID:    deviceID,
-		sampleRate:  *cfg.SampleRate,
+		sampleRate:  sampleRate,
 		idleTimeout: DefaultIdleTimeout,
 		maxDuration: DefaultMaxBatchDuration,
 		closeBudget: shutdownFlushBudget,
@@ -206,15 +246,7 @@ func AddCloudflare(base *zap.Logger, config *StreamingConfig, deviceID string) (
 		cancel:      cancel,
 	}
 	go writer.run()
-
-	// Debug mode is a local diagnostic choice. Keeping the remote threshold at
-	// Info prevents periodic debug records from manufacturing sessions.
-	core := &cloudflareCore{writer: writer, level: zap.LevelEnablerFunc(func(level zapcore.Level) bool {
-		return level >= zapcore.InfoLevel
-	})}
-	return base.WithOptions(zap.WrapCore(func(existing zapcore.Core) zapcore.Core {
-		return zapcore.NewTee(existing, core)
-	})), writer, nil
+	return writer, nil
 }
 
 type nopCloser struct{}
@@ -290,7 +322,7 @@ func excludeFromRemoteStream(message string, fields []zapcore.Field) bool {
 			continue
 		}
 		switch field.String {
-		case "metrics", "status", "status_v2", "player_logs":
+		case "metrics", "status", "status_v2":
 			return true
 		default:
 			return false

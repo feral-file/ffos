@@ -27,7 +27,7 @@ func TestDeviceStatusContractMatchesHubV2(t *testing.T) {
 
 // A healthy LAN must not hide a dropped relay socket on either status route.
 func TestStatusRelayerLifecycle(t *testing.T) {
-	h := &hub{logger: zap.NewNop(), json: wrapper.NewJSON(), statusProvider: fixedStatusProvider{info: StatusInfo{Connectivity: "connected", Internet: true}}}
+	h := &hub{logger: zap.NewNop(), json: wrapper.NewJSON(), statusProvider: stubStatusProvider{info: StatusInfo{Connectivity: "connected", Internet: true}}}
 	netmetrics.SetRelayerConnected(false)
 	defer netmetrics.SetRelayerConnected(false)
 	for _, route := range []string{"/api/status", "/api/v2/status"} {

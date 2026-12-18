@@ -47,6 +47,7 @@ import (
 	"github.com/feral-file/ffos-user/components/feral-controld/overlay"
 	"github.com/feral-file/ffos-user/components/feral-controld/playercontrol"
 	"github.com/feral-file/ffos-user/components/feral-controld/playerlink"
+	"github.com/feral-file/ffos-user/components/feral-controld/playerlog"
 	playlist_refresher "github.com/feral-file/ffos-user/components/feral-controld/playlist-refresher"
 	"github.com/feral-file/ffos-user/components/feral-controld/playlistschedule"
 	"github.com/feral-file/ffos-user/components/feral-controld/provisioning"
@@ -198,23 +199,38 @@ func main() {
 		basicLogger.Error("Failed to initialize Cloudflare log streaming; using local logger", zap.Error(streamErr))
 	} else {
 		finalLogger = streamedLogger
-		defer func() {
-			if err := streamCloser.Close(); err != nil {
-				fmt.Fprintf(go_os.Stderr, "Failed to flush Cloudflare logs: %s\n", err)
-			}
-		}()
 		finalLogger.Info("Cloudflare log streaming initialized")
 	}
+
+	// The display host's log streams as service "player": component label and
+	// level only, under its own sampling rate (playerlog package).
+	playerStream, playerStreamErr := logger.NewPlayerStream(streamConfig, deviceIDFromHostname())
+	if playerStreamErr != nil {
+		finalLogger.Error("Failed to initialize player log streaming", zap.Error(playerStreamErr))
+	}
+	// Both streams flush concurrently: each may spend its whole shutdown
+	// budget, and in sequence they would outlast SHUTDOWN_TIMEOUT.
+	closeStreams := func() {
+		var wg sync.WaitGroup
+		if playerStream != nil {
+			wg.Go(func() { _ = playerStream.Close() })
+		}
+		if streamErr == nil {
+			wg.Go(func() {
+				if err := streamCloser.Close(); err != nil {
+					fmt.Fprintf(go_os.Stderr, "Failed to flush Cloudflare logs: %s\n", err)
+				}
+			})
+		}
+		wg.Wait()
+	}
+	defer closeStreams()
 
 	// Initialize app
 	app := initializeApp(
 		finalLogger,
 		config.RelayerConfig.Endpoint,
 		config.RelayerConfig.APIKey,
-		logger.StreamEndpoint(streamConfig),
-		logger.StreamAPIKey(streamConfig),
-		logger.StreamEnvironment(streamConfig),
-		logger.StreamPlayerSampleRate(streamConfig),
 		config.MintPairingConfig,
 		config.OfflineCache,
 		config.GatewayUserAgentTuning(finalLogger),
@@ -230,6 +246,9 @@ func main() {
 	// initializeApp (see app.Cancel).
 	ctx, cancel := app.Ctx, app.Cancel
 	defer cancel()
+	if playerStream != nil {
+		go playerlog.NewFollower(playerlog.DefaultPath, playerStream).Run(ctx)
+	}
 
 	// Handle signals for graceful shutdown
 	sigCh := make(chan go_os.Signal, 1)
@@ -243,9 +262,7 @@ func main() {
 		app.Clock.Sleep(SHUTDOWN_TIMEOUT)
 		app.Logger.Error("Shutdown timed out, forcing exit...",
 			zap.Duration("timeout", SHUTDOWN_TIMEOUT))
-		if streamErr == nil {
-			_ = streamCloser.Close()
-		}
+		closeStreams()
 
 		app.OS.Exit(1)
 	}()
@@ -817,10 +834,6 @@ func initializeApp(
 	logger *zap.Logger,
 	relayerEndpoint string,
 	relayerAPIKey string,
-	logStreamEndpoint string,
-	logStreamAPIKey string,
-	logStreamEnvironment string,
-	playerLogSampleRate float64,
 	mintPairingConfig *config.MintPairingConfig,
 	offlineCacheConfig *config.OfflineCacheConfig,
 	gatewayUserAgentConfig *config.GatewayUserAgentConfig,
@@ -1767,7 +1780,7 @@ func initializeApp(
 		snapshot: provMachine.Snapshot,
 	}
 	screenshotCapturer := kioskCapturer
-	hub := hub.NewWithLogDelivery(context, wsHandler, cmdHandler, statusProvider, screenshotCapturer, nil, json, logger, logStreamEndpoint, logStreamAPIKey, logStreamEnvironment, playerLogSampleRate)
+	hub := hub.New(context, wsHandler, cmdHandler, statusProvider, screenshotCapturer, nil, json, logger)
 	// Control-plane hub contact defers the escape policy's episode raise
 	// (§4.1): a phone with the app open must not have its link yanked. The
 	// hub filters (counted routes, non-loopback) and the machine timestamps.

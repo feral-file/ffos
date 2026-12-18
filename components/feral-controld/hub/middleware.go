@@ -134,7 +134,7 @@ func (h *hub) withMiddleware(route string, next http.HandlerFunc) http.HandlerFu
 			http.Error(w, "Host not allowed", http.StatusForbidden)
 			return
 		}
-		if route != playerLogsRoute && isBrowserOriginated(r) {
+		if isBrowserOriginated(r) {
 			h.logger.Warn("Hub request rejected: browser origin",
 				zap.String("route", route),
 				zap.String("remote_addr", r.RemoteAddr),
@@ -200,10 +200,6 @@ func (r *statusRecorder) Hijack() (net.Conn, *bufio.ReadWriter, error) {
 	r.status = http.StatusSwitchingProtocols
 	return hj.Hijack()
 }
-
-// playerLogsRoute is the one route a browser legitimately calls: the
-// device's own player posting console logs (see handlePlayerLogs).
-const playerLogsRoute = "player_logs"
 
 // isBrowserOriginated reports whether a request carries the headers browsers
 // attach to cross-site and page-initiated requests.
