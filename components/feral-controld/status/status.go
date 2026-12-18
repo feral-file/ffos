@@ -271,7 +271,6 @@ type Poller interface {
 	Stop()
 	ForceRefresh()
 	FetchPlayerStatus(ctx context.Context) (*PlayerStatus, error)
-	SuppressPlayerNotifications(suppress bool)
 	// SetStampObserver registers the callback invoked with each round's
 	// observed document stamp (design doc §2.1 source 3: playersession bumps
 	// its generation on a mismatch against what IT last stamped). Called on
@@ -325,10 +324,6 @@ type poller struct {
 	// Relayer and websocket are tracked separately so relayer can catch up after reconnect.
 	lastRelayerStatusHashes map[relayer.NotificationType]string
 	lastWSStatusHashes      map[relayer.NotificationType]string
-
-	// When true, pollPlayerStatus will still fetch but not send notifications.
-	// Used during OOM recovery to prevent persisting stale player state.
-	suppressPlayerNotifications bool
 
 	// Track playback state transitions for duration accumulation.
 	lastPlaybackSampleAt      time.Time
@@ -533,13 +528,6 @@ func SetAutoUpdateSource(p Poller, fn func() *bool) {
 	}
 }
 
-func (s *poller) SuppressPlayerNotifications(suppress bool) {
-	s.Lock()
-	s.suppressPlayerNotifications = suppress
-	s.Unlock()
-	s.logger.Info("Player notification suppression changed", zap.Bool("suppress", suppress))
-}
-
 // ForceRefresh triggers an immediate status poll
 func (s *poller) ForceRefresh() {
 	select {
@@ -592,10 +580,8 @@ func (s *poller) pollPlayerStatus(ctx context.Context) {
 		s.lastRuntimeInstance = playerStatus.Runtime.Instance
 	}
 
-	// Report the observed stamp regardless of notification suppression below:
-	// generation tracking is not a player-facing notification, and an
-	// OOM-recovery-suppressed round still reflects a real document. present
-	// carries the nil/""-vs-absent distinction through untouched — Stamp==nil
+	// Report the observed stamp on every round. present carries the
+	// nil/""-vs-absent distinction through untouched — Stamp==nil
 	// means the connected player omitted the field entirely (old player,
 	// source unavailable); Stamp!=nil (even pointing at "") means a new
 	// player answered and the observer must classify it as a real value.
@@ -609,13 +595,6 @@ func (s *poller) pollPlayerStatus(ctx context.Context) {
 	}
 
 	s.updateArtPlaybackMetrics(isArtworkPlaying(playerStatus), now)
-
-	s.RLock()
-	suppressed := s.suppressPlayerNotifications
-	s.RUnlock()
-	if suppressed {
-		return
-	}
 
 	// Annotate BEFORE lightweightPlayerStatus blanks Playlist: the lookup
 	// keys are the reply's playlist id and URL, and id lives on that struct.

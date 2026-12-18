@@ -1578,7 +1578,7 @@ func (h *handler) Process(ctx context.Context, command commands.Command) (interf
 
 		// Forward to CDP. displayPlaylist and displayDefaultPlaylist share the
 		// scheduler push lock with RecomputeNow so a stale timed push cannot land
-		// after a newer display request or OOM-recovery fallback.
+		// after a newer display request or fallback.
 		// displayDefaultPlaylist is player-owned fallback today; it may no-op
 		// successfully, so this path must not clear scheduler authority until
 		// controld can prove that default playback replaced the current playlist.
