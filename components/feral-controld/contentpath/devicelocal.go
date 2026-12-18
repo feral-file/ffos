@@ -58,13 +58,17 @@ const (
 	// SchemeWeb3 is ERC-4804, a work that is a contract call's return value.
 	// There is no content address, so the trust is the node's.
 	SchemeWeb3 DeviceLocalScheme = "web3"
+	// SchemeTezosStorage is TZIP-16, a work that is one value of a contract's
+	// %metadata big map. Like web3 it has no content address, so the trust is
+	// the node's (docs/tezos-storage.md).
+	SchemeTezosStorage DeviceLocalScheme = "tezos-storage"
 )
 
 // deviceLocalSchemes is every scheme DeviceLocalSourceScheme can return
 // other than SchemeNone. A test pins the two against each other, so a scheme
 // added to the switch below and not here fails there rather than at a caller
 // that asks IsDeviceLocalScheme.
-var deviceLocalSchemes = []DeviceLocalScheme{SchemeOnchfs, SchemeWeb3}
+var deviceLocalSchemes = []DeviceLocalScheme{SchemeOnchfs, SchemeWeb3, SchemeTezosStorage}
 
 // IsDeviceLocalScheme reports whether s names a scheme the device resolves
 // itself. offlinecache derives its device-local media classes from this, so
@@ -86,6 +90,8 @@ func DeviceLocalSourceScheme(raw string) DeviceLocalScheme {
 		return SchemeOnchfs
 	case IsWeb3SourceURL(raw):
 		return SchemeWeb3
+	case IsTezosStorageSourceURL(raw):
+		return SchemeTezosStorage
 	}
 	return SchemeNone
 }

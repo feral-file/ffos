@@ -21,6 +21,7 @@ import (
 
 	"github.com/feral-file/ffos-user/components/feral-controld/contentpath"
 	"github.com/feral-file/ffos-user/components/feral-controld/onchfs"
+	"github.com/feral-file/ffos-user/components/feral-controld/tezosstorage"
 	"github.com/feral-file/ffos-user/components/feral-controld/web3"
 )
 
@@ -164,6 +165,12 @@ type Web3CallResolver interface {
 	Resolve(ctx context.Context, req web3.Request) (*web3.Work, error)
 }
 
+// TezosStorageResolver reads a work that is one value of a contract's
+// %metadata big map (tezosstorage.Resolver).
+type TezosStorageResolver interface {
+	Resolve(ctx context.Context, req tezosstorage.Request) (*tezosstorage.Work, error)
+}
+
 // DeviceLocalMaterializer writes device-local works into the store. Safe for
 // concurrent use.
 type DeviceLocalMaterializer struct {
@@ -173,6 +180,9 @@ type DeviceLocalMaterializer struct {
 	// whole feature being off does, and never fails another scheme's read.
 	onchfs OnchfsTreeResolver
 	web3   Web3CallResolver
+	// tezos reads tezos-storage:// values; nil leaves them unplayable like
+	// the other two.
+	tezos  TezosStorageResolver
 	logger *zap.Logger
 	now    func() time.Time
 	// base is the daemon's lifetime: a job outlives the display request that started
@@ -248,7 +258,9 @@ type DeviceLocalMaterializerConfig struct {
 	// leaves that scheme's works unplayable.
 	Onchfs OnchfsTreeResolver
 	Web3   Web3CallResolver
-	Logger *zap.Logger
+	// TezosStorage reads tezos-storage:// values (nil leaves them unplayable).
+	TezosStorage TezosStorageResolver
+	Logger       *zap.Logger
 	// Base bounds every job; cancel it to stop the materializer.
 	Base context.Context
 	// Standalone: no Service runs (see DeviceLocalMaterializer.standalone).
@@ -274,7 +286,7 @@ type DeviceLocalMaterializerConfig struct {
 // NewDeviceLocalMaterializer returns a materializer over cfg.Store.
 func NewDeviceLocalMaterializer(cfg DeviceLocalMaterializerConfig) *DeviceLocalMaterializer {
 	m := &DeviceLocalMaterializer{
-		store: cfg.Store, onchfs: cfg.Onchfs, web3: cfg.Web3, logger: cfg.Logger, base: cfg.Base,
+		store: cfg.Store, onchfs: cfg.Onchfs, web3: cfg.Web3, tezos: cfg.TezosStorage, logger: cfg.Logger, base: cfg.Base,
 		standalone: cfg.Standalone, maxBytes: cfg.MaxBytes, onReady: cfg.OnReady, now: cfg.Now,
 		inflight: map[string]*deviceLocalJob{},
 		evict:    cfg.Evict, fence: cfg.Fence,
@@ -533,6 +545,19 @@ func (m *DeviceLocalMaterializer) resources(ctx context.Context, source string, 
 			return nil, nil, err
 		}
 		return web3Resources(w, source, work, freshUntil)
+	case contentpath.SchemeTezosStorage:
+		t, ok := contentpath.ParseTezosStorageSourceURL(source)
+		if !ok {
+			return nil, nil, fmt.Errorf("tezos-storage: not a device-local tezos-storage source")
+		}
+		if m.tezos == nil {
+			return nil, nil, fmt.Errorf("%w: tezos-storage", errNoResolver)
+		}
+		work, err := m.tezos.Resolve(ctx, tezosstorage.Request{Contract: t.Contract, Network: t.Network, Key: t.Key})
+		if err != nil {
+			return nil, nil, err
+		}
+		return tezosStorageResources(t, source, work, freshUntil)
 	}
 	return nil, nil, fmt.Errorf("device-local: %s is not a device-local source", truncateSourceForLog(source))
 }
