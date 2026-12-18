@@ -10,14 +10,16 @@ import (
 	"github.com/feral-file/ffos-user/components/feral-controld/mediahealth"
 	"github.com/feral-file/ffos-user/components/feral-controld/playerlink"
 	"github.com/feral-file/ffos-user/components/feral-controld/playerresponse"
+	"github.com/feral-file/ffos-user/components/feral-controld/sigverify"
 	"github.com/feral-file/ffos-user/components/feral-controld/status"
 	"github.com/feral-file/ffos-user/components/feral-controld/statusform"
 )
 
 // Native status is constructed from typed host state, not forwarded from a
 // document. Use the same presented-vs-selected mapping as periodic status.
-// Trusted annotations enter only through controld's own sources. The legacy
-// unfenced signature slot cannot attest a native occurrence and is not read.
+// Trusted annotations enter only through controld's own sources, the
+// signature verdict included: the active-verdict slot answers only for the
+// host cast that presented the occurrence (sigverify.Fence).
 //
 // Status form (feral-file#3597 step 2): every reply carries playlistSummary,
 // currentItem and currentItemHealth. The full form is otherwise today's reply,
@@ -35,6 +37,12 @@ func (h *handler) nativeStatusReply(ctx context.Context, state playerlink.Snapsh
 	}
 	if h.overlaySource != nil {
 		reply.Overlay = h.overlaySource()
+	}
+	if h.activeVerdict != nil {
+		status.AnnotateSignatureStatus(reply, func(instance string, generation uint64, id, url string) (string, bool) {
+			st, ok := h.activeVerdict.Lookup(sigverify.Fence{Instance: instance, Generation: generation}, id, url)
+			return string(st), ok
+		})
 	}
 	if mode := h.currentSeriesPlaybackMode(); mode != nil {
 		reply.DeviceSettings.SeriesPlayback = mode

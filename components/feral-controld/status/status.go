@@ -285,12 +285,14 @@ type Poller interface {
 	SetStampObserver(fn func(stamp string, present bool))
 	// SetVerificationLookup registers the function pollPlayerStatus asks for
 	// the on-screen playlist's signature verdict (see
-	// PlayerStatus.SignatureStatus). Called with the reply's playlist id and
-	// URL (either may be empty); a false return omits the field. Same
-	// set-once-before-Start, single-writer contract as SetStampObserver;
-	// nil is safe (no-op) and is what a build with verification disabled
-	// leaves it as.
-	SetVerificationLookup(fn func(id, url string) (string, bool))
+	// PlayerStatus.SignatureStatus). Called with the host instance, the
+	// presented occurrence's generation, and the presented playlist's id and
+	// URL (either may be empty); a false return omits the field. Trust is
+	// bound to the host cast: a playlist ID or URL alone cannot distinguish
+	// two casts. Same set-once-before-Start, single-writer contract as
+	// SetStampObserver; nil is safe (no-op) and is what a build with
+	// verification disabled leaves it as.
+	SetVerificationLookup(fn func(instance string, generation uint64, id, url string) (string, bool))
 	// SetOverlaySource registers the function pollPlayerStatus asks for
 	// whatever overlay is currently on screen, from whichever owner (see
 	// PlayerStatus.Overlay, issue #381). Called on every successful
@@ -351,8 +353,7 @@ type poller struct {
 	// verificationLookup, when set (SetVerificationLookup), resolves the
 	// on-screen playlist's signature verdict. Same single-writer contract as
 	// stampObserver.
-	verificationLookup       func(id, url string) (string, bool)
-	nativeVerificationLookup func(instance string, generation uint64, id, url string) (string, bool)
+	verificationLookup func(instance string, generation uint64, id, url string) (string, bool)
 
 	// overlaySource, when set (SetOverlaySource), resolves whatever overlay
 	// is currently on screen, from whichever owner (issue #381). Same
@@ -499,16 +500,8 @@ func SetItemHealthSource(p Poller, fn func(items []dp1playlist.PlaylistItem, ski
 	}
 }
 
-func (s *poller) SetVerificationLookup(fn func(id, url string) (string, bool)) {
+func (s *poller) SetVerificationLookup(fn func(instance string, generation uint64, id, url string) (string, bool)) {
 	s.verificationLookup = fn
-}
-
-// SetNativeVerificationLookup binds trust to the host instance and presented
-// generation. A playlist ID or URL alone cannot distinguish two casts.
-func SetNativeVerificationLookup(p Poller, fn func(string, uint64, string, string) (string, bool)) {
-	if s, ok := p.(*poller); ok {
-		s.nativeVerificationLookup = fn
-	}
 }
 
 func (s *poller) SetOverlaySource(fn func() *Overlay) {
@@ -638,6 +631,13 @@ func (s *poller) annotatePlaylistSummary(playerStatus *PlayerStatus) {
 // deliberately silent: reporting a verdict for a playlist controld did not
 // verify would be worse than reporting none.
 func (s *poller) annotateSignatureStatus(playerStatus *PlayerStatus) {
+	AnnotateSignatureStatus(playerStatus, s.verificationLookup)
+}
+
+// AnnotateSignatureStatus sets PlayerStatus.SignatureStatus from lookup (see
+// Poller.SetVerificationLookup), for the periodic player_status and the
+// checkStatus reply alike. A nil lookup leaves the field absent.
+func AnnotateSignatureStatus(playerStatus *PlayerStatus, lookup func(instance string, generation uint64, id, url string) (string, bool)) {
 	// The reply was decoded straight into PlayerStatus, so a player (or a
 	// spoofed reply) could have supplied this field. It is controld-owned:
 	// drop whatever arrived and set it only from the lookup below.
@@ -649,19 +649,14 @@ func (s *poller) annotateSignatureStatus(playerStatus *PlayerStatus) {
 	if playerStatus.PlaylistURL != nil {
 		url = *playerStatus.PlaylistURL
 	}
-	if runtime := playerStatus.Runtime; runtime != nil {
-		if s.nativeVerificationLookup != nil && runtime.Presented != nil {
-			if verdict, ok := s.nativeVerificationLookup(runtime.Instance, runtime.Presented.Generation, id, url); ok {
-				playerStatus.SignatureStatus = &verdict
-			}
-		}
+	// Only a presented occurrence can be attributed to a host cast: nothing
+	// on screen (loading, waiting for a source) has nothing to attest.
+	runtime := playerStatus.Runtime
+	if lookup == nil || runtime == nil || runtime.Presented == nil {
 		return
 	}
-	if s.verificationLookup == nil {
-		return
-	}
-	if status, ok := s.verificationLookup(id, url); ok {
-		playerStatus.SignatureStatus = &status
+	if verdict, ok := lookup(runtime.Instance, runtime.Presented.Generation, id, url); ok {
+		playerStatus.SignatureStatus = &verdict
 	}
 }
 

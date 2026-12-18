@@ -100,7 +100,7 @@ func (mr *MockStatusPollerMockRecorder) SetStampObserver(fn interface{}) *gomock
 }
 
 // SetVerificationLookup mocks base method.
-func (m *MockStatusPoller) SetVerificationLookup(fn func(string, string) (string, bool)) {
+func (m *MockStatusPoller) SetVerificationLookup(fn func(string, uint64, string, string) (string, bool)) {
 	m.ctrl.T.Helper()
 	m.ctrl.Call(m, "SetVerificationLookup", fn)
 }

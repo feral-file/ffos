@@ -31,3 +31,27 @@ func TestOK(t *testing.T) {
 		})
 	}
 }
+
+func TestRuntime(t *testing.T) {
+	cases := []struct {
+		name       string
+		result     interface{}
+		instance   string
+		generation uint64
+		ok         bool
+	}{
+		{"native reply", map[string]interface{}{"message": map[string]interface{}{"ok": true, "runtime": map[string]interface{}{"instance": "h", "generation": uint64(3)}}}, "h", 3, true},
+		{"decoded JSON", map[string]interface{}{"message": map[string]interface{}{"runtime": map[string]interface{}{"instance": "h", "generation": float64(9)}}}, "h", 9, true},
+		{"no runtime", map[string]interface{}{"message": map[string]interface{}{"ok": true}}, "", 0, false},
+		{"no instance", map[string]interface{}{"message": map[string]interface{}{"runtime": map[string]interface{}{"generation": uint64(3)}}}, "", 3, false},
+		{"zero generation", map[string]interface{}{"message": map[string]interface{}{"runtime": map[string]interface{}{"instance": "h", "generation": uint64(0)}}}, "h", 0, false},
+		{"fractional generation", map[string]interface{}{"message": map[string]interface{}{"runtime": map[string]interface{}{"instance": "h", "generation": 1.5}}}, "h", 0, false},
+		{"not a map", "x", "", 0, false},
+	}
+	for _, c := range cases {
+		instance, generation, ok := Runtime(c.result)
+		if instance != c.instance || generation != c.generation || ok != c.ok {
+			t.Errorf("%s: got (%q, %d, %v), want (%q, %d, %v)", c.name, instance, generation, ok, c.instance, c.generation, c.ok)
+		}
+	}
+}

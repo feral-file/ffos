@@ -198,8 +198,11 @@ func float64Ptr(f float64) *float64 {
 }
 
 // playerOKResponse is the reply the player returns on an accepted refresh.
+// playerOKResponse is an accepted native reply naming the host cast it made.
 func playerOKResponse() map[string]interface{} {
-	return map[string]interface{}{"message": map[string]interface{}{"ok": true}}
+	return map[string]interface{}{"message": map[string]interface{}{
+		"ok": true, "runtime": map[string]interface{}{"instance": "host-test", "generation": uint64(7)},
+	}}
 }
 
 // Helper function to set up common mock expectations for background goroutine

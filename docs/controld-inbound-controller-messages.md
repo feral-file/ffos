@@ -794,7 +794,8 @@ see [`api-design.md`](api-design.md), "DP-1 `dynamicQuery` resolution").
 A display request that still carries the walk is refused by name, below.
 
 Current success response: the player's reply as `playercontrol.Native`
-shapes it (`{"ok": true, "outcome": ..., "runtime": {...}}`), with the
+shapes it (`{"ok": true, "outcome": ..., "runtime": {...}}`; `runtime` is
+absent when a replace changed nothing on the host, which names no cast), with the
 signature verdict merged in as
 additive keys beside `ok` (the displayAt-deferred acceptance
 `{"ok": true, "deferred": true}` carries them too):

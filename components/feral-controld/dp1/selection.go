@@ -41,6 +41,18 @@ func DueItems(items []dp1playlist.PlaylistItem, now time.Time, loc *time.Locatio
 	return due
 }
 
+// AnyDue reports whether any item is on screen at now (DueItems). A cast with
+// none is future-only: the native host keeps the outgoing work on screen until
+// the first cohort activates.
+func AnyDue(items []dp1playlist.PlaylistItem, now time.Time, loc *time.Location) bool {
+	for _, due := range DueItems(items, now, loc) {
+		if due {
+			return true
+		}
+	}
+	return false
+}
+
 // EditionStore is the offline copy of the catalog's edition answers, read when
 // the catalog cannot be asked. It holds the answer as the catalog sent it, so
 // an offline resolve decodes the same bytes an online one did.

@@ -527,7 +527,7 @@ func (e *executor) setSessionGeneration(fn func() uint64) {
 // before its own player-replacing send (the claim-time
 // displayDefaultPlaylist), if exec is the concrete executor — mirroring
 // SetSessionGeneration's contract. The one consumer is signature
-// verification's active-verdict slot (sigverify.Active.ClearCurrent); it
+// verification's active-verdict slot (sigverify.Active.Clear); it
 // is narrow on purpose so devicectl does not learn the slot's shape.
 func SetVerdictInvalidator(exec Executor, fn func(), logger *zap.Logger) {
 	setter, ok := exec.(interface{ setVerdictInvalidator(func()) })

@@ -93,11 +93,14 @@ func float64Ptr(f float64) *float64 {
 	return &f
 }
 
+// playerOkResponse is an accepted native reply: the host names the cast it
+// made (playercontrol.Native), which the active-verdict slot records.
 func playerOkResponse() map[string]interface{} {
 	return map[string]interface{}{
 		"messageID": "1",
 		"message": map[string]interface{}{
-			"ok": true,
+			"ok":      true,
+			"runtime": map[string]interface{}{"instance": "host-test", "generation": uint64(7)},
 		},
 	}
 }

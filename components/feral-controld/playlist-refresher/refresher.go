@@ -975,18 +975,6 @@ func (r *refresher) processPlayingPlaylist(forceCast bool) (err error) {
 				// Keep the future schedule armed, but do not send an empty list:
 				// the player rejects it and cannot improve the current artwork.
 				r.scheduler.Commit()
-				// The schedule now holds THIS document; the cutover that
-				// eventually pushes it must promote this verdict, not the
-				// one a previous deferred display request parked (#307). An unverified
-				// replacement (cached copy) is staged as such so the
-				// promotion clears rather than inherits.
-				if r.activeVerdict != nil {
-					if refreshVerdict != nil {
-						r.activeVerdict.SetPending(refreshPlaylistID, schedulerSource.PlaylistURL, refreshVerdict.Status)
-					} else {
-						r.activeVerdict.SetPendingUnverified()
-					}
-				}
 				return
 			}
 			effectiveForceCast = effectiveForceCast ||
@@ -1021,17 +1009,20 @@ func (r *refresher) processPlayingPlaylist(forceCast bool) (err error) {
 		// player may show the new document, and the status poller could
 		// match the previous one by URL before the reply is processed. A
 		// force-display clears outright and re-publishes below; a soft refresh
-		// reconciles now (the player may or may not swap, and acceptance
-		// will not say — see Active.ReconcileSoft); a verdict-less push
-		// clears. A failed send leaves the slot in that state: an omission.
+		// withdraws a changed verdict and never re-binds one
+		// (Active.ReconcileSoft); a verdict-less push clears. A failed send
+		// leaves the slot in that state: an omission.
 		if r.activeVerdict != nil {
 			switch {
 			case refreshVerdict == nil || effectiveForceCast:
-				r.activeVerdict.ClearCurrent()
+				r.activeVerdict.Clear()
 			default:
-				r.activeVerdict.ReconcileSoft(refreshPlaylistID, schedulerSource.PlaylistURL, refreshVerdict.Status)
+				r.activeVerdict.ReconcileSoft(refreshVerdict.Status)
 			}
 		}
+		// Decided before the send: the host decides at least as late, so a
+		// cohort due here is due there too.
+		futureOnly := playlist != nil && !dp1.AnyDue(playlist.Items, time.Now(), sleepschedule.LocalTimezone())
 		generationBefore := r.currentGeneration()
 		result, callErr := r.sendPlayerCommand(command, nativeFence)
 		sendErr = callErr
@@ -1048,39 +1039,28 @@ func (r *refresher) processPlayingPlaylist(forceCast bool) (err error) {
 		// closure — under WithPlayerPush — so it is ordered against display requests
 		// and cutovers. A force-display (now_display) replaces the artwork at
 		// once, so its verdict is published outright; a verdict-less push
-		// (the cached-copy fallback) CLEARS the slot (pending too) rather
-		// than leaving a previous verdict standing for the same URL. A SOFT
-		// refresh was reconciled before the send and nothing more is known
-		// after it.
+		// (the cached-copy fallback) CLEARS the slot rather than leaving a
+		// previous verdict standing for the same URL. A SOFT refresh was
+		// reconciled before the send and is never bound after it.
 		if sendErr == nil && r.activeVerdict != nil {
 			switch {
 			case refreshVerdict == nil:
 				r.activeVerdict.Clear()
-			case effectiveForceCast && r.currentGeneration() != generationBefore:
+			case r.currentGeneration() != generationBefore:
 				// The page moved under this send: its accepted reply
 				// belongs to a document that is gone. Leave current as
 				// the bump hook left it (cleared); the new generation's
-				// reconciliation re-pushes and publishes afresh. Pending
-				// is still restaged below — the scheduler cache moved
-				// regardless of the page.
+				// reconciliation re-pushes and publishes afresh.
 				r.logger.Info("playlist refresh: page generation changed across the send; verdict left unpublished")
+			case effectiveForceCast && futureOnly:
+				// The host keeps the outgoing work on screen and restamps it
+				// at this generation under the same id until a cohort
+				// activates: no fence tells the two documents apart.
+				r.activeVerdict.Clear()
 			case effectiveForceCast:
-				r.activeVerdict.Set(refreshPlaylistID, schedulerSource.PlaylistURL, refreshVerdict.Status)
-			default:
-				// Soft refresh: already reconciled before the send.
-			}
-			// The scheduler's cache now holds THIS document (Commit below),
-			// so every later cutover pushes its cohorts: restage pending to
-			// match, or a cutover would promote whatever an earlier
-			// deferred display request parked. Set above already dropped pending; the
-			// soft path did not. Skipped when the send failed: the snapshot
-			// is restored below and the prior pending stays true.
-			if schedulerMutated && r.scheduler.HasCache() {
-				if refreshVerdict != nil {
-					r.activeVerdict.SetPending(refreshPlaylistID, schedulerSource.PlaylistURL, refreshVerdict.Status)
-				} else {
-					r.activeVerdict.SetPendingUnverified()
-				}
+				instance, generation, _ := playerresponse.Runtime(result)
+				r.activeVerdict.Set(refreshPlaylistID, schedulerSource.PlaylistURL, refreshVerdict.Status,
+					sigverify.Fence{Instance: instance, Generation: generation})
 			}
 		}
 		if schedulerMutated && sendErr != nil {

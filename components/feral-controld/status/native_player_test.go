@@ -101,12 +101,12 @@ func TestNativeStatusRetainsRecoveryFailureWhileReplacementLoads(t *testing.T) {
 func TestNativeVerificationRequiresPresentedGeneration(t *testing.T) {
 	got, err := NativePlayerStatus(nativeSnapshot())
 	require.NoError(t, err)
-	p := &poller{verificationLookup: func(string, string) (string, bool) { t.Fatal("unfenced legacy lookup used"); return "", false }}
+	p := &poller{}
 	spoofed := "valid"
 	got.SignatureStatus = &spoofed
 	p.annotateSignatureStatus(got)
 	require.Nil(t, got.SignatureStatus)
-	p.nativeVerificationLookup = func(instance string, generation uint64, id, url string) (string, bool) {
+	p.verificationLookup = func(instance string, generation uint64, id, url string) (string, bool) {
 		require.Equal(t, "host-a", instance)
 		require.Equal(t, uint64(1), generation)
 		require.Equal(t, "outgoing", id)

@@ -1370,26 +1370,8 @@ func initializeApp(
 	activeVerdict := &sigverify.Active{}
 	if sigVerifyEnabled {
 		commandrouter.SetSignatureVerification(rawCmdHandler, commandrouter.SignatureVerificationOptions{Active: activeVerdict}, logger)
-		// A displayAt-deferred display request parks its verdict as pending; the
-		// scheduler's own cutover push is the only point that proves the
-		// cohort reached the screen, so that is where it is promoted — and
-		// the slot is invalidated as the push starts, so no status round
-		// between the player's swap and the promotion can match the
-		// previous document by URL.
-		// Promotion is fenced on the page generation: a bump between the
-		// send and its accepted reply means the reply came from a page
-		// that is gone, and the new generation's own re-push promotes.
-		pushStarting, pushAccepted := activeVerdict.FencedPromoter(session.Generation)
-		playlistScheduler.SetPushObserver(func(phase playlistschedule.PushPhase) {
-			switch phase {
-			case playlistschedule.PushStarting:
-				pushStarting()
-			case playlistschedule.PushAccepted:
-				pushAccepted()
-			}
-		})
-		poller.SetVerificationLookup(func(id, url string) (string, bool) {
-			st, ok := activeVerdict.Lookup(id, url)
+		poller.SetVerificationLookup(func(instance string, generation uint64, id, url string) (string, bool) {
+			st, ok := activeVerdict.Lookup(sigverify.Fence{Instance: instance, Generation: generation}, id, url)
 			return string(st), ok
 		})
 	}
@@ -1610,12 +1592,11 @@ func initializeApp(
 	// not in a reconciler — the status round that detects a stamp mismatch
 	// bumps and then annotates in the same call, so an asynchronous reset
 	// would land after that round already re-attested the old verdict.
-	// Pending is untouched: playlist-recompute's re-push promotes it again.
 	if sigVerifyEnabled {
-		session.SetGenerationHook(activeVerdict.ClearCurrent)
+		session.SetGenerationHook(activeVerdict.Clear)
 		// The claim-time displayDefaultPlaylist bypasses commandrouter, so
 		// it gets the same pre-send invalidation by its own seam.
-		devicectl.SetVerdictInvalidator(executor, activeVerdict.ClearCurrent, logger)
+		devicectl.SetVerdictInvalidator(executor, activeVerdict.Clear, logger)
 	}
 	if mediaHealthSvc != nil {
 		// A restarted player numbers its plays from one again; forget the
