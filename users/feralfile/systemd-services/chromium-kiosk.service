@@ -12,7 +12,6 @@ Environment="XDG_RUNTIME_DIR=/run/user/1000"
 # the kiosk must still start. The sudoers allowlist must keep this command.
 ExecStartPre=-/usr/bin/sudo -n /usr/bin/systemctl stop feral-kiosk-fallback.service
 ExecStart=/home/feralfile/scripts/start-kiosk.sh
-ExecStopPost=systemctl --user stop chromium-ready.target
 StandardOutput=append:/home/feralfile/.logs/chromium.log
 StandardError=append:/home/feralfile/.logs/chromium.log
 Restart=always
