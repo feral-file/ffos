@@ -1452,9 +1452,15 @@ func outcomeMutation(o Outcome, count, contentAddressed, renderConclusive bool, 
 				}
 				return true
 			}
+			// While render verdicts are advisory, a frame of the wall can only
+			// ever make a work suspect: it must not corroborate a failure of
+			// another kind into a broken verdict (a skip) either, so a run
+			// whose previous failure was a frame does not conclude here.
+			frameCorroborates := renderConclusive || o.Stage == StageFrame ||
+				rec.Plays.RunFail == nil || rec.Plays.RunFail.Stage != StageFrame
 			rec.Plays.ConsecutiveFail++
 			rec.Plays.RunFail = &failure // a copy of its own: LastFail took one above
-			corroborated := rec.Plays.ConsecutiveFail >= 2 ||
+			corroborated := (rec.Plays.ConsecutiveFail >= 2 && frameCorroborates) ||
 				(rec.State == StateBroken && rec.Layer == LayerL0 && at.Before(rec.RecheckAfter)) ||
 				(o.Stage == StageFrame && rec.l1Negative())
 			if !corroborated {
