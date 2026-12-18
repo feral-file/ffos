@@ -768,7 +768,6 @@ func newLockStepKioskReplay() *lockStepKioskReplay {
 	}
 }
 
-func (f *lockStepKioskReplay) AttachOnReconnect(context.Context) error { return nil }
 func (f *lockStepKioskReplay) SyncPlaylist(_ context.Context, ids []string) (int, error) {
 	f.syncCalls <- ids
 	return len(ids), nil

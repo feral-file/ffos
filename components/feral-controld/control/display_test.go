@@ -384,11 +384,11 @@ func TestPermits(t *testing.T) {
 		{display, "rotate", `{"clockwise":true}`, false},
 		{display, "connect", `{}`, false},
 		{display, CmdListControllers, `{}`, false},
-		{display, "ping", `{}`, false},
+		{display, "mintPairingDisplay", `{}`, false},
 		{Principal{Role: RoleController}, "displayPlaylist", `{"dp1_call":{}}`, true},
 		{Principal{Role: RoleController}, "sshAccess", `{}`, false},
 		{Principal{Role: RoleOwner}, "sshAccess", `{}`, true},
-		{Principal{Role: RoleOwner}, "ping", `{}`, false},
+		{Principal{Role: RoleOwner}, "mintPairingDisplay", `{}`, false},
 	} {
 		if got := Permits(tc.p, tc.cmd, json.RawMessage(tc.req)); got != tc.ok {
 			t.Errorf("Permits(%s, %s, %s) = %v", tc.p.Role, tc.cmd, tc.req, got)

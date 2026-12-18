@@ -53,8 +53,6 @@ const defaultSendTimeout = 15 * time.Second
 // commands to, and On-subscribe to events from, exactly that target —
 // see capture.go's enableGuardedAutoAttach for the attach lifecycle that
 // drives it.
-//
-//go:generate mockgen -source=cdpsession.go -destination=../mocks/offlinecache_cdpsession.go -package=mocks -mock_names=CDPSession=MockCDPSession
 type CDPSession interface {
 	// Send issues a CDP command against this session's target and blocks
 	// for its matching response, or until ctx is done or the session

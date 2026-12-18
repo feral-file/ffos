@@ -105,14 +105,6 @@
     "url": "https://raw.githubusercontent.com/BinomialLLC/basis_universal/ba1c3e4/LICENSE",
     "sha256": "c71d239df91726fc519c6eb72d318ec65820627232b2f796219e87dcf35d0ab4"
   },
-  "chromium": {
-    "version": "158.0.8127.36",
-    "url": "https://storage.googleapis.com/chrome-for-testing-public/158.0.8127.36/linux64/chrome-linux64.zip",
-    "file": "chrome-linux64.zip",
-    "sha256": "dba9cc838e1ce269c33ea68170881127bd15d078fc3ca5891c90802819a4d7c7",
-    "executableSha256": "27513c5ffbfcb1e98e29b78d8dceb752cd343a77968335904f1b45a1c555e7b0",
-    "observedUserAgent": "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/158.0.0.0 Safari/537.36"
-  },
   "wlroots": {
     "version": "0.20.0",
     "url": "https://gitlab.freedesktop.org/wlroots/wlroots/-/archive/0.20.0/wlroots-0.20.0.tar.gz",
