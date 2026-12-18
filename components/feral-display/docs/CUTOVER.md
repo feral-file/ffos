@@ -29,8 +29,9 @@ health are separate. Existing startup grace, bounded restart/fallback/reboot,
 headless/VT/update suppressions remain. Thermal and service signals are typed
 levels, never page navigation. Native earlyoom names join existing accounting.
 The kiosk/session, readiness probe, controld and watchdog were installed together.
-Old static server/CDP readiness are rollback-only, with removal conditions in
-HANDS-ON.md. Isolated capture Chromium remains a separate offline subsystem.
+The old static server and CDP readiness paths have since been deleted; rollback
+is the previous FFOS image. Isolated capture Chromium remains a separate offline
+subsystem.
 
 ## Device observations
 

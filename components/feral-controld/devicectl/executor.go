@@ -212,8 +212,8 @@ type executor struct {
 
 	// setupNarrator is the on-screen setup-narration surface driven by the
 	// controld-owned claim/factory-reset flows (dormant while setupd owns setup).
-	// Built lazily via setupUI() from the existing CDP seam so New()'s wiring is
-	// unchanged during the merge; tests set it directly to a spy.
+	// Built lazily via setupUI() on its own native player connection so New()'s
+	// wiring stays unchanged; tests set it directly to a spy.
 	setupNarrator     setupNarrator
 	setupNarratorOnce sync.Once
 
@@ -415,13 +415,13 @@ type executor struct {
 	// overlapping commands are routine, not exceptional.
 	rotationMu sync.Mutex
 
-	// sleepApplyMu serializes the whole apply — player CDP send, FFP DDC enqueue,
+	// sleepApplyMu serializes the whole apply — player send, FFP DDC enqueue,
 	// and the tracker writes below — so a manual override and a schedule tick can
 	// never interleave and leave the player in one state while the tracker records
 	// the other. It also guards every tracker field, so the last completed apply
 	// deterministically owns both the player command and the recorded state.
 	sleepApplyMu sync.Mutex
-	// Player (CDP) leg: the four-value tracker (design doc §7). sleepPlayerState
+	// Player leg: the four-value tracker (design doc §7). sleepPlayerState
 	// is the resting record; sleepAttempted/sleepLastGood/sleepDesiredAtInvalidate
 	// are context fields each meaningful only for one specific state value (see
 	// playerSleepState's doc). The zero value (playerAwake, with every context
@@ -445,10 +445,10 @@ type executor struct {
 	// sleepScheduleDesiredCache is the schedule loop's per-tick desired state
 	// (status.CurrentState, sleep_schedule.go's runSleepScheduleLoop), cached
 	// under sleepApplyMu on every tick so invalidatePlayerSleepState — called
-	// from the CDP-connect reconciler, a different goroutine — can read it
+	// from the player-restart reconciler, a different goroutine — can read it
 	// without a fresh sleepschedule.Load(): that would nil-panic a bare
 	// executor, violate the sleepScheduleFileMu discipline, and put file I/O on
-	// the CDP connect loop. Zero value "" is neither awake nor sleeping.
+	// the reconcile loop. Zero value "" is neither awake nor sleeping.
 	sleepScheduleDesiredCache sleepschedule.State
 	// sleepConfirmedAt is when the last player apply succeeded at
 	// sleeping (applySleepTransition stamps every transition into sleep);
@@ -801,9 +801,10 @@ func (e *executor) SetDeviceNameObserver(observer func(name string)) {
 
 // SetSetupUI injects the shared setup-narration surface so the controld-owned
 // claim/factory-reset/OTA-failure narration and the provisioning domain's
-// narration all flow through ONE setupui.Service — the same instance main wires
-// to CDP's on-connect Resync(), so every narration state (not just
-// provisioning's) is re-pushed when Chromium reconnects mid-setup. It consumes
+// narration all flow through ONE setupui.Service — the same instance whose Run re-pushes
+// its last state (Resync) on each new player connection, so every narration
+// state (not just provisioning's) is re-pushed when the player restarts
+// mid-setup. It consumes
 // setupNarratorOnce so the lazy setupUI() builder never later replaces the
 // injected instance; tests that skip injection keep the lazy fallback.
 //

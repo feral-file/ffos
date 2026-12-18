@@ -33,7 +33,7 @@ func TestStartupEscalation_Record(t *testing.T) {
 		},
 		{
 			name:        "two rejections then a different error resets without escalating",
-			errs:        []error{errPlayerRejectedRefresh, errPlayerRejectedRefresh, errCDPNotReady},
+			errs:        []error{errPlayerRejectedRefresh, errPlayerRejectedRefresh, errPlayerNotReady},
 			wantForce:   false,
 			wantRejects: 0,
 		},
@@ -47,10 +47,10 @@ func TestStartupEscalation_Record(t *testing.T) {
 			wantRejects: 0,
 		},
 		{
-			name: "forceCast set, then a CDP error clears it: the streak's justification is gone",
+			name: "forceCast set, then a player error clears it: the streak's justification is gone",
 			errs: []error{
 				errPlayerRejectedRefresh, errPlayerRejectedRefresh, errPlayerRejectedRefresh,
-				errCDPNotReady,
+				errPlayerNotReady,
 			},
 			wantForce:   false,
 			wantRejects: 0,
@@ -68,7 +68,7 @@ func TestStartupEscalation_Record(t *testing.T) {
 			name: "a fresh streak after a clear must re-earn escalation from zero",
 			errs: []error{
 				errPlayerRejectedRefresh, errPlayerRejectedRefresh, errPlayerRejectedRefresh,
-				errCDPNotReady, // clears forceCast
+				errPlayerNotReady, // clears forceCast
 				errPlayerRejectedRefresh, errPlayerRejectedRefresh,
 			},
 			wantForce:   false,

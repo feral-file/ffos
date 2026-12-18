@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"errors"
 	"path/filepath"
-	"strings"
 	"testing"
 
 	"github.com/display-protocol/dp1-go/extension/contentrating"
@@ -25,9 +24,8 @@ import (
 // retirement: displayPlaylist routes to refreshUnderPolicy, the only reader of
 // retireBlockedCurrent, only when request.refresh is true
 // (ff-player src/services/canvas/PlaylistCommands.ts, 3.0.0 through main).
-func assertPlayerRetires(t *testing.T, expression string) {
+func assertPlayerRetires(t *testing.T, payload string) {
 	t.Helper()
-	payload := strings.TrimSuffix(strings.TrimPrefix(expression, "window.handleCDPRequest("), ")")
 	var wire struct {
 		Command string `json:"command"`
 		Request struct {
@@ -36,13 +34,13 @@ func assertPlayerRetires(t *testing.T, expression string) {
 		} `json:"request"`
 	}
 	if err := json.Unmarshal([]byte(payload), &wire); err != nil {
-		t.Fatalf("not a player command: %v; sent=%s", err, expression)
+		t.Fatalf("not a player command: %v; sent=%s", err, payload)
 	}
 	if wire.Command != string(commands.CMD_DISPLAY_PLAYLIST) || !wire.Request.RetireBlockedCurrent {
-		t.Fatalf("not a retirement; sent=%s", expression)
+		t.Fatalf("not a retirement; sent=%s", payload)
 	}
 	if !wire.Request.Refresh {
-		t.Fatalf("the player ignores retireBlockedCurrent without refresh:true; sent=%s", expression)
+		t.Fatalf("the player ignores retireBlockedCurrent without refresh:true; sent=%s", payload)
 	}
 }
 
@@ -77,7 +75,7 @@ func TestRetirementWire_SourceRefresh(t *testing.T) {
 	for name, forceCast := range map[string]bool{"periodic": false, "forced": true} {
 		t.Run(name, func(t *testing.T) {
 			ctrl := gomock.NewController(t)
-			mockCDP := mocks.NewMockCDP(ctrl)
+			mockPlayer := mocks.NewMockPlayer(ctrl)
 			mockPoller := mocks.NewMockStatusPoller(ctrl)
 			mockDP1 := mocks.NewMockDP1(ctrl)
 			stubPassthroughCastPlan(mockDP1)
@@ -90,7 +88,7 @@ func TestRetirementWire_SourceRefresh(t *testing.T) {
 			}
 			index := 0
 
-			mockCDP.EXPECT().Initialized().Return(true).AnyTimes()
+			mockPlayer.EXPECT().Ready().Return(true).AnyTimes()
 			mockPoller.EXPECT().FetchPlayerStatus(gomock.Any()).Return(&status.PlayerStatus{
 				Command:        string(commands.CMD_DISPLAY_PLAYLIST),
 				PlaylistURL:    &playlistURL,
@@ -101,9 +99,9 @@ func TestRetirementWire_SourceRefresh(t *testing.T) {
 			mockDP1.EXPECT().FetchPlaylist(gomock.Any(), playlistURL).Return(
 				&dp1.Playlist{Playlist: dp1playlist.Playlist{Items: items}}, nil, nil).AnyTimes()
 			var sent string
-			mockCDP.EXPECT().Send(gomock.Any(), gomock.Any()).DoAndReturn(
-				func(_ string, params map[string]interface{}) (interface{}, error) {
-					sent, _ = params["expression"].(string)
+			mockPlayer.EXPECT().Send(gomock.Any()).DoAndReturn(
+				func(payload string) (interface{}, error) {
+					sent = payload
 					return map[string]interface{}{"message": map[string]interface{}{"ok": true}}, nil
 				}).Times(1)
 
@@ -113,7 +111,7 @@ func TestRetirementWire_SourceRefresh(t *testing.T) {
 			}
 			r := &refresher{
 				context:       context.Background(),
-				player:        mocks.CommandSender{CDP: mockCDP},
+				player:        mocks.CommandSender{Player: mockPlayer},
 				statusPoller:  mockPoller,
 				dp1:           mockDP1,
 				json:          wrapper.NewJSON(),

@@ -17,7 +17,7 @@
 //  2. softap.Down runs BEFORE wifictl.Join; any join failure re-raises the AP so
 //     the user can retry — auth failures included.
 //
-// This package imports neither relayer nor cdp.
+// This package imports neither relayer nor the player link.
 package provisioning
 
 import (
@@ -233,7 +233,7 @@ type Detail struct {
 // later). It is fire-and-forget: the machine calls OnStateChange inline on its
 // single event-loop goroutine and guards against panics, but does NOT spawn a
 // goroutine per callback, so ordering is preserved. Implementations MUST return
-// promptly and push any slow work (e.g. driving CDP) onto their own goroutine —
+// promptly and push any slow work (e.g. a player send) onto their own goroutine —
 // a blocking Notifier stalls the machine.
 type Notifier interface {
 	OnStateChange(State, Detail)

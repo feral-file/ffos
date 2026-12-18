@@ -66,7 +66,7 @@ func TestCommandHandler_Process_DisplayPlaylist_AllSourcesDead_RejectsCast(t *te
 		ProcessPlaylistURLForCast(ts.ctx, playlistURL, gomock.Any()).
 		Return(probeTestPlaylist("https://origin.example/dead"), dp1.CastPlan{}, nil).
 		Times(1)
-	// No CDP Send and no ForceRefresh expectations: the rejection must
+	// No player send and no ForceRefresh expectations: the rejection must
 	// happen before anything reaches the player.
 
 	prober := &fakeMediaHealth{results: []mediahealth.ProbeResult{
@@ -113,7 +113,7 @@ func TestCommandHandler_Process_DisplayPlaylist_AllDeadButCached_CastsForReplay(
 	mockKioskReplay.EXPECT().UnlockPlayback().Times(1)
 	mockKioskReplay.EXPECT().SyncPlaylist(ts.ctx, []string{"https://origin.example/dead"}).Return(1, nil).Times(1)
 	mockKioskReplay.EXPECT().MarkPlaybackChanged().Times(1)
-	ts.handler = commandrouter.New(ts.mockExecutor, mocks.CommandSender{CDP: ts.mockCDP}, ts.mockDP1, ts.mockStatusPoller, nil, mockService, mockKioskReplay, nil, ts.mockJSON, ts.logger)
+	ts.handler = commandrouter.New(ts.mockExecutor, mocks.CommandSender{Player: ts.mockPlayer}, ts.mockDP1, ts.mockStatusPoller, nil, mockService, mockKioskReplay, nil, ts.mockJSON, ts.logger)
 
 	playlistURL := "https://example.com/playlist.json"
 	expectDisplayPlaylistSuccess(ts, playlistURL,
@@ -162,14 +162,14 @@ func TestCommandHandler_Process_DisplayPlaylist_CachedButScopeSyncFails_Rejects(
 		FetchPlayerStatus(gomock.Any()).
 		Return(nil, errors.New("player unavailable")).
 		Times(1)
-	ts.handler = commandrouter.New(ts.mockExecutor, mocks.CommandSender{CDP: ts.mockCDP}, ts.mockDP1, ts.mockStatusPoller, nil, mockService, mockKioskReplay, nil, ts.mockJSON, ts.logger)
+	ts.handler = commandrouter.New(ts.mockExecutor, mocks.CommandSender{Player: ts.mockPlayer}, ts.mockDP1, ts.mockStatusPoller, nil, mockService, mockKioskReplay, nil, ts.mockJSON, ts.logger)
 
 	playlistURL := "https://example.com/playlist.json"
 	ts.mockDP1.EXPECT().
 		ProcessPlaylistURLForCast(ts.ctx, playlistURL, gomock.Any()).
 		Return(probeTestPlaylist("https://origin.example/dead"), dp1.CastPlan{}, nil).
 		Times(1)
-	// No CDP Send expectation: the sync failure must stop the display request.
+	// No player send expectation: the sync failure must stop the display request.
 
 	prober := &fakeMediaHealth{results: []mediahealth.ProbeResult{
 		{Source: "https://origin.example/dead", Verdict: mediahealth.VerdictDead, Status: 404},
@@ -215,14 +215,14 @@ func TestCommandHandler_Process_DisplayPlaylist_CachedButScopeArmsNothing_Reject
 		FetchPlayerStatus(gomock.Any()).
 		Return(nil, errors.New("player unavailable")).
 		Times(1)
-	ts.handler = commandrouter.New(ts.mockExecutor, mocks.CommandSender{CDP: ts.mockCDP}, ts.mockDP1, ts.mockStatusPoller, nil, mockService, mockKioskReplay, nil, ts.mockJSON, ts.logger)
+	ts.handler = commandrouter.New(ts.mockExecutor, mocks.CommandSender{Player: ts.mockPlayer}, ts.mockDP1, ts.mockStatusPoller, nil, mockService, mockKioskReplay, nil, ts.mockJSON, ts.logger)
 
 	playlistURL := "https://example.com/playlist.json"
 	ts.mockDP1.EXPECT().
 		ProcessPlaylistURLForCast(ts.ctx, playlistURL, gomock.Any()).
 		Return(probeTestPlaylist("https://origin.example/dead"), dp1.CastPlan{}, nil).
 		Times(1)
-	// No CDP Send expectation: an empty armed scope must stop the display request.
+	// No player send expectation: an empty armed scope must stop the display request.
 
 	prober := &fakeMediaHealth{results: []mediahealth.ProbeResult{
 		{Source: "https://origin.example/dead", Verdict: mediahealth.VerdictDead, Status: 404},
@@ -246,7 +246,7 @@ func TestCommandHandler_Process_DisplayPlaylist_CachedButNoReplayWired_Rejects(t
 
 	mockService := mocks.NewMockOfflineCacheService(ts.ctrl)
 	// No HasReplayableItem expectation: without replay the lookup is moot.
-	ts.handler = commandrouter.New(ts.mockExecutor, mocks.CommandSender{CDP: ts.mockCDP}, ts.mockDP1, ts.mockStatusPoller, nil, mockService, nil, nil, ts.mockJSON, ts.logger)
+	ts.handler = commandrouter.New(ts.mockExecutor, mocks.CommandSender{Player: ts.mockPlayer}, ts.mockDP1, ts.mockStatusPoller, nil, mockService, nil, nil, ts.mockJSON, ts.logger)
 
 	playlistURL := "https://example.com/playlist.json"
 	ts.mockDP1.EXPECT().
@@ -281,7 +281,7 @@ func TestCommandHandler_Process_DisplayPlaylist_AllDeadNotCached_StillRejects(t 
 	// rejection stands, and it fires before the playback lock — no other
 	// kioskReplay expectations on purpose.
 	mockKioskReplay := mocks.NewMockOfflineCacheKioskReplay(ts.ctrl)
-	ts.handler = commandrouter.New(ts.mockExecutor, mocks.CommandSender{CDP: ts.mockCDP}, ts.mockDP1, ts.mockStatusPoller, nil, mockService, mockKioskReplay, nil, ts.mockJSON, ts.logger)
+	ts.handler = commandrouter.New(ts.mockExecutor, mocks.CommandSender{Player: ts.mockPlayer}, ts.mockDP1, ts.mockStatusPoller, nil, mockService, mockKioskReplay, nil, ts.mockJSON, ts.logger)
 
 	playlistURL := "https://example.com/playlist.json"
 	ts.mockDP1.EXPECT().
@@ -378,7 +378,7 @@ func TestCommandHandler_Process_DisplayPlaylist_RejectionSkipsReplayResync(t *te
 	mockKioskReplay := mocks.NewMockOfflineCacheKioskReplay(ts.ctrl)
 	// No EXPECT calls on purpose: the rejection path must never touch the
 	// playback lock, scope sync, or the corrective resync.
-	ts.handler = commandrouter.New(ts.mockExecutor, mocks.CommandSender{CDP: ts.mockCDP}, ts.mockDP1, ts.mockStatusPoller, nil, nil, mockKioskReplay, nil, ts.mockJSON, ts.logger)
+	ts.handler = commandrouter.New(ts.mockExecutor, mocks.CommandSender{Player: ts.mockPlayer}, ts.mockDP1, ts.mockStatusPoller, nil, nil, mockKioskReplay, nil, ts.mockJSON, ts.logger)
 
 	playlistURL := "https://example.com/playlist.json"
 	ts.mockDP1.EXPECT().
@@ -522,7 +522,7 @@ func TestCommandHandler_Process_DisplayPlaylist_InlineDP1Call_AllDead_RejectsCas
 		ResolveSeriesCastPlan(ts.ctx, expected, gomock.Any(), gomock.Any(), dp1.CAST_PLAYLIST_ITEMS_LIMIT).
 		DoAndReturn(passthroughCastPlan).
 		Times(1)
-	// No CDP Send / ForceRefresh expectations: the rejection precedes both.
+	// No player send / ForceRefresh expectations: the rejection precedes both.
 
 	prober := &fakeMediaHealth{results: []mediahealth.ProbeResult{
 		{Source: "https://origin.example/dead", Verdict: mediahealth.VerdictDead, Status: 400},

@@ -210,7 +210,7 @@ func TestTypedMethodsEmitContractPayloads(t *testing.T) {
 
 func TestDownPlayerDoesNotBlockOrPanic(t *testing.T) {
 	sender := newFakePlayer()
-	sender.err = errors.New("cdp down")
+	sender.err = errors.New("player down")
 	svc := New(sender, nil)
 
 	// Each push must return promptly even though every send errors.
@@ -243,7 +243,7 @@ func TestDownPlayerDoesNotBlockOrPanic(t *testing.T) {
 
 func TestResyncRepushesLastStateWhenPlayerReturns(t *testing.T) {
 	sender := newFakePlayer()
-	sender.err = errors.New("cdp down")
+	sender.err = errors.New("player down")
 	svc := New(sender, nil)
 
 	svc.ShowUpdating(75)

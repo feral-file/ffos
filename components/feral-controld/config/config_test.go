@@ -79,9 +79,6 @@ func TestConfigManager_Load_Success_ExistingFile(t *testing.T) {
 	defer ts.teardown()
 
 	configData := `{
-		"cdp": {
-			"endpoint": "http://localhost:9222"
-		},
 		"relayer": {
 			"endpoint": "wss://relay.feralfile.com",
 			"apiKey": "test-api-key"
@@ -190,8 +187,8 @@ func TestConfigManager_Load_Success_AlreadyLoaded(t *testing.T) {
 	defer ts.teardown()
 
 	configData := `{
-		"cdp": {
-			"endpoint": "http://localhost:9222"
+		"relayer": {
+			"endpoint": "wss://relay.test.com"
 		}
 	}`
 
@@ -327,9 +324,6 @@ func TestConfigManager_Get_AfterLoad(t *testing.T) {
 	defer ts.teardown()
 
 	configData := `{
-		"cdp": {
-			"endpoint": "http://localhost:9222"
-		},
 		"relayer": {
 			"endpoint": "wss://relay.feralfile.com"
 		}
@@ -411,9 +405,6 @@ func TestConfigManager_ConcurrentLoad(t *testing.T) {
 	defer ts.teardown()
 
 	configData := `{
-		"cdp": {
-			"endpoint": "http://concurrent-test:9222"
-		},
 		"relayer": {
 			"endpoint": "wss://concurrent-relay.test.com"
 		}
@@ -489,8 +480,8 @@ func TestConfig_Load_Success(t *testing.T) {
 	config.InjectConfigManagerForTesting(cm)
 
 	configData := `{
-		"cdp": {
-			"endpoint": "http://global-test:9222"
+		"relayer": {
+			"endpoint": "wss://global-test.relay.com"
 		}
 	}`
 

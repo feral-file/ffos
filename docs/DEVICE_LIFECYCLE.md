@@ -145,27 +145,27 @@ flowchart TD
     Parse --> |Command Message| CmdType{Command Type}
     
     CmdType --> |Device Command| DeviceCmd[Command Handler<br/>Execute Device Commands]
-    CmdType --> |Web Command| WebCmd[Chrome DevTools Protocol]
+    CmdType --> |Player Command| PlayerCmd[playercontrol.Native<br/>typed operation]
     
     DeviceCmd --> |Available Commands| Commands[Device Commands:<br/>• connect<br/>• showPairingQRCode<br/>• deviceMetrics<br/>• sendKeyboardEvent<br/>• dragGesture<br/>• tapGesture<br/>• rotate<br/>• shutdown<br/>• getDeviceStatus<br/>• updateToLatestVersion<br/>• startWifiSetup]
     
-    WebCmd --> |Forward to Browser| Browser[Chromium Browser]
-    Browser --> |Execute JavaScript| WebApp[Web Application]
+    PlayerCmd --> |playerlink Unix socket| Player[feral-display<br/>native player]
+    Player --> |Apply operation| Playback[Playback]
     
     %% Response Flow
     Commands --> |Return Result| Response[Send Response]
-    WebApp --> |Return Result| Response
+    Playback --> |Return Result| Response
     
     Response --> |RPC Response| Relayer
     Relayer --> |WebSocket Response| Mobile
     
     %% Error Handling
     DeviceCmd --> |Error| Error[Error Response]
-    WebCmd --> |Error| Error
+    PlayerCmd --> |Error| Error
     Error --> Response
     
     class Controld,Relayer service
-    class Mediator,Commands,Browser,WebApp component
+    class Mediator,Commands,Player,Playback component
     class Parse,CmdType decision
     class Mobile external
 ```

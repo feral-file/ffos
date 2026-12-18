@@ -54,21 +54,23 @@ for relayer topic assignment:
 `feral-controld` routes inbound commands by `message.command`:
 
 - Device-control commands are handled by the `devicectl` executor.
-- `displayPlaylist` is resolved through DP1 first, then forwarded to Chromium
-  through CDP as `window.handleCDPRequest(...)`. Controld defaults missing CDP
-  `intent.action` to `now_display` so the player accepts the request. When the
+- `displayPlaylist` is resolved through DP1 first, then sent to the native
+  player through `playercontrol.Native` as a typed `playerlink` operation
+  (`playback.replace` and its siblings; no JavaScript crosses the player
+  socket). Controld defaults a missing `intent.action` to `now_display` so the
+  player accepts the request. When the
   playlist contains item-level `displayAt` values, controld filters them to the
-  current active set before CDP, commits only the refreshable source identity to
+  current active set before sending, commits only the refreshable source identity to
   durable cache after the player accepts that filtered request, keeps the resolved
   full playlist in memory, and advances the player on the next `displayAt`
-  (timer), sleep-schedule wake, or CDP reconnect with a force display
+  (timer), sleep-schedule wake, or a new player instance with a force display
   (`intent.action=now_display`, not `refresh: true`) so cutover is not deferred
   until the current artwork duration ends. URL / dynamic playlist refresh still
   uses `refresh: true`, except the first scheduled reconstruction after a
   controld restart force-displays because scheduler ownership may need to be
   restored from persisted state. Every display request is then filtered against the
   device's content policy for the request's `contentContext` before it reaches
-  CDP, so a playlist without item-level `displayAt` is forwarded unchanged only
+  the player, so a playlist without item-level `displayAt` is forwarded unchanged only
   when the policy admits all of its items (see "Content policy effect on
   playlists" below). An optional `request.startItem`
   (`{ "id", "source" }`, either member optional) names the work the display request
@@ -78,21 +80,26 @@ for relayer topic assignment:
   work is absent (contract in `api-design.md`).
 - `getMintPairingSession`, `startMintPairingSession`, `joinMintPairingChannel`,
   `closeMintPairingSession`, and `mintPairingApprovalDecision` are handled by
-  `feral-controld` as commandrouter pre-CDP special cases.
+  `feral-controld` as controld-owned commandrouter special cases.
 - `getRecentlyPlayed`, `playRecentlyPlayed`, `getContentPolicy`, and
-  `setContentPolicy` are likewise handled by `feral-controld` as commandrouter
-  pre-CDP special cases (see "Recently Played and Content Policy Inbound
+  `setContentPolicy` are likewise handled by `feral-controld` as controld-owned
+  commandrouter special cases (see "Recently Played and Content Policy Inbound
   Messages" below).
 - `downloadPlaylistItem`, `downloadPlaylist`, `clearPlaylistItemCache`,
   `clearPlaylistCache`, and `getOfflineCacheStatus` are likewise handled by
-  `feral-controld` as commandrouter pre-CDP special cases, owned by the
+  `feral-controld` as controld-owned commandrouter special cases, owned by the
   `offlinecache` package (see "Offline Artwork Caching Inbound Messages"
   below).
-- `getMediaHealth` is likewise a commandrouter pre-CDP special case, owned by
+- `getMediaHealth` is likewise a controld-owned commandrouter special case, owned by
   the `mediahealth` package (see "getMediaHealth" below).
-- `refreshArtwork` clears Chromium cache, then forwards to Chromium through
-  CDP.
-- Any other non-device command is forwarded to Chromium through CDP.
+- `refreshArtwork`, `clearDisplayCache`, `checkStatus`, `moveToArtwork`,
+  `setShuffle`, `setLoop`, `updateArtFraming`, `updateDisplaySettings` and
+  `updateDefaultDuration` are typed native host operations, fenced on the
+  snapshot they were judged against (`commandrouter/native_controls.go`).
+- Any other non-device command goes to `playercontrol.Native`; a command with
+  no native operation is answered `{"ok":false,"code":"invalid_params"}`
+  when the player is reachable (`unavailable` when it is not) rather than
+  forwarded anywhere.
 
 Current relayer error behavior is important: if command processing fails,
 `feral-controld` logs and returns an internal handler error. It does not
@@ -590,8 +597,8 @@ Current relayer error response: none standardized; command failure is logged.
 
 Purpose: display a DP1 playlist on the FF1 player.
 
-When forwarding to Chromium, controld sets `intent.action=now_display` on the
-CDP payload if the controller request did not already include an intent action.
+When sending to the player, controld sets `intent.action=now_display` on the
+player command if the controller request did not already include an intent action.
 The player rejects `displayPlaylist` without a known DP1 action
 (`Unknown DP1 action: undefined` → `ok: false`). Soft refresh remains on the
 5-minute URL/dynamic refresher path (`refresh: true`), which does not use this
@@ -786,8 +793,9 @@ ff-source-resolver-service and casts the list (feral-file/feral-file#3576;
 see [`api-design.md`](api-design.md), "DP-1 `dynamicQuery` resolution").
 A display request that still carries the walk is refused by name, below.
 
-Current success response: Chromium/player response from
-`window.handleCDPRequest(...)`, with the signature verdict merged in as
+Current success response: the player's reply as `playercontrol.Native`
+shapes it (`{"ok": true, "outcome": ..., "runtime": {...}}`), with the
+signature verdict merged in as
 additive keys beside `ok` (the displayAt-deferred acceptance
 `{"ok": true, "deferred": true}` carries them too):
 
@@ -826,15 +834,11 @@ failing the command. This is a
 "last known good" copy: it will not reflect anything republished at that
 URL since it was downloaded.
 
-If offline caching is enabled, this command also switches the kiosk's
-live offline-replay `Fetch`-interception scope to the newly-requested
-playlist's cached items *before* the CDP send below (so replay is ready
-before the player starts requesting the new playlist's resources). If the CDP send then fails, or the
-player rejects the command (`ok:false`), that scope switch is reverted:
-the command re-queries whatever the player actually reports as currently
-displayed and re-syncs replay scope to that, since the kiosk never
-actually switched away from it. This revert is itself best-effort and
-does not change the error/response shape below in any way.
+If offline caching is enabled, this command counts the newly-requested
+playlist's cached items (`KioskReplay.SyncPlaylist`, the cache-rescue count)
+under the offline cache's playback lock, held across that sync and the player
+send. The native host opens local bundles itself; there is no kiosk
+interception scope to switch or revert.
 
 **Compressed inline document (`dp1_call_gz`, feral-file/feral-file#3597).**
 A sealed (`ff1Envelope`) request may carry `dp1_call_gz` — standard base64 of
@@ -873,10 +877,13 @@ Current error cases:
   no request is made: the indexer has been shut down. A `dp1/*` response in
   which no item is a valid DP-1 item fails as `playlistInvalid`; when only
   some are invalid they are discarded and the command succeeds with the rest.
-- CDP send to Chromium fails.
+- The player refuses the playlist or cannot be reached: the reply is
+  `{"message":{"ok":false,...}}` as `playercontrol.Native` shapes it (no
+  `error` key for a refused document, `error: "contentBlocked"` when the
+  content policy excludes every work, any other `error` text for a
+  retryable failure).
 - Player response is not `{"message":{"ok":true}}`; this records playback
-  failure metrics but the raw player response is still returned if CDP
-  succeeded.
+  failure metrics but the player response is still returned.
 - Every resolved item source definitively unreachable (source preflight,
   #304), unless the playlist is `displayAt`-scheduled or has a cached
   offline capture: standardized `sourceUnreachable` rejection — see the
@@ -895,8 +902,10 @@ non-standardized and are logged as command failures.
 
 ### displayDefaultPlaylist
 
-Purpose: tell the player to resume or display its default playlist. This is
-forwarded to Chromium through CDP as a legacy player-owned fallback. It does
+Purpose: display the default playlist. Controld resolves the default
+playlist URL (`display.json`, else the built-in one, `native_default.go`) and
+sends it through the same resolution, admission and verification pipeline as
+an external cast. It does
 not clear controld's cached `displayAt` playlist because a successful player
 response does not prove that default playback replaced the current playlist.
 
@@ -912,19 +921,20 @@ Example:
 }
 ```
 
-Current success response: Chromium/player response.
+Current success response: the player's reply.
 
 Current error cases:
 
-- Command JSON marshal failure.
-- CDP send failure.
+- Default playlist resolution or fetch failure.
+- The player refuses the playlist or cannot be reached.
 
 Current relayer error response: none standardized; command failure is logged.
 
 ### refreshArtwork
 
-Purpose: clear Chromium browser cache, then forward an artwork refresh command
-to the player.
+Purpose: replay the artwork on screen from its start: the host creates a
+fresh occurrence of it (`playback.refresh`). To drop cached data, use
+`clearDisplayCache`.
 
 Example:
 
@@ -938,26 +948,16 @@ Example:
 }
 ```
 
-Current success response: Chromium/player response — or, when the player page
-is unresponsive, a synthesized `{"message": {"ok": true, "recovered": "navigate"}}`
-(see below).
+Current success response: `{"message": {"ok": true, "outcome": ..., "runtime": {...}}}`.
 
-Current error cases:
+Current error cases (each a `{"message": {"ok": false, "code": ...}}` reply):
 
-- Cache clear failure is logged as a warning and does not stop the command.
-- CDP page-evaluate failure does NOT fail the command: controld falls back to
-  the `playersession.Session` recovery primitive
-  (`NavigateHomeInline({PurgeCache: true})`) — navigate-to-entry, not
-  reload-in-place: the static export is flat files only, so a client-route
-  reload 404s. A refresh is most needed exactly when the page is broken (e.g.
-  Chromium serving stale cached chunks after a player bundle swap), so cache
-  clear + navigate is the complete recovery, and it runs through the same
-  sleep/error-page/overlay gates every recovery navigation does. The
-  synthesized success response carries `recovered: "navigate"` so controllers
-  can distinguish it from a normal player reply.
-- Only when the navigate escalation also fails (dead CDP connection, or no
-  session wired) does the command fail, surfacing the original evaluate
-  error.
+- `no_artwork`: nothing is selected.
+- `unavailable` / `invalid_response`: the player's state could not be read;
+  no command was sent.
+- `outcome_unknown`: the connection failed after the request was written;
+  reconcile status before retrying.
+- Any refusal code the host returns (for example a stale fence).
 
 Current relayer error response: none standardized; command failure is logged.
 
@@ -973,7 +973,8 @@ retired data after renderers release it. Saved offline artwork stays available.
 
 ### sendKeyboardEvent
 
-Purpose: dispatch a keyboard event to Chromium.
+Purpose: dispatch a keyboard event to the artwork on screen (`input.dispatch`
+on the dedicated input connection to the native player).
 
 Example:
 
@@ -996,15 +997,16 @@ Current error cases:
 - Invalid `request.code` shape.
 - Unsupported key code. Supported values are printable ASCII `32` through
   `126`, plus `Tab` `9`, `Enter` `13`, `Escape` `27`, and `Backspace` `8`.
-- CDP key-down failure causes command failure.
-- CDP key-up failure is logged but does not fail the command.
+- No artwork is presented, or the player's state cannot be read.
+- Any failure dispatching the key events fails the whole gesture and closes
+  the input connection, which releases any key or button still held.
 
 Current relayer error response: none standardized; command failure is logged.
 
 ### dragGesture
 
-Purpose: move the on-screen cursor using relative offsets, then dispatch the
-final mouse move to Chromium.
+Purpose: move the pointer by relative offsets. The native host owns the
+pointer position; controld sends the moves as one `input.dispatch` turn.
 
 Example:
 
@@ -1029,9 +1031,8 @@ Current success response: `{"ok": true}`.
 Current error cases:
 
 - Invalid `cursorOffsets` shape.
-- Failure to marshal cursor positions for the player UI.
-- CDP failure while updating cursor UI.
-- CDP failure while dispatching final mouse move.
+- No artwork is presented, or the player's state cannot be read.
+- Any dispatch failure fails the gesture and closes the input connection.
 
 Current relayer error response: none standardized; command failure is logged.
 
@@ -1055,8 +1056,9 @@ Current success response: `{"ok": true}`.
 
 Current error cases:
 
-- CDP mouse press failure.
-- CDP mouse release failure.
+- No artwork is presented, or the player's state cannot be read.
+- Any dispatch failure fails the gesture and closes the input connection,
+  which releases the button.
 
 Current relayer error response: none standardized; command failure is logged.
 
@@ -1726,9 +1728,10 @@ Unknown command:
 }
 ```
 
-Current behavior: forwarded to Chromium/CDP unless the command is added to the
-device-control map. If Chromium rejects or CDP fails, command failure is logged
-without a standardized relayer error response.
+Current behavior: handed to `playercontrol.Native`, which has no operation for
+it and answers `{"message": {"ok": false, "code": "invalid_params", "error":
+"unsupported player command \"someUnknownCommand\""}}` when the player is
+reachable (`code: "unavailable"` when it is not). Nothing reaches the player.
 
 ## Mint-Pairing Inbound Messages
 
@@ -1860,10 +1863,10 @@ controller sends `startMintPairingSession` or `joinMintPairingChannel`.
 
 ### getMintPairingSession
 
-Read-only owner command, handled in `feral-controld` before CDP. Send an empty
+Read-only owner command, handled in `feral-controld`; it never reaches the player. Send an empty
 request. Unlike `startMintPairingSession`, this never starts, renews, cancels,
 or re-displays a pairing; it performs no broker or player I/O and works while
-Chromium is unavailable. Poll this command to inspect pairing state.
+the player is unavailable. Poll this command to inspect pairing state.
 
 ```json
 {
@@ -2427,7 +2430,7 @@ The outcome must not include the browser session token.
 `ff-player` can play it back without internet access — a software
 (HTML/JS) item via a headless-Chromium capture, or any other single-file
 mime type (image/video/audio/SVG/`model/gltf`/PDF/unrecognized) via a
-browser-free direct HTTP download. This is a `commandrouter`-owned, pre-CDP command family (same
+browser-free direct HTTP download. This is a `commandrouter`-owned command family (same
 precedent as mint-pairing): these commands never reach
 Manifest-based streaming sources — HLS (`.m3u8`) and DASH (`.mpd` /
 `application/dash+xml`) alike — are the one class rejected outright; see
@@ -3246,7 +3249,7 @@ result", and use `getOfflineCacheStatus` as the source of truth for
 ## Recently Played and Content Policy Inbound Messages
 
 These four commands back the mobile app's **History** and **Content** screens
-(feral-file/ff-app#788). All four are commandrouter pre-CDP special cases: the
+(feral-file/ff-app#788). All four are controld-owned commandrouter special cases: the
 daemon owns the reply shape rather than passing the player's answer through.
 
 ### getRecentlyPlayed
@@ -3278,7 +3281,7 @@ verbatim, so clipping it would advertise a row that cannot play; a handle too
 long to be plausible drops its row instead. Rows alone are not a bound:
 the LAN hub accepts a 4 MiB inline playlist, its metadata becomes retained
 history labels, and those come back through this reply. The bound is
-enforced on this side of CDP because item sources can be signed URLs carrying
+enforced on controld's side of the player socket because item sources can be signed URLs carrying
 credentials in their query strings and this query is reachable from the
 unauthenticated LAN hub — a guarantee that held only while the player happened
 to honor it would not be a guarantee.
@@ -3474,7 +3477,7 @@ Request: exactly `{"seriesPlayback": "first" | "full" | "random" | null}`. Any
 other argument count, an unrecognized string, or any other JSON type, is
 `invalidRequest`.
 
-Unlike `setContentPolicy`, there is no CDP round trip: the player never sees
+Unlike `setContentPolicy`, there is no player round trip: the player never sees
 this setting, so a write either commits durably or it does not — there is no
 second, player-held state to reconcile against it.
 

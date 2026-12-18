@@ -393,7 +393,7 @@ exit 0
 }
 
 // TestChromiumMonitorHeadlessSuppressesEscalation pins the core headless
-// invariant: with a KNOWN-disconnected display and a dead CDP endpoint, even
+// invariant: with a KNOWN-disconnected display and a dead player probe, even
 // with the startup grace long expired AND the reboot budget one restart away
 // from tripping, the monitor must issue zero kiosk restarts and zero reboots.
 func TestChromiumMonitorHeadlessSuppressesEscalation(t *testing.T) {
@@ -571,7 +571,7 @@ exit 0
 
 // TestChromiumMonitorDevConsoleSuppressesEscalation pins the developer-console
 // gate: with a display connected but tty2 active (a developer on getty@tty2),
-// a dead CDP endpoint must produce no kiosk restart, no fallback and no reboot
+// a dead player probe must produce no kiosk restart, no fallback and no reboot
 // even with the grace expired and the budget one restart from exhaustion —
 // start-kiosk.sh's wait_for_vt1 is holding cage back on purpose.
 func TestChromiumMonitorDevConsoleSuppressesEscalation(t *testing.T) {

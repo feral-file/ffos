@@ -26,7 +26,7 @@ type NativeControlPlayer interface {
 }
 
 // SetNativeControls wires typed playback/presentation controls. Missing wiring
-// fails explicitly; these commands have no CDP fallback during migration.
+// fails explicitly; these commands have no other path to the player.
 func SetNativeControls(h Handler, player NativeControlPlayer) {
 	h.(*handler).nativeControls = player
 }

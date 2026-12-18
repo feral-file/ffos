@@ -5,7 +5,7 @@
 //
 // Every subprocess call goes through the shared wrapper.Exec seam so tests can
 // substitute a scripted nmcli. This package deliberately owns no relayer,
-// D-Bus, or CDP coupling; it is the connectivity primitive the provisioning
+// D-Bus, or player coupling; it is the connectivity primitive the provisioning
 // state machine composes.
 package wifictl
 

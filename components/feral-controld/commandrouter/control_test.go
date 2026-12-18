@@ -12,7 +12,7 @@ import (
 
 // TestProcessEnforcesPrincipalTier pins the second tier check (feral-file#3551
 // §7.1): an envelope principal on ctx that lacks the command's tier is refused
-// before any handler or the CDP fallthrough runs. The mocks carry no
+// before any handler or the player fallthrough runs. The mocks carry no
 // expectations, so any call past the guard fails the test. Plaintext and
 // internal callers (no principal) are not affected by this guard.
 func TestProcessEnforcesPrincipalTier(t *testing.T) {

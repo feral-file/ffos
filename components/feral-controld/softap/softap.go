@@ -7,7 +7,7 @@
 // a single new implementation in this package with no change to callers.
 //
 // Every subprocess call goes through the shared wrapper.Exec seam for
-// testability. This package deliberately carries no relayer, D-Bus, or CDP
+// testability. This package deliberately carries no relayer, D-Bus, or player
 // coupling.
 package softap
 

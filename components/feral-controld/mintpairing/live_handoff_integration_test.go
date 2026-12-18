@@ -63,7 +63,7 @@ func TestLiveHandoffRelayerAndBrokerFlow(t *testing.T) {
 		},
 		realBrokerStarter{client: minter.NewClient(&http.Client{Timeout: wrapper.HTTPClientTimeout})},
 		NewRelayerSessionCreator(liveRelayerHTTPBaseURL, liveRelayerAPIKey, wrapper.NewHTTPClient(), wrapper.NewJSON()),
-		capturedRelayer, mocks.CommandSender{CDP: &liveNoopCDP{}},
+		capturedRelayer, mocks.CommandSender{Player: &liveNoopPlayer{}},
 		wrapper.NewJSON(),
 		zap.NewNop(),
 	).(*service)
@@ -431,39 +431,18 @@ func requireStringField(t *testing.T, fields map[string]any, key string) string 
 	return value
 }
 
-type liveNoopCDP struct {
-	expressions []string
+type liveNoopPlayer struct {
+	payloads []string
 }
 
-func (c *liveNoopCDP) Init(context.Context) error                               { return nil }
-func (c *liveNoopCDP) Start(context.Context, func())                            {}
-func (c *liveNoopCDP) Send(string, map[string]interface{}) (interface{}, error) { return nil, nil }
-func (c *liveNoopCDP) PageNavigationURL(context.Context) (string, error) {
-	return "", errors.New("not implemented")
-}
-func (c *liveNoopCDP) Close()            {}
-func (c *liveNoopCDP) Initialized() bool { return true }
+func (c *liveNoopPlayer) Ready() bool { return true }
 
-func (c *liveNoopCDP) NoLogSend(method string, params map[string]interface{}) (interface{}, error) {
-	if method != mocks.METHOD_EVALUATE {
-		return nil, fmt.Errorf("unexpected CDP method %q", method)
+func (c *liveNoopPlayer) Send(payload string) (interface{}, error) {
+	if !strings.Contains(payload, `"command":"mintPairingDisplay"`) {
+		return nil, nil
 	}
-	expression, ok := params["expression"].(string)
-	if !ok || expression == "" {
-		return nil, errors.New("missing evaluation expression")
-	}
-	if !strings.Contains(expression, `"command":"mintPairingDisplay"`) {
-		return nil, fmt.Errorf("unexpected evaluation expression %q", expression)
-	}
-	c.expressions = append(c.expressions, expression)
-	return map[string]any{
-		"result": map[string]any{
-			"result": map[string]any{
-				"type":  "string",
-				"value": `{"ok":true}`,
-			},
-		},
-	}, nil
+	c.payloads = append(c.payloads, payload)
+	return map[string]any{"message": map[string]any{"ok": true}}, nil
 }
 
-var _ mocks.CDP = (*liveNoopCDP)(nil)
+var _ mocks.Player = (*liveNoopPlayer)(nil)

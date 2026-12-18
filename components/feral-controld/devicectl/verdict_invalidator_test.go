@@ -29,18 +29,18 @@ func TestSendDisplayDefaultPlaylist_InvalidatesVerdictBeforeSend(t *testing.T) {
 	active.Set("reused-id", "https://feed.example/p.json", sigverify.StatusValid)
 	active.SetPending("scheduled", "", sigverify.StatusInvalid)
 
-	mockCDP := mocks.NewMockCDP(ctrl)
+	mockPlayer := mocks.NewMockPlayer(ctrl)
 	var attestedAtSend bool
-	mockCDP.EXPECT().
-		Send(mocks.METHOD_EVALUATE, gomock.Any()).
-		DoAndReturn(func(string, map[string]any) (interface{}, error) {
+	mockPlayer.EXPECT().
+		Send(gomock.Any()).
+		DoAndReturn(func(string) (interface{}, error) {
 			_, attestedAtSend = active.Lookup("reused-id", "https://feed.example/p.json")
 			return map[string]any{"message": map[string]any{"ok": true}}, nil
 		}).
 		Times(1)
 
 	pushed := 0
-	e := &executor{logger: zap.NewNop(), player: mocks.CommandSender{CDP: mockCDP}}
+	e := &executor{logger: zap.NewNop(), player: mocks.CommandSender{Player: mockPlayer}}
 	e.setWithPlayerPush(func(fn func()) { pushed++; fn() })
 	SetVerdictInvalidator(e, active.ClearCurrent, zap.NewNop())
 

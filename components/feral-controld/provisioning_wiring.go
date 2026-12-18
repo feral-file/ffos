@@ -53,7 +53,7 @@ type provisioningRunner interface {
 // replacing it.
 //
 // This lives in the main package, not in provisioning/, precisely so provisioning
-// keeps importing neither dbus (which imports relayer) nor relayer/cdp — the
+// keeps importing neither dbus (which imports relayer) nor relayer — the
 // isolation the import-lint enforces.
 type dbusConnectivity struct {
 	dbus   dbus.DBus
@@ -90,7 +90,7 @@ func (c *dbusConnectivity) Subscribe(fn func(online bool)) (unsubscribe func()) 
 
 // setupNarrationUI is the slice of setupui.Service the provisioning notifier
 // drives. Consumer-owned so main_test.go can spy on the hide-guard behavior
-// without a real CDP-backed service. *setupui.Service satisfies it.
+// without a real player-backed service. *setupui.Service satisfies it.
 // phoneLeftLine is the join-QR subtitle after the attached phone left the
 // setup hotspot (provisioning.ReasonAPClientLeft): the screen swapped to the
 // portal-address QR for that phone and now shows the join code again.
@@ -194,10 +194,8 @@ func wireBootLifecycleHooks(n *setupNotifier, ex any, stillWithinBootWindow, ota
 // uptimeWithin reports whether the kernel is currently within `window` of
 // boot, read from /proc/uptime. Called with bootLifecycleWindow at wiring time
 // (moments after process start, where it means "this process started within
-// the window") and again as the injected boot-lifecycle probe at the parked
-// recovery's deferred CDP-connect completion — and with the wider
-// startupOTAGateEntryWindow as the OTA gate's entry probe — where it means
-// "that window has not closed yet". readFile is injected for tests. Fails
+// the window") and with the wider startupOTAGateEntryWindow as the OTA gate's
+// entry probe, where it means "that window has not closed yet". readFile is injected for tests. Fails
 // CLOSED on any read/parse problem: a spurious mid-exhibition reload is worse
 // than a missed boot recovery (which a kiosk restart also fixes), and on FF1
 // /proc/uptime is always readable, so the closed path is dev-host-only.
@@ -409,7 +407,7 @@ func (n *setupNotifier) OnStateChange(s provisioning.State, d provisioning.Detai
 			// machine's Message says exactly what is happening and what will
 			// happen next, carried by the player's "connecting" state, whose
 			// title is deliberately neutral: on a NORMAL reboot this narration
-			// is painted in the ~1s between CDP connect and the first online
+			// is painted in the ~1s between the player connecting and the first online
 			// confirmation, and the previously borrowed join_failed screen
 			// flashed a false "Couldn't connect" title on every boot.
 			n.narrating = true

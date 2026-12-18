@@ -110,16 +110,16 @@ func TestCurrentBlockedByRefreshFallsBackToTheSourceWhenIDsChange(t *testing.T) 
 
 // newPolicyRefresher builds the smallest refresher that can run one
 // processPlayingPlaylist pass against a player status.
-func newPolicyRefresher(t *testing.T, statusContext string, store *contentpolicy.Store) (*refresher, *mocks.MockCDP, *string) {
+func newPolicyRefresher(t *testing.T, statusContext string, store *contentpolicy.Store) (*refresher, *mocks.MockPlayer, *string) {
 	t.Helper()
 	ctrl := gomock.NewController(t)
-	mockCDP := mocks.NewMockCDP(ctrl)
+	mockPlayer := mocks.NewMockPlayer(ctrl)
 	mockPoller := mocks.NewMockStatusPoller(ctrl)
 	mockDP1 := mocks.NewMockDP1(ctrl)
 	stubPassthroughCastPlan(mockDP1)
 
 	playlistURL := "https://example.test/feed.json"
-	mockCDP.EXPECT().Initialized().Return(true).AnyTimes()
+	mockPlayer.EXPECT().Ready().Return(true).AnyTimes()
 	mockPoller.EXPECT().FetchPlayerStatus(gomock.Any()).DoAndReturn(
 		func(context.Context) (*status.PlayerStatus, error) {
 			index := 0
@@ -141,22 +141,22 @@ func newPolicyRefresher(t *testing.T, statusContext string, store *contentpolicy
 		}).AnyTimes()
 
 	var sent string
-	mockCDP.EXPECT().Send(gomock.Any(), gomock.Any()).DoAndReturn(
-		func(_ string, params map[string]interface{}) (interface{}, error) {
-			sent, _ = params["expression"].(string)
+	mockPlayer.EXPECT().Send(gomock.Any()).DoAndReturn(
+		func(payload string) (interface{}, error) {
+			sent = payload
 			return map[string]interface{}{"message": map[string]interface{}{"ok": true}}, nil
 		}).AnyTimes()
 
 	r := &refresher{
 		context:       context.Background(),
-		player:        mocks.CommandSender{CDP: mockCDP},
+		player:        mocks.CommandSender{Player: mockPlayer},
 		statusPoller:  mockPoller,
 		dp1:           mockDP1,
 		json:          wrapper.NewJSON(),
 		contentPolicy: store,
 		logger:        zaptest.NewLogger(t),
 	}
-	return r, mockCDP, &sent
+	return r, mockPlayer, &sent
 }
 
 // A player that predates this feature omits contentContext from its status, so
@@ -251,7 +251,7 @@ func (s *legacySourceScheduler) PrepareWithSource(p *dp1.Playlist, _ playlistsch
 func newInlineRefresher(t *testing.T, statusContext string, store *contentpolicy.Store) (*refresher, *string) {
 	t.Helper()
 	ctrl := gomock.NewController(t)
-	mockCDP := mocks.NewMockCDP(ctrl)
+	mockPlayer := mocks.NewMockPlayer(ctrl)
 	mockPoller := mocks.NewMockStatusPoller(ctrl)
 
 	mature := contentrating.RatingMature
@@ -260,7 +260,7 @@ func newInlineRefresher(t *testing.T, statusContext string, store *contentpolicy
 		{ID: "grown", Source: "https://example.test/grown", ContentRating: &mature},
 	}}}
 
-	mockCDP.EXPECT().Initialized().Return(true).AnyTimes()
+	mockPlayer.EXPECT().Ready().Return(true).AnyTimes()
 	mockPoller.EXPECT().FetchPlayerStatus(gomock.Any()).DoAndReturn(
 		func(context.Context) (*status.PlayerStatus, error) {
 			index := 1 // the mature item is the one on screen
@@ -273,9 +273,9 @@ func newInlineRefresher(t *testing.T, statusContext string, store *contentpolicy
 		}).AnyTimes()
 
 	var sent string
-	mockCDP.EXPECT().Send(gomock.Any(), gomock.Any()).DoAndReturn(
-		func(_ string, params map[string]interface{}) (interface{}, error) {
-			sent, _ = params["expression"].(string)
+	mockPlayer.EXPECT().Send(gomock.Any()).DoAndReturn(
+		func(payload string) (interface{}, error) {
+			sent = payload
 			return map[string]interface{}{"message": map[string]interface{}{"ok": true}}, nil
 		}).AnyTimes()
 
@@ -290,7 +290,7 @@ func newInlineRefresher(t *testing.T, statusContext string, store *contentpolicy
 
 	r := &refresher{
 		context:       context.Background(),
-		player:        mocks.CommandSender{CDP: mockCDP},
+		player:        mocks.CommandSender{Player: mockPlayer},
 		statusPoller:  mockPoller,
 		dp1:           mockDP1,
 		json:          wrapper.NewJSON(),
@@ -330,7 +330,7 @@ func TestStaticInlineRefreshRetiresNewlyBlockedContent(t *testing.T) {
 }
 
 // Nothing newly blocked must stay as cheap as it was before this path projected
-// at all: scope sync only, no CDP send.
+// at all: scope sync only, no player send.
 func TestStaticInlineRefreshSendsNothingWhenPolicyAdmitsEverything(t *testing.T) {
 	store, err := contentpolicy.Open(filepath.Join(t.TempDir(), "policy.json"), false)
 	if err != nil {
@@ -421,7 +421,7 @@ func TestStaticInlineRefreshSkipsWhenPlaylistAuthorityMoved(t *testing.T) {
 func TestRefreshRetiresABlockedCurrentItemThatLeftTheFeed(t *testing.T) {
 	general, mature := contentrating.RatingGeneral, contentrating.RatingMature
 	ctrl := gomock.NewController(t)
-	mockCDP := mocks.NewMockCDP(ctrl)
+	mockPlayer := mocks.NewMockPlayer(ctrl)
 	mockPoller := mocks.NewMockStatusPoller(ctrl)
 	mockDP1 := mocks.NewMockDP1(ctrl)
 	stubPassthroughCastPlan(mockDP1)
@@ -431,7 +431,7 @@ func TestRefreshRetiresABlockedCurrentItemThatLeftTheFeed(t *testing.T) {
 	// On screen: a mature item. It is NOT in the refreshed feed below.
 	onScreen := []dp1playlist.PlaylistItem{{ID: "gone", Source: "https://example.test/gone", ContentRating: &mature}}
 
-	mockCDP.EXPECT().Initialized().Return(true).AnyTimes()
+	mockPlayer.EXPECT().Ready().Return(true).AnyTimes()
 	mockPoller.EXPECT().FetchPlayerStatus(gomock.Any()).DoAndReturn(
 		func(context.Context) (*status.PlayerStatus, error) {
 			return &status.PlayerStatus{
@@ -452,9 +452,9 @@ func TestRefreshRetiresABlockedCurrentItemThatLeftTheFeed(t *testing.T) {
 		}).AnyTimes()
 
 	var sent string
-	mockCDP.EXPECT().Send(gomock.Any(), gomock.Any()).DoAndReturn(
-		func(_ string, params map[string]interface{}) (interface{}, error) {
-			sent, _ = params["expression"].(string)
+	mockPlayer.EXPECT().Send(gomock.Any()).DoAndReturn(
+		func(payload string) (interface{}, error) {
+			sent = payload
 			return map[string]interface{}{"message": map[string]interface{}{"ok": true}}, nil
 		}).AnyTimes()
 
@@ -464,7 +464,7 @@ func TestRefreshRetiresABlockedCurrentItemThatLeftTheFeed(t *testing.T) {
 	}
 	r := &refresher{
 		context:       context.Background(),
-		player:        mocks.CommandSender{CDP: mockCDP},
+		player:        mocks.CommandSender{Player: mockPlayer},
 		statusPoller:  mockPoller,
 		dp1:           mockDP1,
 		json:          wrapper.NewJSON(),
@@ -537,7 +537,7 @@ func TestRefreshSendsCuratedForALegacySource_KnownGap(t *testing.T) {
 func newUnresolvableSourceRefresher(t *testing.T, rating *contentrating.Rating, store *contentpolicy.Store) (*refresher, *string) {
 	t.Helper()
 	ctrl := gomock.NewController(t)
-	mockCDP := mocks.NewMockCDP(ctrl)
+	mockPlayer := mocks.NewMockPlayer(ctrl)
 	mockPoller := mocks.NewMockStatusPoller(ctrl)
 	mockDP1 := mocks.NewMockDP1(ctrl)
 	stubPassthroughCastPlan(mockDP1)
@@ -546,7 +546,7 @@ func newUnresolvableSourceRefresher(t *testing.T, rating *contentrating.Rating, 
 	index := 0
 	onScreen := []dp1playlist.PlaylistItem{{ID: "showing", Source: "https://example.test/showing", ContentRating: rating}}
 
-	mockCDP.EXPECT().Initialized().Return(true).AnyTimes()
+	mockPlayer.EXPECT().Ready().Return(true).AnyTimes()
 	mockPoller.EXPECT().FetchPlayerStatus(gomock.Any()).DoAndReturn(
 		func(context.Context) (*status.PlayerStatus, error) {
 			return &status.PlayerStatus{
@@ -564,15 +564,15 @@ func newUnresolvableSourceRefresher(t *testing.T, rating *contentrating.Rating, 
 		}).AnyTimes()
 
 	var sent string
-	mockCDP.EXPECT().Send(gomock.Any(), gomock.Any()).DoAndReturn(
-		func(_ string, params map[string]interface{}) (interface{}, error) {
-			sent, _ = params["expression"].(string)
+	mockPlayer.EXPECT().Send(gomock.Any()).DoAndReturn(
+		func(payload string) (interface{}, error) {
+			sent = payload
 			return map[string]interface{}{"message": map[string]interface{}{"ok": true}}, nil
 		}).AnyTimes()
 
 	r := &refresher{
 		context:       context.Background(),
-		player:        mocks.CommandSender{CDP: mockCDP},
+		player:        mocks.CommandSender{Player: mockPlayer},
 		statusPoller:  mockPoller,
 		dp1:           mockDP1,
 		json:          wrapper.NewJSON(),
@@ -681,7 +681,7 @@ func (s *retainedSourceScheduler) PrepareWithSource(p *dp1.Playlist, _ playlists
 func newRecastStatusRefresher(t *testing.T, recastDocID string, sched playlistschedule.Scheduler) (*refresher, *mocks.MockDP1, *string) {
 	t.Helper()
 	ctrl := gomock.NewController(t)
-	mockCDP := mocks.NewMockCDP(ctrl)
+	mockPlayer := mocks.NewMockPlayer(ctrl)
 	mockPoller := mocks.NewMockStatusPoller(ctrl)
 	mockDP1 := mocks.NewMockDP1(ctrl)
 	stubPassthroughCastPlan(mockDP1)
@@ -691,7 +691,7 @@ func newRecastStatusRefresher(t *testing.T, recastDocID string, sched playlistsc
 		Items: []dp1playlist.PlaylistItem{{ID: "item-series", Source: "https://cdn.example.test/item-series.mp4"}},
 	}}
 
-	mockCDP.EXPECT().Initialized().Return(true).AnyTimes()
+	mockPlayer.EXPECT().Ready().Return(true).AnyTimes()
 	mockPoller.EXPECT().FetchPlayerStatus(gomock.Any()).Return(&status.PlayerStatus{
 		Command:        string(commands.CMD_DISPLAY_PLAYLIST),
 		Playlist:       recastDoc,
@@ -699,9 +699,9 @@ func newRecastStatusRefresher(t *testing.T, recastDocID string, sched playlistsc
 	}, nil).AnyTimes()
 
 	var sent string
-	mockCDP.EXPECT().Send(gomock.Any(), gomock.Any()).DoAndReturn(
-		func(_ string, params map[string]interface{}) (interface{}, error) {
-			sent, _ = params["expression"].(string)
+	mockPlayer.EXPECT().Send(gomock.Any()).DoAndReturn(
+		func(payload string) (interface{}, error) {
+			sent = payload
 			return map[string]interface{}{"message": map[string]interface{}{"ok": true}}, nil
 		}).Times(1)
 
@@ -711,7 +711,7 @@ func newRecastStatusRefresher(t *testing.T, recastDocID string, sched playlistsc
 	// needing a call-count assertion.
 	r := &refresher{
 		context:      context.Background(),
-		player:       mocks.CommandSender{CDP: mockCDP},
+		player:       mocks.CommandSender{Player: mockPlayer},
 		statusPoller: mockPoller,
 		dp1:          mockDP1,
 		json:         wrapper.NewJSON(),

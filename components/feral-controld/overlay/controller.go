@@ -26,8 +26,8 @@
 // immediately — no caller ever waits on a painter. A review of the first
 // version of this package (round 1, feral-file/ffos-user#385) found that
 // calling the painter synchronously while deciding reintroduced the exact
-// hazard this package exists to remove: a painter that blocks on I/O (a CDP
-// send that can take up to 15s, or longer behind a navigation park) stalled
+// hazard this package exists to remove: a painter that blocks on I/O (a player
+// send that waits out its deadline) stalled
 // every other caller sharing the decision lock — including setupui callers
 // whose own contract is "pushes never block the caller" (see
 // provisioning_wiring.go's inline, must-not-block event loop). The same
@@ -42,7 +42,7 @@
 // order — across both owners, not just within one — and no bypass exists:
 // every clear, including the boot-time sweep, is an ordinary Show or Hide.
 // The worker is the only thing that calls the painter, so a painter is free to
-// block (park for navigation, wait on a CDP send) without blocking anyone.
+// block (wait on a player send) without blocking anyone.
 //
 // Show/Hide themselves can no longer report whether the painter's actual send
 // succeeded, because that happens after they return — a failed delivery is
@@ -101,8 +101,8 @@ const (
 
 // Painter sends overlays to the player. The controller's own worker is the
 // only caller, one delivery at a time, so an implementation need not be safe
-// for concurrent use — and is free to block (park for a pending navigation,
-// wait on a slow or wedged CDP send): nothing else waits on it. Hide receives
+// for concurrent use — and is free to block (wait on a slow or wedged
+// player send): nothing else waits on it. Hide receives
 // the overlay it is clearing, so one painter can serve several kinds and send
 // the right clear for each. An error is for the painter's own logging; it
 // reaches no caller of Show or Hide, and the delivery is not retried.
@@ -247,8 +247,8 @@ func New(p Painter) *Controller {
 // ctx to bound here (round 2 review, F-ctx); the delivery is queued and run on
 // the controller's own worker, detached from any single caller's ctx, since a
 // delivery can outlive the request that queued it (see Wait and the package
-// doc). The worker's own bound is the painter's — e.g. the CDP client's own
-// internal send timeout — not this ctx.
+// doc). The worker's own bound is the painter's — e.g. the player
+// connection's own send deadline — not this ctx.
 func (c *Controller) Show(ctx context.Context, l Listener, o Overlay, pr Priority) (Handle, Result, error) {
 	return c.ShowIf(ctx, l, o, pr, nil, nil)
 }
@@ -447,8 +447,8 @@ func (c *Controller) worker() {
 
 		// Background, not the original caller's ctx: this delivery can run
 		// long after that ctx's own caller returned (round 2 review, F-ctx;
-		// see Show's doc). The painter bounds itself — e.g. the CDP client's
-		// own internal send timeout.
+		// see Show's doc). The painter bounds itself — e.g. the player
+		// connection's own send deadline.
 		ctx := context.Background()
 		var err error
 		if d.hide {

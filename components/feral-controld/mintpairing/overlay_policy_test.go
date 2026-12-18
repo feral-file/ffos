@@ -49,7 +49,7 @@ const kindClaimQR overlay.Kind = "setup:claim_qr"
 
 // newSharedOverlayService builds a mint service and a controller it shares with
 // a setup transport, the way main wires them.
-func newSharedOverlayService(t *testing.T, starter brokerStarter, cdp *fakeCDP, setup *setupRecorder) (*service, *overlay.Controller) {
+func newSharedOverlayService(t *testing.T, starter brokerStarter, player *fakePlayer, setup *setupRecorder) (*service, *overlay.Controller) {
 	t.Helper()
 	state.GetState().Relayer.TopicID = "topic-1"
 	t.Cleanup(state.ResetForTesting)
@@ -61,7 +61,7 @@ func newSharedOverlayService(t *testing.T, starter brokerStarter, cdp *fakeCDP, 
 		},
 		starter,
 		nil,
-		nil, mocks.CommandSender{CDP: cdp},
+		nil, mocks.CommandSender{Player: player},
 		wrapper.NewJSON(),
 		zap.NewNop(),
 	).(*service)
@@ -79,9 +79,9 @@ func newSharedOverlayService(t *testing.T, starter brokerStarter, cdp *fakeCDP, 
 // claim QR the owner has on screen.
 func TestAutomaticRefresh_DoesNotReplaceClaimQR(t *testing.T) {
 	setup := &setupRecorder{}
-	cdpClient := &fakeCDP{}
+	playerFake := &fakePlayer{}
 	starter := &fakeBrokerStarter{channel: &fakeBrokerChannel{pairingCode: "PAIR-A"}}
-	s, ctrl := newSharedOverlayService(t, starter, cdpClient, setup)
+	s, ctrl := newSharedOverlayService(t, starter, playerFake, setup)
 
 	// The owner's pairing code is on screen, then the owner shows the claim QR.
 	_, err := s.HandleStartPairingSession(context.Background(), nil)
@@ -106,9 +106,9 @@ func TestAutomaticRefresh_DoesNotReplaceClaimQR(t *testing.T) {
 // session ends. Its later clear must not touch the claim QR.
 func TestClaimQR_ReplacesPairingCodeAndEndsTheSession(t *testing.T) {
 	setup := &setupRecorder{}
-	cdpClient := &fakeCDP{}
+	playerFake := &fakePlayer{}
 	starter := &fakeBrokerStarter{channel: &fakeBrokerChannel{pairingCode: "PAIR-B"}}
-	s, ctrl := newSharedOverlayService(t, starter, cdpClient, setup)
+	s, ctrl := newSharedOverlayService(t, starter, playerFake, setup)
 
 	_, err := s.HandleStartPairingSession(context.Background(), nil)
 	require.NoError(t, err)
@@ -119,10 +119,10 @@ func TestClaimQR_ReplacesPairingCodeAndEndsTheSession(t *testing.T) {
 
 	assert.Eventually(t, func() bool { return !s.DisplayActive() }, 2*time.Second, 10*time.Millisecond,
 		"the replaced session must end")
-	assertEventuallyDisplayObserved(t, cdpClient, "pairing_code", "PAIR-B", "")
+	assertEventuallyDisplayObserved(t, playerFake, "pairing_code", "PAIR-B", "")
 	// The session's clear, once it runs, finds the claim QR current and sends nothing.
 	s.Stop()
-	for _, r := range cdpClient.displayRequestsSnapshot() {
+	for _, r := range playerFake.displayRequestsSnapshot() {
 		if r["state"] == "hidden" {
 			t.Fatalf("a replaced session cleared the screen: %v", r)
 		}
@@ -132,9 +132,9 @@ func TestClaimQR_ReplacesPairingCodeAndEndsTheSession(t *testing.T) {
 // The owner's Browser Pairing tap replaces the claim QR, as the owner asked.
 func TestBrowserPairingTap_ReplacesClaimQR(t *testing.T) {
 	setup := &setupRecorder{}
-	cdpClient := &fakeCDP{}
+	playerFake := &fakePlayer{}
 	starter := &fakeBrokerStarter{channel: &fakeBrokerChannel{pairingCode: "PAIR-C"}}
-	s, ctrl := newSharedOverlayService(t, starter, cdpClient, setup)
+	s, ctrl := newSharedOverlayService(t, starter, playerFake, setup)
 
 	_, _, err := ctrl.Show(context.Background(), &setupRecorderListener{}, overlay.Overlay{Kind: kindClaimQR}, overlay.Owner)
 	require.NoError(t, err)
@@ -150,29 +150,29 @@ func TestBrowserPairingTap_ReplacesClaimQR(t *testing.T) {
 
 // TestClaimQR_OverridesPairingCodeDuringItsInitialPaint_EndsTheSessionWithoutPublishing
 // pins round 5 review's F1: the claim QR can replace the pairing code's
-// overlay WHILE the code's own initial CDP send is still in flight —
+// overlay WHILE the code's own initial player send is still in flight —
 // showPairingCode's decision commits (and so can be overridden) well before
 // startPairing ever publishes s.active, which only happens after
 // showPairingCode's result.Wait returns. Before the fix, endOverridden
 // checked only s.active == active, which was still nil at that moment, so the
 // override was silently dropped: the start went on to publish anyway and
 // spawn a worker for a session that had already lost the screen. onDisplay
-// fires synchronously from inside the pairing code's own CDP send — before
+// fires synchronously from inside the pairing code's own player send — before
 // result.Wait, and so before the publish — reproducing the race
 // deterministically rather than by timing.
 func TestClaimQR_OverridesPairingCodeDuringItsInitialPaint_EndsTheSessionWithoutPublishing(t *testing.T) {
 	setup := &setupRecorder{}
-	cdpClient := &fakeCDP{}
+	playerFake := &fakePlayer{}
 	starter := &fakeBrokerStarter{channel: &fakeBrokerChannel{pairingCode: "PAIR-RACE"}}
-	s, ctrl := newSharedOverlayService(t, starter, cdpClient, setup)
+	s, ctrl := newSharedOverlayService(t, starter, playerFake, setup)
 
-	cdpClient.onDisplay = func(state string) {
+	playerFake.onDisplay = func(state string) {
 		if state != "pairing_code" {
 			return
 		}
-		cdpClient.mu.Lock()
-		cdpClient.onDisplay = nil // once
-		cdpClient.mu.Unlock()
+		playerFake.mu.Lock()
+		playerFake.onDisplay = nil // once
+		playerFake.mu.Unlock()
 		_, _, err := ctrl.Show(context.Background(), &setupRecorderListener{}, overlay.Overlay{Kind: kindClaimQR}, overlay.Owner)
 		assert.NoError(t, err)
 	}
@@ -205,7 +205,7 @@ func (setupRecorderListener) OnClose()                   {}
 func TestAutomaticRefresh_RejectedByClaimQRLogsNoWarning(t *testing.T) {
 	core, logs := observer.New(zap.WarnLevel)
 	setup := &setupRecorder{}
-	cdpClient := &fakeCDP{}
+	playerFake := &fakePlayer{}
 	starter := &fakeBrokerStarter{channel: &fakeBrokerChannel{pairingCode: "PAIR-D"}}
 
 	state.GetState().Relayer.TopicID = "topic-1"
@@ -218,7 +218,7 @@ func TestAutomaticRefresh_RejectedByClaimQRLogsNoWarning(t *testing.T) {
 		},
 		starter,
 		nil,
-		nil, mocks.CommandSender{CDP: cdpClient},
+		nil, mocks.CommandSender{Player: playerFake},
 		wrapper.NewJSON(),
 		zap.New(core),
 	).(*service)

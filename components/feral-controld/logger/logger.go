@@ -208,7 +208,7 @@ func AddCloudflare(base *zap.Logger, config *StreamingConfig, deviceID string) (
 	go writer.run()
 
 	// Debug mode is a local diagnostic choice. Keeping the remote threshold at
-	// Info prevents periodic CDP debug records from manufacturing sessions.
+	// Info prevents periodic debug records from manufacturing sessions.
 	core := &cloudflareCore{writer: writer, level: zap.LevelEnablerFunc(func(level zapcore.Level) bool {
 		return level >= zapcore.InfoLevel
 	})}

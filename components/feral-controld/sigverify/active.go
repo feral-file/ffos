@@ -94,7 +94,7 @@ func (a *Active) Clear() {
 }
 
 // ClearCurrent records that player-owned content replaced what controld
-// last pushed — the player reloaded (CDP reconnect) or displayDefaultPlaylist
+// last pushed — a new player instance started or displayDefaultPlaylist
 // was accepted — without touching pending: the scheduler still holds its
 // schedule and re-pushes it after a reconnect, and that push's promotion
 // restores the annotation.
@@ -182,16 +182,16 @@ func (a *Active) Promote() {
 }
 
 // FencedPromoter returns the pair of callbacks a scheduler-owned push drives
-// (start just before its CDP send, accepted after an accepted reply), with
+// (start just before its player send, accepted after an accepted reply), with
 // the promotion fenced on the player-session generation: start clears
 // current and snapshots generation(); accepted promotes pending only if the
-// generation is unchanged. A bump in between (a stamp-mismatch poll, a
-// navigation, a reconnect) means the reply was for a page that is gone, so
+// generation is unchanged. A bump in between (a new player instance) means the
+// reply was for a player that is gone, so
 // the push is treated as unconfirmed — current stays cleared (the bump hook
 // cleared it too) and the new generation's own re-push promotes pending
 // afresh. generation may be nil (tests, a build without a session): the
-// fence is then a no-op. Mirrors commandrouter.sendCDPRequest's own
-// generation re-check for display requests.
+// fence is then a no-op. Mirrors commandrouter's own generation
+// re-check for display requests (SetSessionGeneration).
 func (a *Active) FencedPromoter(generation func() uint64) (start, accepted func()) {
 	var snapshot uint64
 	start = func() {

@@ -864,9 +864,8 @@ func (c *capturer) resolveResources(ctx, phaseCtx context.Context, tracker *capt
 		method := res.EffectiveMethod()
 		switch {
 		case res.IsRedirect():
-			// No body to fetch — replay fulfills this from
-			// RedirectTo/Status alone (see replay.go's onRequestPaused),
-			// and the redirect itself was only ever observed, never
+			// No body to fetch — the stored record answers this from
+			// RedirectTo/Status alone, and the redirect itself was only ever observed, never
 			// re-issued, so method safety does not apply here.
 		case !res.pendingWorkerScript && (res.Status < go_http.StatusOK || res.Status >= go_http.StatusMultipleChoices):
 			// A non-2xx, non-redirect response (4xx/5xx, or a 304 this
@@ -1078,9 +1077,9 @@ func (c *capturer) attachHandlers(session CDPSession, tracker *captureTracker) {
 		// "final" event naming the hop that was skipped. Its headers are
 		// captured too (not just the final response's): a cors-mode
 		// fetch() applies its CORS check to EVERY hop of a cross-origin
-		// redirect chain, not only the final response, so replay must be
+		// redirect chain, not only the final response, so playback must be
 		// able to serve the same allowlisted headers back on the
-		// redirect fulfill itself (see replay.go's onRequestPaused).
+		// redirect itself.
 		//
 		// The redirected-from hop's method must be read from the tracker
 		// BEFORE trackRequest below overwrites it with this event's own
@@ -1574,7 +1573,7 @@ const (
 // Handler discipline: CDPSession.On runs handlers on the read pump, and a
 // handler must never Send inline (see that interface's doc) — the reply it
 // waits for can only arrive on the pump it is blocking. Every decision is
-// therefore handed to a goroutine, exactly as replay.go does for the kiosk.
+// therefore handed to a goroutine.
 //
 // Saturation fails CLOSED: when every slot is busy the request is left
 // unanswered rather than admitted, so a page cannot get an unchecked
@@ -1802,10 +1801,8 @@ func (c *capturer) pausedRequestAllowed(ctx context.Context, rawURL string) erro
 // then resume it. Without the pause, the child's opening request races
 // our Fetch.enable and can reach the network before interception exists.
 //
-// Differs from replay's equivalent (kiosktargets.go) in two ways, both
-// deliberate. No target-type filter: replay scopes to iframes because it
-// has nothing cached for a worker, but a worker can dial, so a SECURITY
-// boundary cannot skip it. And it recurses — setAutoAttach is reissued on
+// Two deliberate choices. No target-type filter: a worker can dial as well
+// as an iframe, so a SECURITY boundary cannot skip it. And it recurses — setAutoAttach is reissued on
 // each child — because an artwork can nest iframes, and a boundary that
 // stops at depth one is a boundary with a documented way around it.
 //

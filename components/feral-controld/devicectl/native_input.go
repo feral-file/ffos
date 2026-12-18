@@ -78,7 +78,7 @@ func (n *nativeInput) releaseDrag(seq uint64) {
 }
 
 // SetInputPlayer is wired once before the executor starts serving commands.
-// There is deliberately no fallback to CDP or a second pointer authority.
+// There is deliberately no second input path or pointer authority.
 func SetInputPlayer(target Executor, player InputPlayer, logger *zap.Logger) {
 	e, ok := target.(*executor)
 	if !ok {
@@ -327,7 +327,7 @@ func gestureSteps(command commands.Type, args []byte) ([]inputStep, error) {
 			if scale == 1 {
 				continue
 			}
-			// CEF uses positive-up wheel deltas; CDP used positive-down. The
+			// CEF uses positive-up wheel deltas; the retired DevTools input path used positive-down. The
 			// protocol bound is explicit instead of sending arbitrarily large scrolls.
 			delta := min(32768, 120*max(1, math.Round(math.Abs(math.Log2(scale))*8)))
 			if scale < 1 {

@@ -1,6 +1,6 @@
 package playerresponse
 
-// OK checks whether the CDP result from the player reports ok:true. Most
+// OK checks whether the player's result reports ok:true. Most
 // player commands return { "message": { "ok": true } }; a few older paths
 // return top-level { "ok": true }.
 func OK(result interface{}) bool {

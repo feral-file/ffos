@@ -20,11 +20,11 @@ import (
 // wake rather than forward into it. PlayerCastWakeGate answers that question.
 func TestPlayerCastWakeGate_FailedWakeKeepsCastEligible(t *testing.T) {
 	ctrl := gomock.NewController(t)
-	mockCDP := mocks.NewMockCDP(ctrl)
-	mockCDP.EXPECT().Initialized().Return(true).AnyTimes()
+	mockPlayer := mocks.NewMockPlayer(ctrl)
+	mockPlayer.EXPECT().Ready().Return(true).AnyTimes()
 	failNext := false
-	mockCDP.EXPECT().Send(mocks.METHOD_EVALUATE, gomock.Any()).DoAndReturn(
-		func(string, map[string]interface{}) (interface{}, error) {
+	mockPlayer.EXPECT().Send(gomock.Any()).DoAndReturn(
+		func(string) (interface{}, error) {
 			if failNext {
 				failNext = false
 				return nil, assert.AnError
@@ -32,7 +32,7 @@ func TestPlayerCastWakeGate_FailedWakeKeepsCastEligible(t *testing.T) {
 			return map[string]any{"message": map[string]any{"ok": true}}, nil
 		}).AnyTimes()
 
-	e := &executor{player: mocks.CommandSender{CDP: mockCDP}, logger: zaptest.NewLogger(t)}
+	e := &executor{player: mocks.CommandSender{Player: mockPlayer}, logger: zaptest.NewLogger(t)}
 	ctx := context.Background()
 	needsWake := PlayerCastWakeGate(e)
 	navBlocked := PlayerSleepGate(e)

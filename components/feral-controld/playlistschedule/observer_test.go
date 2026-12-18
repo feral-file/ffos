@@ -24,15 +24,15 @@ func TestSetPushObserver_RunsAfterAcceptedPush(t *testing.T) {
 	defer ctrl.Finish()
 
 	clock := mocks.NewMockClock(ctrl)
-	cdpMock := mocks.NewMockCDP(ctrl)
+	playerMock := mocks.NewMockPlayer(ctrl)
 	now := time.Date(2026, 7, 22, 12, 0, 0, 0, time.UTC)
 	clock.EXPECT().Now().Return(now).AnyTimes()
 	clock.EXPECT().SleepContext(gomock.Any(), gomock.Any()).DoAndReturn(
 		func(ctx context.Context, _ time.Duration) error { <-ctx.Done(); return ctx.Err() },
 	).AnyTimes()
-	cdpMock.EXPECT().Initialized().Return(true).AnyTimes()
+	playerMock.EXPECT().Ready().Return(true).AnyTimes()
 
-	sched := playlistschedule.New(context.Background(), mocks.CommandSender{CDP: cdpMock}, clock, func() *time.Location {
+	sched := playlistschedule.New(context.Background(), mocks.CommandSender{Player: playerMock}, clock, func() *time.Location {
 		return time.UTC
 	}, zaptest.NewLogger(t, zaptest.Level(zap.FatalLevel)))
 	defer sched.Stop()
@@ -47,14 +47,14 @@ func TestSetPushObserver_RunsAfterAcceptedPush(t *testing.T) {
 	sched.Commit()
 
 	// Accepted push: observer fires once.
-	cdpMock.EXPECT().Send(gomock.Any(), gomock.Any()).Return(map[string]any{
+	playerMock.EXPECT().Send(gomock.Any()).Return(map[string]any{
 		"message": map[string]any{"ok": true},
 	}, nil).Times(1)
 	sched.RecomputeNow(context.Background())
 	require.Equal(t, []playlistschedule.PushPhase{playlistschedule.PushStarting, playlistschedule.PushAccepted}, observed)
 
 	// Rejected push: Starting fires (the send went out), Accepted does not.
-	cdpMock.EXPECT().Send(gomock.Any(), gomock.Any()).Return(map[string]any{
+	playerMock.EXPECT().Send(gomock.Any()).Return(map[string]any{
 		"message": map[string]any{"ok": false},
 	}, nil).Times(1)
 	sched.RecomputeNow(context.Background())

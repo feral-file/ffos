@@ -15,7 +15,6 @@ import (
 	"github.com/feral-file/ffos-user/components/feral-controld/commands"
 	"github.com/feral-file/ffos-user/components/feral-controld/control"
 	"github.com/feral-file/ffos-user/components/feral-controld/dp1"
-	"github.com/feral-file/ffos-user/components/feral-controld/mocks"
 	"github.com/feral-file/ffos-user/components/feral-controld/sigverify"
 )
 
@@ -64,10 +63,8 @@ func TestCommandHandler_Process_DisplayPlaylist_InlineGz_SameVerdictAsPlain(t *t
 				ResolveSeriesCastPlan(gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any()).
 				DoAndReturn(passthroughCastPlan).
 				AnyTimes()
-			ts.mockCDP.EXPECT().Send(mocks.METHOD_EVALUATE, gomock.Any()).DoAndReturn(func(_ string, params any) (any, error) {
-				forwarded, err := json.Marshal(params)
-				require.NoError(t, err)
-				assert.NotContains(t, string(forwarded), "dp1_call_gz", "compressed member forwarded to the player")
+			ts.mockPlayer.EXPECT().Send(gomock.Any()).DoAndReturn(func(payload string) (any, error) {
+				assert.NotContains(t, payload, "dp1_call_gz", "compressed member forwarded to the player")
 				return playerOkResponse(), nil
 			}).Times(1)
 			ts.mockStatusPoller.EXPECT().ForceRefresh().Times(1)

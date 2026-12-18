@@ -16,8 +16,7 @@ esac
 # Block until a display is physically connected before launching cage/Chromium.
 # On a headless boot there is no output for wlr-randr to configure and cage would
 # exit immediately; with chromium-kiosk.service Restart=always that turns into a
-# relaunch storm (and cdp-ready-check would also fire a restart on its 90s
-# timeout). sysfs DRM status is readable without a running compositor, unlike
+# relaunch storm. sysfs DRM status is readable without a running compositor, unlike
 # wlr-randr, so it is the correct probe here and matches the source
 # display-restore.sh watches. A monitor may be attached later on any connector,
 # so we wait indefinitely rather than time out.
@@ -26,9 +25,9 @@ esac
 # "unknown" reading must NOT fail open: FF1's amdgpu persistently reports it on
 # connectors with nothing attached, so the earlier "wait only while everything
 # reads disconnected" gate never engaged on real headless hardware — every boot
-# fell open into cage/Chromium with zero outputs, where CDP can never come up,
-# and cdp-ready-check's 90s timeout + Restart=always produced a permanent
-# restart storm (observed in the field as sustained high CPU temperature).
+# fell open into cage/Chromium with zero outputs, where the player could never
+# come up, and the old readiness check's 90s timeout + Restart=always produced
+# a permanent restart storm (observed in the field as sustained high CPU temperature).
 # Waiting on "unknown" is safe because attaching a real monitor raises HPD and
 # flips that connector to "connected", which the poll below observes; there is
 # no display that stays "unknown" while in use on this hardware.

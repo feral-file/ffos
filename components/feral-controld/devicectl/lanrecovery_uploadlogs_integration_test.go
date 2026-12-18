@@ -49,7 +49,7 @@ func TestLANRecovery_UploadLogsInProcess_PresignThenPut(t *testing.T) {
 	// Executor leaf seams. The executor's own OS reads (device_id / build
 	// descriptor) all miss, so device_id falls back to "FF1" and branch/version
 	// are empty — none of that gates the upload.
-	mockCDP := mocks.NewMockCDP(ctrl)
+	mockPlayer := mocks.NewMockPlayer(ctrl)
 	mockOS := mocks.NewMockOS(ctrl)
 	mockOS.EXPECT().ReadFile(gomock.Any()).Return(nil, os.ErrNotExist).AnyTimes()
 	mockOS.EXPECT().IsNotExist(gomock.Any()).Return(true).AnyTimes()
@@ -60,7 +60,7 @@ func TestLANRecovery_UploadLogsInProcess_PresignThenPut(t *testing.T) {
 	mockPoller := mocks.NewMockStatusPoller(ctrl)
 	panelDDC := ddc.New(mockExec, mockClock, logger)
 
-	executor := New(mocks.CommandSender{CDP: mockCDP}, mockDevSts, mockPoller, panelDDC,
+	executor := New(mocks.CommandSender{Player: mockPlayer}, mockDevSts, mockPoller, panelDDC,
 		wrapper.NewJSON(), mockOS, mockExec, mockMath, mockClock, logger,
 	).(*executor)
 

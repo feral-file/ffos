@@ -175,7 +175,6 @@ jobs:
 
           # Copy components directory with current checkout
           cp -r components /build/archiso-ff1/airootfs/home/feralfile/src/
-          rm -rf /build/archiso-ff1/airootfs/home/feralfile/src/components/player-wrapper-ui
 
       # The image's own pacman.conf is the profile's, copied before the build
       # repository below is added: a device must not be told about a

@@ -146,7 +146,7 @@ This workflow is intended for fast repository configuration validation. The imag
 
 - **Purpose**: Manages device connectivity and command routing, and owns the full device-setup domain merged from the former `feral-setupd` (SoftAP provisioning, captive portal, OTA gate, on-screen setup narration, claiming, factory reset, log upload, LAN hub)
 - **Language**: Go
-- **Dependencies**: WebSocket, HTTP, CDP, NetworkManager (`nmcli`)
+- **Dependencies**: WebSocket, HTTP, the native player socket (`playerlink`), NetworkManager (`nmcli`)
 
 #### 2. Monitoring Layer
 
@@ -156,7 +156,6 @@ This workflow is intended for fast repository configuration validation. The imag
 #### 3. UI Layer
 
 - **feral-display** renders artwork, title cards, and device UI.
-- **player-wrapper-ui** contains the legacy browser wrapper.
 
 `chromium-kiosk.service` starts `feral-display` under Cage through `users/feralfile/scripts/start-kiosk.sh`. CEF handles web artwork and libmpv handles standalone media. The player socket and persisted playback state keep their existing paths across upgrades.
 

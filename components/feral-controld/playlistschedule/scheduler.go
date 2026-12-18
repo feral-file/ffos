@@ -27,7 +27,7 @@ import (
 const displayAtMaxTick = 60 * time.Second
 
 // pushRetryBaseDelay/pushRetryMaxDelay bound the backoff used to resend a
-// cutover push that CDP rejected or failed to deliver. Capped at
+// cutover push that the player rejected or that failed to deliver. Capped at
 // displayAtMaxTick's granularity so a broken link cannot be hammered, while
 // still guaranteeing the cutover is retried instead of sticking silently.
 const (
@@ -56,8 +56,7 @@ type Scheduler interface {
 	// ownership back to a stable source.
 	PrepareWithSource(playlist *dp1.Playlist, source Source) *dp1.Playlist
 	// RecomputeNow re-filters the cached playlist and force-displays it to the
-	// player (now_display, not refresh). Used on timer fire, wake, CDP
-	// reconnect, and after a transient network refresh failure that still has
+	// player (now_display, not refresh). Used on timer fire, wake, and after a transient network refresh failure that still has
 	// a usable cache. Force-display is required so a displayAt cutover is not
 	// deferred until the current artwork finishes its duration. No-op when
 	// nothing is cached, or when a restart-restored source has not yet been
@@ -92,14 +91,14 @@ type Scheduler interface {
 	// previous cache is restored before releasing the lock because the player
 	// did not accept the transition.
 	ClearThenWithPlayerPush(fn func() bool)
-	// WithPlayerPush serializes CDP playlist updates against timer/wake
-	// recomputes. Display request and refresh paths must wrap their displayPlaylist CDP
+	// WithPlayerPush serializes player playlist updates against timer/wake
+	// recomputes. Display request and refresh paths must wrap their displayPlaylist
 	// send so a stale RecomputeNow cannot overwrite a newer display request mid-flight.
 	WithPlayerPush(fn func())
 	// SetPushObserver registers fn to run around every scheduler-owned push
-	// (timer cutover, wake, CDP reconnect, retry), under the player-push
+	// (timer cutover, wake, retry), under the player-push
 	// lock so it is ordered against display request/refresh sends: once with
-	// PushStarting just before the CDP send, and once with PushAccepted
+	// PushStarting just before the player send, and once with PushAccepted
 	// after a reply the player accepted (never after a rejection). The one
 	// consumer today is signature verification's active-verdict slot: it
 	// invalidates at PushStarting — the player may be showing the new
@@ -144,7 +143,7 @@ type Scheduler interface {
 	// newer scheduler-owned display request.
 	AuthorityToken() uint64
 	// Commit persists the scheduler state currently accepted by the player.
-	// Display request paths call it only after CDP returns ok so durable restart recovery
+	// Display request paths call it only after the player returns ok so durable restart recovery
 	// never leads the player-visible playlist.
 	Commit()
 	Snapshot() Snapshot
@@ -156,7 +155,7 @@ type Scheduler interface {
 	SetProjector(Projector)
 	// Stop latches shutdown and is not reversible: afterwards no recompute pass
 	// writes to the player and no new transition timer or push retry is armed.
-	// It returns without waiting for a CDP send that is already in flight; see
+	// It returns without waiting for a player send that is already in flight; see
 	// the scheduler's stopped field for that trade-off.
 	Stop()
 }
@@ -191,9 +190,9 @@ type LocationFunc func() *time.Location
 
 type scheduler struct {
 	mu sync.Mutex
-	// pushMu serializes player playlist CDP writes from RecomputeNow against
+	// pushMu serializes player playlist writes from RecomputeNow against
 	// display request/refresh sends wrapped in WithPlayerPush. Cache mutations under mu
-	// stay unlocked during CDP so Prepare latency is not gated on Chromium.
+	// stay unlocked during the send so Prepare latency is not gated on the player.
 	pushMu sync.Mutex
 
 	ctx    context.Context
@@ -214,7 +213,7 @@ type scheduler struct {
 	// snapshotted an older cache can drop its push after a newer display request wins.
 	generation uint64
 	// restoredPending marks a durable source loaded at startup but not yet
-	// refreshed into a full in-memory playlist. CDP reconnect/wake/timer paths
+	// refreshed into a full in-memory playlist. Wake/timer paths
 	// must not push until the refresher fetches the source and prepares a fresh
 	// playlist.
 	restoredPending bool
@@ -262,16 +261,16 @@ type scheduler struct {
 	// Canceling the timer contexts is not enough on its own: a timer or retry
 	// goroutine that already returned from SleepContext observes no context
 	// afterwards, so it must re-read this flag under mu — both at the top of
-	// recompute and again immediately before the CDP send.
+	// recompute and again immediately before the player send.
 	//
 	// Upheld: once Stop has latched, no further recompute pass writes to the
 	// player, no new timer or retry goroutine is armed, and a goroutine parked
 	// on pushMu drops its push on wake instead of sending.
 	//
 	// Deliberately NOT upheld: a push that already passed the pre-send gate may
-	// still begin its CDP send concurrently with Stop. Linearizing "Stop
+	// still begin its player send concurrently with Stop. Linearizing "Stop
 	// returned" against "send started" would require holding a lock across
-	// cdp.Send (bounded at 15s) while main.go force-exits after
+	// the player send while main.go force-exits after
 	// SHUTDOWN_TIMEOUT (2s) — blocking Stop there would convert one slow player
 	// write into a failed shutdown. That racing push is a correct cutover
 	// computed from a valid cache, so letting it land is the cheaper trade.
@@ -380,7 +379,7 @@ func (s *scheduler) Clear() {
 }
 
 // ClearThenWithPlayerPush clears under pushMu then runs fn before releasing,
-// so a paired replacement CDP send cannot race an in-flight RecomputeNow push.
+// so a paired replacement player send cannot race an in-flight RecomputeNow push.
 func (s *scheduler) ClearThenWithPlayerPush(fn func() bool) {
 	s.pushMu.Lock()
 	defer s.pushMu.Unlock()
@@ -431,7 +430,7 @@ func (s *scheduler) PrepareWithSource(playlist *dp1.Playlist, source Source) *dp
 	for _, item := range playlist.Items {
 		if item.DisplayAt != nil && !displayat.Parse(*item.DisplayAt, s.locFn()).IsValid() {
 			// Do not let an invalid scheduling value quietly remove an item from
-			// playback. Returning nil makes the display request/refresh fail before CDP sees
+			// playback. Returning nil makes the display request/refresh fail before the player sees
 			// a filtered (possibly empty) playlist.
 			s.logger.Warn("Rejecting playlist with invalid displayAt",
 				zap.String("itemID", item.ID), zap.String("displayAt", *item.DisplayAt))
@@ -478,8 +477,7 @@ func (s *scheduler) RecomputeNow(ctx context.Context) {
 func (s *scheduler) ResumePersisted(ctx context.Context) {
 	if s.resumePersisted(ctx) {
 		// A transient source outage must not restart the current artwork just
-		// because the cached active set is unchanged. Timers, wakes, and CDP
-		// reconnects still use RecomputeNow's force-display semantics.
+		// because the cached active set is unchanged. Timers and wakes still use RecomputeNow's force-display semantics.
 		s.recompute(ctx, false)
 	}
 }
@@ -506,7 +504,7 @@ func (s *scheduler) recompute(ctx context.Context, force bool) {
 	}
 	// Hold pushMu for the whole read+push loop so a cast/refresh
 	// WithPlayerPush cannot interleave mid-update. If Prepare bumps generation
-	// during CDP Send, loop once more and push the newer active set before
+	// during the player send, loop once more and push the newer active set before
 	// releasing — avoiding a stale playlist stuck on screen.
 	s.pushMu.Lock()
 	defer s.pushMu.Unlock()
@@ -825,8 +823,8 @@ func (s *scheduler) waitAndFire(timerCtx context.Context, wait time.Duration) {
 // exact moment a cutover push is being attempted), armTimerLocked installs no
 // timer at all. Without an independent retry, a failed final-boundary push
 // would leave the player on the pre-cutover active set until an unrelated
-// wake, CDP reconnect, or new Prepare happened to trigger a recompute.
-// Bounded exponential backoff avoids hammering CDP while it or the player is
+// wake or new Prepare happened to trigger a recompute.
+// Bounded exponential backoff avoids hammering the player while it is
 // unhealthy; giving up after pushRetryMaxAttempts still leaves those other
 // triggers as a backstop.
 func (s *scheduler) armPushRetryLocked() {
@@ -869,10 +867,10 @@ func (s *scheduler) waitAndRetryPush(timerCtx context.Context, wait time.Duratio
 
 func (s *scheduler) push(ctx context.Context, playlist *dp1.Playlist, source Source) error {
 	if s.player == nil {
-		return fmt.Errorf("cdp not configured")
+		return fmt.Errorf("player not configured")
 	}
 	if !s.player.Ready(ctx) {
-		return fmt.Errorf("cdp not connected")
+		return fmt.Errorf("player not ready")
 	}
 
 	// Re-apply the CURRENT content policy. The router filtered this document
@@ -947,7 +945,7 @@ func (s *scheduler) push(ctx context.Context, playlist *dp1.Playlist, source Sou
 	}
 	result, err := s.player.Send(ctx, command)
 	if err != nil {
-		return fmt.Errorf("send displayAt playlist to CDP: %w", err)
+		return fmt.Errorf("send displayAt playlist to player: %w", err)
 	}
 	if !playerresponse.OK(result) {
 		return fmt.Errorf("player rejected displayAt playlist")
@@ -963,7 +961,7 @@ func (s *scheduler) push(ctx context.Context, playlist *dp1.Playlist, source Sou
 type PushPhase int
 
 const (
-	// PushStarting: the CDP send is about to go out; the player may show the
+	// PushStarting: the player send is about to go out; the player may show the
 	// new cohort from this moment on.
 	PushStarting PushPhase = iota
 	// PushAccepted: the player accepted the push.

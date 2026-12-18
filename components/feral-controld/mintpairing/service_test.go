@@ -562,7 +562,7 @@ func TestRevokeTopicSessions_RetiredRelayerIsNothingToRevoke(t *testing.T) {
 	_, err := creator.ListEphemeralSessionIDs(context.Background(), "topic-1")
 	require.ErrorIs(t, err, errRelayerSessionsRetired)
 
-	s := newService(Options{}, nil, creator, nil, mocks.CommandSender{CDP: nil}, wrapper.NewJSON(), zap.NewNop()).(*service)
+	s := newService(Options{}, nil, creator, nil, mocks.CommandSender{Player: nil}, wrapper.NewJSON(), zap.NewNop()).(*service)
 	revoked, err := s.RevokeTopicSessions(context.Background(), "topic-1")
 	require.NoError(t, err)
 	assert.Zero(t, revoked)
@@ -624,12 +624,12 @@ func TestHandleStartPairingSession_StartsWithDeviceConfig(t *testing.T) {
 	state.GetState().Relayer.TopicID = "topic-1"
 
 	starter := &fakeBrokerStarter{channel: &fakeBrokerChannel{pairingCode: "PAIR-123"}}
-	cdpClient := &fakeCDP{}
+	playerFake := &fakePlayer{}
 	s := newService(
 		OptionsFromConfig(&config.MintPairingConfig{Enabled: true, BrokerBaseURL: "https://broker.example"}, ""),
 		starter,
 		nil,
-		nil, mocks.CommandSender{CDP: cdpClient},
+		nil, mocks.CommandSender{Player: playerFake},
 		wrapper.NewJSON(),
 		zap.NewNop(),
 	).(*service)
@@ -643,7 +643,7 @@ func TestHandleStartPairingSession_StartsWithDeviceConfig(t *testing.T) {
 	assert.True(t, resp.OK)
 	assert.Equal(t, "started", resp.Status)
 	assert.Equal(t, 1, starter.StartCount())
-	assertEventuallyDisplayObserved(t, cdpClient, "pairing_code", "PAIR-123", "")
+	assertEventuallyDisplayObserved(t, playerFake, "pairing_code", "PAIR-123", "")
 }
 
 func TestHandleStartPairingSession_ReturnsCommandErrorForBrokerStartFailure(t *testing.T) {
@@ -654,7 +654,7 @@ func TestHandleStartPairingSession_ReturnsCommandErrorForBrokerStartFailure(t *t
 		Options{Enabled: true, BrokerBaseURL: "https://broker.example"},
 		&fakeBrokerStarter{err: errors.New("broker down")},
 		nil,
-		nil, mocks.CommandSender{CDP: &fakeCDP{}},
+		nil, mocks.CommandSender{Player: &fakePlayer{}},
 		wrapper.NewJSON(),
 		zap.NewNop(),
 	).(*service)
@@ -687,7 +687,7 @@ func TestHandleStartPairingSession_BrokerStartFailureCarriesTheBrokerAnswer(t *t
 			s := newService(
 				Options{Enabled: true, BrokerBaseURL: "https://broker.example"},
 				&fakeBrokerStarter{err: tc.err},
-				nil, nil, mocks.CommandSender{CDP: &fakeCDP{}}, wrapper.NewJSON(), zap.NewNop(),
+				nil, nil, mocks.CommandSender{Player: &fakePlayer{}}, wrapper.NewJSON(), zap.NewNop(),
 			).(*service)
 
 			result, err := s.HandleStartPairingSession(context.Background(), nil)
@@ -714,7 +714,7 @@ func TestHandleStartPairingSession_ReturnsCommandErrorForDisplayFailure(t *testi
 		Options{Enabled: true, BrokerBaseURL: "https://broker.example", IdleTTL: time.Minute},
 		&fakeBrokerStarter{channel: ch},
 		nil,
-		nil, mocks.CommandSender{CDP: &fakeCDP{err: errors.New("cdp down")}},
+		nil, mocks.CommandSender{Player: &fakePlayer{err: errors.New("player down")}},
 		wrapper.NewJSON(),
 		zap.NewNop(),
 	).(*service)
@@ -741,7 +741,7 @@ func TestHandleStartPairingSession_ReturnsCommandErrorForDisplayFailure(t *testi
 // handler as "send nothing" (they only special-case four unrelated typed
 // errors), so the already-built commandError("display_unavailable", ...)
 // result was silently dropped instead of reaching the owner. Reachable
-// without any CDP timing: HandleClosePairingSession clears s.active via
+// without any player timing: HandleClosePairingSession clears s.active via
 // cancelActivePairing, which takes no startMu, so an ordinary close can land
 // between the redisplay branch's own currentActive() read and its live()
 // check inside the controller's decision. This drives many rounds of a
@@ -760,7 +760,7 @@ func TestHandleStartPairingSession_NeverLeaksABenignRejectionError(t *testing.T)
 		Options{Enabled: true, BrokerBaseURL: "https://broker.example", IdleTTL: time.Minute},
 		&fakeBrokerStarter{channel: ch},
 		nil,
-		nil, mocks.CommandSender{CDP: &fakeCDP{}},
+		nil, mocks.CommandSender{Player: &fakePlayer{}},
 		wrapper.NewJSON(),
 		zap.NewNop(),
 	).(*service)
@@ -804,7 +804,7 @@ func TestHandleStartPairingSession_ReturnsCommandErrorForApplicationDisplayFailu
 		Options{Enabled: true, BrokerBaseURL: "https://broker.example", IdleTTL: time.Minute},
 		&fakeBrokerStarter{channel: ch},
 		nil,
-		nil, mocks.CommandSender{CDP: &fakeCDP{appResponse: map[string]any{"ok": false, "error": "overlay unavailable"}}},
+		nil, mocks.CommandSender{Player: &fakePlayer{appResponse: map[string]any{"ok": false, "error": "overlay unavailable"}}},
 		wrapper.NewJSON(),
 		zap.NewNop(),
 	).(*service)
@@ -826,7 +826,7 @@ func TestHandleStartPairingSession_ReturnsCommandErrorForActiveRedisplayFailure(
 		Options{Enabled: true, BrokerBaseURL: "https://broker.example"},
 		&fakeBrokerStarter{channel: ch},
 		nil,
-		nil, mocks.CommandSender{CDP: &fakeCDP{err: errors.New("cdp down")}},
+		nil, mocks.CommandSender{Player: &fakePlayer{err: errors.New("player down")}},
 		wrapper.NewJSON(),
 		zap.NewNop(),
 	).(*service)
@@ -855,7 +855,7 @@ func TestHandleClosePairingSession_CancelsActivePairingAndClosesChannel(t *testi
 		expiresAt:   time.Now().Add(time.Minute),
 		closed:      make(chan struct{}, 1),
 	}
-	cdpClient := &fakeCDP{}
+	playerFake := &fakePlayer{}
 	s := newService(
 		Options{
 			Enabled:       true,
@@ -864,7 +864,7 @@ func TestHandleClosePairingSession_CancelsActivePairingAndClosesChannel(t *testi
 		},
 		&fakeBrokerStarter{channel: ch},
 		nil,
-		nil, mocks.CommandSender{CDP: cdpClient},
+		nil, mocks.CommandSender{Player: playerFake},
 		wrapper.NewJSON(),
 		zap.NewNop(),
 	).(*service)
@@ -874,7 +874,7 @@ func TestHandleClosePairingSession_CancelsActivePairingAndClosesChannel(t *testi
 	result, err := s.HandleStartPairingSession(context.Background(), nil)
 	require.NoError(t, err)
 	assert.True(t, result.(startPairingResponse).OK)
-	assertEventuallyDisplayObserved(t, cdpClient, "pairing_code", "PAIR-123", "")
+	assertEventuallyDisplayObserved(t, playerFake, "pairing_code", "PAIR-123", "")
 
 	result, err = s.HandleClosePairingSession(context.Background(), nil)
 	require.NoError(t, err)
@@ -888,7 +888,7 @@ func TestHandleClosePairingSession_CancelsActivePairingAndClosesChannel(t *testi
 	case <-time.After(time.Second):
 		t.Fatal("expected close command to close the broker channel")
 	}
-	assertEventuallyDisplayObserved(t, cdpClient, "hidden", "", "")
+	assertEventuallyDisplayObserved(t, playerFake, "hidden", "", "")
 
 	s.mu.Lock()
 	assert.Nil(t, s.active)
@@ -908,7 +908,7 @@ func TestDisplayActive_TracksLiveOverlayOwnership(t *testing.T) {
 		expiresAt:   time.Now().Add(time.Minute),
 		closed:      make(chan struct{}, 1),
 	}
-	cdpClient := &fakeCDP{}
+	playerFake := &fakePlayer{}
 	s := newService(
 		Options{
 			Enabled:       true,
@@ -917,7 +917,7 @@ func TestDisplayActive_TracksLiveOverlayOwnership(t *testing.T) {
 		},
 		&fakeBrokerStarter{channel: ch},
 		nil,
-		nil, mocks.CommandSender{CDP: cdpClient},
+		nil, mocks.CommandSender{Player: playerFake},
 		wrapper.NewJSON(),
 		zap.NewNop(),
 	).(*service)
@@ -929,12 +929,12 @@ func TestDisplayActive_TracksLiveOverlayOwnership(t *testing.T) {
 	result, err := s.HandleStartPairingSession(context.Background(), nil)
 	require.NoError(t, err)
 	assert.True(t, result.(startPairingResponse).OK)
-	assertEventuallyDisplayObserved(t, cdpClient, "pairing_code", "PAIR-123", "")
+	assertEventuallyDisplayObserved(t, playerFake, "pairing_code", "PAIR-123", "")
 	assert.True(t, s.DisplayActive(), "the pairing code overlay is live")
 
 	_, err = s.HandleClosePairingSession(context.Background(), nil)
 	require.NoError(t, err)
-	assertEventuallyDisplayObserved(t, cdpClient, "hidden", "", "")
+	assertEventuallyDisplayObserved(t, playerFake, "hidden", "", "")
 	assert.False(t, s.DisplayActive(), "the overlay was released on close")
 }
 
@@ -955,7 +955,7 @@ func TestOverlayStatus_ReportsPairingCodeChannelAndExpiry(t *testing.T) {
 		expiresAt:   expiresAt,
 		closed:      make(chan struct{}, 1),
 	}
-	cdpClient := &fakeCDP{}
+	playerFake := &fakePlayer{}
 	s := newService(
 		Options{
 			Enabled:       true,
@@ -964,7 +964,7 @@ func TestOverlayStatus_ReportsPairingCodeChannelAndExpiry(t *testing.T) {
 		},
 		&fakeBrokerStarter{channel: ch},
 		nil,
-		nil, mocks.CommandSender{CDP: cdpClient},
+		nil, mocks.CommandSender{Player: playerFake},
 		wrapper.NewJSON(),
 		zap.NewNop(),
 	).(*service)
@@ -976,7 +976,7 @@ func TestOverlayStatus_ReportsPairingCodeChannelAndExpiry(t *testing.T) {
 	result, err := s.HandleStartPairingSession(context.Background(), nil)
 	require.NoError(t, err)
 	assert.True(t, result.(startPairingResponse).OK)
-	assertEventuallyDisplayObserved(t, cdpClient, "pairing_code", "PAIR-123", "")
+	assertEventuallyDisplayObserved(t, playerFake, "pairing_code", "PAIR-123", "")
 
 	got := s.OverlayStatus()
 	assert.True(t, got.Showing)
@@ -987,7 +987,7 @@ func TestOverlayStatus_ReportsPairingCodeChannelAndExpiry(t *testing.T) {
 
 	_, err = s.HandleClosePairingSession(context.Background(), nil)
 	require.NoError(t, err)
-	assertEventuallyDisplayObserved(t, cdpClient, "hidden", "", "")
+	assertEventuallyDisplayObserved(t, playerFake, "hidden", "", "")
 	assert.Equal(t, OverlayStatus{}, s.OverlayStatus(), "the overlay was released on close")
 }
 
@@ -1001,12 +1001,12 @@ func TestOverlayStatus_OmitsPairingCodeOutsidePairingCodeState(t *testing.T) {
 		phase:       activePairingPhasePairingCode,
 		cancel:      func() {},
 	}
-	cdpClient := &fakeCDP{}
+	playerFake := &fakePlayer{}
 	s := newService(
 		Options{},
 		nil,
 		nil,
-		nil, mocks.CommandSender{CDP: cdpClient},
+		nil, mocks.CommandSender{Player: playerFake},
 		wrapper.NewJSON(),
 		zap.NewNop(),
 	).(*service)
@@ -1036,12 +1036,12 @@ func TestOverlayStatus_OmitsPairingCodeInCreatingTokenState(t *testing.T) {
 		phase:       activePairingPhasePairingCode,
 		cancel:      func() {},
 	}
-	cdpClient := &fakeCDP{}
+	playerFake := &fakePlayer{}
 	s := newService(
 		Options{},
 		nil,
 		nil,
-		nil, mocks.CommandSender{CDP: cdpClient},
+		nil, mocks.CommandSender{Player: playerFake},
 		wrapper.NewJSON(),
 		zap.NewNop(),
 	).(*service)
@@ -1066,7 +1066,7 @@ func TestHandleClosePairingSession_ReturnsNotStartedWithoutActivePairing(t *test
 		Options{Enabled: true},
 		nil,
 		nil,
-		nil, mocks.CommandSender{CDP: &fakeCDP{}},
+		nil, mocks.CommandSender{Player: &fakePlayer{}},
 		wrapper.NewJSON(),
 		zap.NewNop(),
 	).(*service)
@@ -1092,7 +1092,7 @@ func TestHandleStartPairingSession_DisplaysCodeAndCachesTerminalDecision(t *test
 		},
 	}
 	relayerClient := &fakeRelayer{sent: make(chan relayer.Response, 4)}
-	cdpClient := &fakeCDP{}
+	playerFake := &fakePlayer{}
 	starter := &fakeBrokerStarter{channel: ch}
 	s := newService(
 		Options{
@@ -1104,7 +1104,7 @@ func TestHandleStartPairingSession_DisplaysCodeAndCachesTerminalDecision(t *test
 		},
 		starter,
 		fakeSessionCreator{},
-		relayerClient, mocks.CommandSender{CDP: cdpClient},
+		relayerClient, mocks.CommandSender{Player: playerFake},
 		wrapper.NewJSON(),
 		zap.NewNop(),
 	).(*service)
@@ -1118,13 +1118,13 @@ func TestHandleStartPairingSession_DisplaysCodeAndCachesTerminalDecision(t *test
 	assert.Equal(t, "started", startResp.Status)
 	assert.Equal(t, "PAIR-123", startResp.PairingCode)
 	assert.True(t, starter.ReceivedOptions().ShortCodeRequested)
-	assertEventuallyDisplayObserved(t, cdpClient, "pairing_code", "PAIR-123", "")
+	assertEventuallyDisplayObserved(t, playerFake, "pairing_code", "PAIR-123", "")
 
 	approval := <-relayerClient.sent
 	assertRelayerNotification(t, approval, relayer.NOTIFICATION_TYPE_MINT_PAIRING_APPROVAL_REQUEST)
 	approvalMessage := approval.Message.(map[string]any)
 	approvalID := approvalMessage["approvalRequestID"].(string)
-	assertEventuallyDisplayObserved(t, cdpClient, "request_received", "", "Chrome")
+	assertEventuallyDisplayObserved(t, playerFake, "request_received", "", "Chrome")
 
 	result, err = s.HandleStartPairingSession(context.Background(), nil)
 	require.NoError(t, err)
@@ -1134,8 +1134,8 @@ func TestHandleStartPairingSession_DisplaysCodeAndCachesTerminalDecision(t *test
 	assert.Empty(t, pendingResp.PairingCode)
 	assert.Equal(t, "ch_1", pendingResp.ChannelID)
 	assert.Equal(t, 1, starter.StartCount())
-	assert.Equal(t, 1, countDisplayRequests(cdpClient, "pairing_code", "PAIR-123", ""))
-	assertLastDisplay(t, cdpClient, "request_received", "", "Chrome")
+	assert.Equal(t, 1, countDisplayRequests(playerFake, "pairing_code", "PAIR-123", ""))
+	assertLastDisplay(t, playerFake, "request_received", "", "Chrome")
 
 	decisionArgs := validDecisionArgs(approvalID, "topic-1", "ch_1", "msg_1")
 	result, err = s.HandleApprovalDecision(context.Background(), decisionArgs)
@@ -1146,8 +1146,8 @@ func TestHandleStartPairingSession_DisplaysCodeAndCachesTerminalDecision(t *test
 	assertRelayerNotification(t, outcome, relayer.NOTIFICATION_TYPE_MINT_PAIRING_APPROVAL_OUTCOME)
 	assert.Equal(t, 1, ch.successCount)
 	assert.Equal(t, 0, ch.closeCount, "terminal success must remain pollable for the browser")
-	assertEventuallyDisplayObserved(t, cdpClient, "creating_token", "", "Chrome")
-	assertEventuallyDisplayObserved(t, cdpClient, "hidden", "", "")
+	assertEventuallyDisplayObserved(t, playerFake, "creating_token", "", "Chrome")
+	assertEventuallyDisplayObserved(t, playerFake, "hidden", "", "")
 
 	result, err = s.HandleApprovalDecision(context.Background(), decisionArgs)
 	require.NoError(t, err)
@@ -1169,7 +1169,7 @@ func TestWaitForBrowserAndApproval_RestoresDisplayAfterControllerRejection(t *te
 		},
 	}
 	relayerClient := &fakeRelayer{sent: make(chan relayer.Response, 4)}
-	cdpClient := &fakeCDP{}
+	playerFake := &fakePlayer{}
 	s := newService(
 		Options{
 			Enabled:         true,
@@ -1180,7 +1180,7 @@ func TestWaitForBrowserAndApproval_RestoresDisplayAfterControllerRejection(t *te
 		},
 		&fakeBrokerStarter{channel: ch},
 		fakeSessionCreator{},
-		relayerClient, mocks.CommandSender{CDP: cdpClient},
+		relayerClient, mocks.CommandSender{Player: playerFake},
 		wrapper.NewJSON(),
 		zap.NewNop(),
 	).(*service)
@@ -1216,7 +1216,7 @@ func TestWaitForBrowserAndApproval_RestoresDisplayAfterControllerRejection(t *te
 	outcome := <-relayerClient.sent
 	assertRelayerNotification(t, outcome, relayer.NOTIFICATION_TYPE_MINT_PAIRING_APPROVAL_OUTCOME)
 	assert.Equal(t, "rejected", outcome.Message.(map[string]any)["status"])
-	assertEventuallyDisplayObserved(t, cdpClient, "hidden", "", "")
+	assertEventuallyDisplayObserved(t, playerFake, "hidden", "", "")
 }
 
 func TestHandleStartPairingSession_ApprovalRequestDisclosesEffectiveTTL(t *testing.T) {
@@ -1263,7 +1263,7 @@ func TestHandleStartPairingSession_ApprovalRequestDisclosesEffectiveTTL(t *testi
 				},
 				&fakeBrokerStarter{channel: ch},
 				fakeSessionCreator{},
-				relayerClient, mocks.CommandSender{CDP: &fakeCDP{}},
+				relayerClient, mocks.CommandSender{Player: &fakePlayer{}},
 				wrapper.NewJSON(),
 				zap.NewNop(),
 			).(*service)
@@ -1300,7 +1300,7 @@ func TestWaitForBrowserAndApproval_SendsApprovalExpiredAfterSessionDeadline(t *t
 		},
 	}
 	relayerClient := &fakeRelayer{sent: make(chan relayer.Response, 4)}
-	cdpClient := &fakeCDP{}
+	playerFake := &fakePlayer{}
 	s := newService(
 		Options{
 			Enabled:         true,
@@ -1311,7 +1311,7 @@ func TestWaitForBrowserAndApproval_SendsApprovalExpiredAfterSessionDeadline(t *t
 		},
 		&fakeBrokerStarter{channel: ch},
 		fakeSessionCreator{},
-		relayerClient, mocks.CommandSender{CDP: cdpClient},
+		relayerClient, mocks.CommandSender{Player: playerFake},
 		wrapper.NewJSON(),
 		zap.NewNop(),
 	).(*service)
@@ -1340,7 +1340,7 @@ func TestWaitForBrowserAndApproval_SendsApprovalExpiredAfterSessionDeadline(t *t
 	outcome := <-relayerClient.sent
 	assertRelayerNotification(t, outcome, relayer.NOTIFICATION_TYPE_MINT_PAIRING_APPROVAL_OUTCOME)
 	assert.Equal(t, "expired", outcome.Message.(map[string]any)["status"])
-	assertEventuallyDisplayObserved(t, cdpClient, "hidden", "", "")
+	assertEventuallyDisplayObserved(t, playerFake, "hidden", "", "")
 }
 
 func TestWaitForBrowserAndApproval_RefreshesCodeAfterPairingExpiryBeforeJoin(t *testing.T) {
@@ -1359,7 +1359,7 @@ func TestWaitForBrowserAndApproval_RefreshesCodeAfterPairingExpiryBeforeJoin(t *
 		expiresAt:   time.Now().Add(time.Minute),
 	}
 	starter := &fakeBrokerStarter{channels: []brokerChannel{oldChannel, newChannel}}
-	cdpClient := &fakeCDP{}
+	playerFake := &fakePlayer{}
 	s := newService(
 		Options{
 			Enabled:       true,
@@ -1368,7 +1368,7 @@ func TestWaitForBrowserAndApproval_RefreshesCodeAfterPairingExpiryBeforeJoin(t *
 		},
 		starter,
 		nil,
-		nil, mocks.CommandSender{CDP: cdpClient},
+		nil, mocks.CommandSender{Player: playerFake},
 		wrapper.NewJSON(),
 		zap.NewNop(),
 	).(*service)
@@ -1378,7 +1378,7 @@ func TestWaitForBrowserAndApproval_RefreshesCodeAfterPairingExpiryBeforeJoin(t *
 	result, err := s.HandleStartPairingSession(context.Background(), nil)
 	require.NoError(t, err)
 	assert.True(t, result.(startPairingResponse).OK)
-	assertEventuallyDisplayObserved(t, cdpClient, "pairing_code", "PAIR-OLD", "")
+	assertEventuallyDisplayObserved(t, playerFake, "pairing_code", "PAIR-OLD", "")
 
 	select {
 	case <-oldChannel.closed:
@@ -1389,7 +1389,7 @@ func TestWaitForBrowserAndApproval_RefreshesCodeAfterPairingExpiryBeforeJoin(t *
 	require.Eventually(t, func() bool {
 		return starter.StartCount() == 2
 	}, time.Second, 10*time.Millisecond)
-	assertEventuallyDisplayObserved(t, cdpClient, "pairing_code", "PAIR-NEW", "")
+	assertEventuallyDisplayObserved(t, playerFake, "pairing_code", "PAIR-NEW", "")
 
 	// HandleStartPairingSession displays the new code BEFORE publishing
 	// s.active, so "PAIR-NEW observed" does not imply the refreshed session is
@@ -1409,7 +1409,7 @@ func TestWaitForBrowserAndApproval_RefreshesCodeAfterPairingExpiryBeforeJoin(t *
 // newDeviceExpiryTestService is the device-initiated service the expiry tests
 // below share: starter hands out the pairing's channel and then a spare one,
 // so a refresh shows up as a second start.
-func newDeviceExpiryTestService(starter *fakeBrokerStarter, relayerClient *fakeRelayer, cdpClient *fakeCDP, pollInterval time.Duration) *service {
+func newDeviceExpiryTestService(starter *fakeBrokerStarter, relayerClient *fakeRelayer, playerFake *fakePlayer, pollInterval time.Duration) *service {
 	return newService(
 		Options{
 			Enabled:         true,
@@ -1421,7 +1421,7 @@ func newDeviceExpiryTestService(starter *fakeBrokerStarter, relayerClient *fakeR
 		starter,
 		fakeSessionCreator{},
 		relayerClient,
-		mocks.CommandSender{CDP: cdpClient},
+		mocks.CommandSender{Player: playerFake},
 		wrapper.NewJSON(),
 		zap.NewNop(),
 	).(*service)
@@ -1457,7 +1457,7 @@ func TestWaitForBrowserAndApproval_DeviceCodeFollowsTheBrokerExpiryOnceABrowserJ
 	}
 	starter := &fakeBrokerStarter{channels: []brokerChannel{ch, &fakeBrokerChannel{channelID: "ch_spare", pairingCode: "PAIR-SPARE"}}}
 	relayerClient := &fakeRelayer{sent: make(chan relayer.Response, 4)}
-	s := newDeviceExpiryTestService(starter, relayerClient, &fakeCDP{}, time.Millisecond)
+	s := newDeviceExpiryTestService(starter, relayerClient, &fakePlayer{}, time.Millisecond)
 	s.Start(context.Background())
 	defer s.Stop()
 
@@ -1499,7 +1499,7 @@ func TestHandleStartPairingSession_StartReplyDoesNotRaceTheFirstExtension(t *tes
 		request:      &minter.MintRequest{ChannelID: "ch_code", MessageID: "msg_1", Origin: "https://gallery.example"},
 	}
 	relayerClient := &fakeRelayer{sent: make(chan relayer.Response, 4)}
-	s := newDeviceExpiryTestService(&fakeBrokerStarter{channel: ch}, relayerClient, &fakeCDP{}, time.Millisecond)
+	s := newDeviceExpiryTestService(&fakeBrokerStarter{channel: ch}, relayerClient, &fakePlayer{}, time.Millisecond)
 	s.Start(context.Background())
 	defer s.Stop()
 
@@ -1533,7 +1533,7 @@ func TestWaitForBrowserAndApproval_ConfirmsExpiryWithTheBrokerBeforeRefreshing(t
 	}
 	starter := &fakeBrokerStarter{channels: []brokerChannel{ch, &fakeBrokerChannel{channelID: "ch_spare", pairingCode: "PAIR-SPARE"}}}
 	relayerClient := &fakeRelayer{sent: make(chan relayer.Response, 4)}
-	s := newDeviceExpiryTestService(starter, relayerClient, &fakeCDP{}, time.Hour)
+	s := newDeviceExpiryTestService(starter, relayerClient, &fakePlayer{}, time.Hour)
 	s.Start(context.Background())
 	defer s.Stop()
 
@@ -1577,8 +1577,8 @@ func TestWaitForBrowserAndApproval_RefreshesWhenTheConfirmingPollFindsTheChannel
 			}
 			newChannel := &fakeBrokerChannel{channelID: "ch_new", pairingCode: "PAIR-NEW", expiresAt: time.Now().Add(time.Minute)}
 			starter := &fakeBrokerStarter{channels: []brokerChannel{oldChannel, newChannel}}
-			cdpClient := &fakeCDP{}
-			s := newDeviceExpiryTestService(starter, nil, cdpClient, time.Millisecond)
+			playerFake := &fakePlayer{}
+			s := newDeviceExpiryTestService(starter, nil, playerFake, time.Millisecond)
 			s.Start(context.Background())
 			defer s.Stop()
 
@@ -1587,7 +1587,7 @@ func TestWaitForBrowserAndApproval_RefreshesWhenTheConfirmingPollFindsTheChannel
 			require.True(t, result.(startPairingResponse).OK)
 
 			require.Eventually(t, func() bool { return starter.StartCount() == 2 }, time.Second, 5*time.Millisecond)
-			assertEventuallyDisplayObserved(t, cdpClient, "pairing_code", "PAIR-NEW", "")
+			assertEventuallyDisplayObserved(t, playerFake, "pairing_code", "PAIR-NEW", "")
 			// Wait for the refresh to publish, so its goroutine is done with
 			// shared state before the deferred reset runs.
 			require.Eventually(t, func() bool {
@@ -1623,8 +1623,8 @@ func TestOverlayStatus_DuringTheConfirmingPollDoesNotEndTheSession(t *testing.T)
 	}
 	newChannel := &fakeBrokerChannel{channelID: "ch_new", pairingCode: "PAIR-NEW", expiresAt: time.Now().Add(time.Minute)}
 	starter := &fakeBrokerStarter{channels: []brokerChannel{oldChannel, newChannel}}
-	cdpClient := &fakeCDP{}
-	s := newDeviceExpiryTestService(starter, nil, cdpClient, time.Hour)
+	playerFake := &fakePlayer{}
+	s := newDeviceExpiryTestService(starter, nil, playerFake, time.Hour)
 	s.Start(context.Background())
 	defer s.Stop()
 
@@ -1656,7 +1656,7 @@ func TestOverlayStatus_DuringTheConfirmingPollDoesNotEndTheSession(t *testing.T)
 // after that decision has already happened — a strict happens-before within
 // one goroutine, not a scheduling race, which is what actually closes F-race
 // (TestWaitForBrowserAndApproval_RefreshesCodeAfterPairingExpiryBeforeJoin
-// above is the same guarantee's end-to-end proof). What a slow CDP send could
+// above is the same guarantee's end-to-end proof). What a slow player send could
 // still break is the refresh waiting on that unrelated DELIVERY; this test
 // holds the old session's hide delivery open well past the point the new code
 // must already be showing, so a future change that makes the refresh wait on
@@ -1676,10 +1676,10 @@ func TestWaitForBrowserAndApproval_RefreshSucceedsEvenWhenTheExpiredHideIsSlow(t
 		expiresAt:   time.Now().Add(time.Minute),
 	}
 	starter := &fakeBrokerStarter{channels: []brokerChannel{oldChannel, newChannel}}
-	cdpClient := &fakeCDP{}
-	cdpClient.onDisplay = func(state string) {
+	playerFake := &fakePlayer{}
+	playerFake.onDisplay = func(state string) {
 		if state == "hidden" {
-			// Simulate a slow CDP send for the expiring session's clear — long
+			// Simulate a slow player send for the expiring session's clear — long
 			// enough that, under the old async-hide design, the refresh's
 			// Automatic show would reach the controller's lock first and be
 			// rejected.
@@ -1694,7 +1694,7 @@ func TestWaitForBrowserAndApproval_RefreshSucceedsEvenWhenTheExpiredHideIsSlow(t
 		},
 		starter,
 		nil,
-		nil, mocks.CommandSender{CDP: cdpClient},
+		nil, mocks.CommandSender{Player: playerFake},
 		wrapper.NewJSON(),
 		zap.NewNop(),
 	).(*service)
@@ -1704,14 +1704,14 @@ func TestWaitForBrowserAndApproval_RefreshSucceedsEvenWhenTheExpiredHideIsSlow(t
 	result, err := s.HandleStartPairingSession(context.Background(), nil)
 	require.NoError(t, err)
 	assert.True(t, result.(startPairingResponse).OK)
-	assertEventuallyDisplayObserved(t, cdpClient, "pairing_code", "PAIR-OLD", "")
+	assertEventuallyDisplayObserved(t, playerFake, "pairing_code", "PAIR-OLD", "")
 
 	// The new code must show up well inside the slow hide's own 300ms send —
 	// its decision does not wait on that delivery.
 	assert.Eventually(t, func() bool {
 		return starter.StartCount() == 2
 	}, 250*time.Millisecond, 5*time.Millisecond, "the refresh must not wait on the slow hide delivery")
-	assertEventuallyDisplayObserved(t, cdpClient, "pairing_code", "PAIR-NEW", "")
+	assertEventuallyDisplayObserved(t, playerFake, "pairing_code", "PAIR-NEW", "")
 	// The code is displayed before the refresh publishes it; wait for that,
 	// so the refresh goroutine is done with shared state before the deferred
 	// reset runs (a -race report otherwise).
@@ -1746,7 +1746,7 @@ func TestHandleStartPairingSession_StaleExpiredCleanupDoesNotOverwriteReplacemen
 		pairingCode: "PAIR-NEW",
 		expiresAt:   time.Now().Add(time.Minute),
 	}
-	cdpClient := &fakeCDP{}
+	playerFake := &fakePlayer{}
 	s := newService(
 		Options{
 			Enabled:         true,
@@ -1757,7 +1757,7 @@ func TestHandleStartPairingSession_StaleExpiredCleanupDoesNotOverwriteReplacemen
 		},
 		&fakeBrokerStarter{channels: []brokerChannel{oldChannel, newChannel}},
 		fakeSessionCreator{},
-		&fakeRelayer{sent: make(chan relayer.Response, 4)}, mocks.CommandSender{CDP: cdpClient},
+		&fakeRelayer{sent: make(chan relayer.Response, 4)}, mocks.CommandSender{Player: playerFake},
 		wrapper.NewJSON(),
 		zap.NewNop(),
 	).(*service)
@@ -1767,7 +1767,7 @@ func TestHandleStartPairingSession_StaleExpiredCleanupDoesNotOverwriteReplacemen
 	result, err := s.HandleStartPairingSession(context.Background(), nil)
 	require.NoError(t, err)
 	assert.True(t, result.(startPairingResponse).OK)
-	assertEventuallyDisplayObserved(t, cdpClient, "pairing_code", "PAIR-OLD", "")
+	assertEventuallyDisplayObserved(t, playerFake, "pairing_code", "PAIR-OLD", "")
 
 	s.mu.Lock()
 	oldActive := s.active
@@ -1786,7 +1786,7 @@ func TestHandleStartPairingSession_StaleExpiredCleanupDoesNotOverwriteReplacemen
 	assert.True(t, newStart.OK)
 	assert.Equal(t, "started", newStart.Status)
 	assert.Equal(t, "PAIR-NEW", newStart.PairingCode)
-	assertEventuallyDisplayObserved(t, cdpClient, "pairing_code", "PAIR-NEW", "")
+	assertEventuallyDisplayObserved(t, playerFake, "pairing_code", "PAIR-NEW", "")
 
 	close(releaseRejection)
 	select {
@@ -1795,7 +1795,7 @@ func TestHandleStartPairingSession_StaleExpiredCleanupDoesNotOverwriteReplacemen
 		t.Fatal("expected old session cleanup to finish")
 	}
 
-	assertLastDisplay(t, cdpClient, "pairing_code", "PAIR-NEW", "")
+	assertLastDisplay(t, playerFake, "pairing_code", "PAIR-NEW", "")
 }
 
 func TestHandleStartPairingSession_RestartDuringDelayedTerminalHideLeavesNewDisplayLast(t *testing.T) {
@@ -1818,7 +1818,7 @@ func TestHandleStartPairingSession_RestartDuringDelayedTerminalHideLeavesNewDisp
 		pairingCode: "PAIR-NEW",
 		expiresAt:   time.Now().Add(time.Minute),
 	}
-	cdpClient := &fakeCDP{
+	playerFake := &fakePlayer{
 		defaultNavigateStarted: make(chan struct{}, 1),
 		releaseDefaultNavigate: make(chan struct{}),
 	}
@@ -1832,7 +1832,7 @@ func TestHandleStartPairingSession_RestartDuringDelayedTerminalHideLeavesNewDisp
 		},
 		&fakeBrokerStarter{channels: []brokerChannel{oldChannel, newChannel}},
 		fakeSessionCreator{},
-		&fakeRelayer{sent: make(chan relayer.Response, 4)}, mocks.CommandSender{CDP: cdpClient},
+		&fakeRelayer{sent: make(chan relayer.Response, 4)}, mocks.CommandSender{Player: playerFake},
 		wrapper.NewJSON(),
 		zap.NewNop(),
 	).(*service)
@@ -1842,10 +1842,10 @@ func TestHandleStartPairingSession_RestartDuringDelayedTerminalHideLeavesNewDisp
 	result, err := s.HandleStartPairingSession(context.Background(), nil)
 	require.NoError(t, err)
 	assert.True(t, result.(startPairingResponse).OK)
-	assertEventuallyDisplayObserved(t, cdpClient, "pairing_code", "PAIR-OLD", "")
+	assertEventuallyDisplayObserved(t, playerFake, "pairing_code", "PAIR-OLD", "")
 
 	select {
-	case <-cdpClient.defaultNavigateStarted:
+	case <-playerFake.defaultNavigateStarted:
 	case <-time.After(time.Second):
 		t.Fatal("expected old terminal cleanup to begin display hide")
 	}
@@ -1883,7 +1883,7 @@ func TestHandleStartPairingSession_RestartDuringDelayedTerminalHideLeavesNewDisp
 	case <-time.After(50 * time.Millisecond):
 	}
 
-	close(cdpClient.releaseDefaultNavigate)
+	close(playerFake.releaseDefaultNavigate)
 
 	var restartResult struct {
 		response startPairingResponse
@@ -1899,7 +1899,7 @@ func TestHandleStartPairingSession_RestartDuringDelayedTerminalHideLeavesNewDisp
 	assert.True(t, newStart.OK)
 	assert.Equal(t, "started", newStart.Status)
 	assert.Equal(t, "PAIR-NEW", newStart.PairingCode)
-	assertLastDisplay(t, cdpClient, "pairing_code", "PAIR-NEW", "")
+	assertLastDisplay(t, playerFake, "pairing_code", "PAIR-NEW", "")
 }
 
 // A failed delivery no longer rolls back the decision it belongs to — the
@@ -1912,7 +1912,7 @@ func TestHandleStartPairingSession_RestartDuringDelayedTerminalHideLeavesNewDisp
 func TestShowPairingCode_ReplacementCommitsEvenWhenItsDeliveryFails(t *testing.T) {
 	oldActive := &activePairing{channelID: "ch_old", pairingCode: "PAIR-OLD", cancel: func() {}}
 	newActive := &activePairing{channelID: "ch_new", pairingCode: "PAIR-NEW", cancel: func() {}}
-	cdpClient := &fakeCDP{
+	playerFake := &fakePlayer{
 		appResponseForRequest: func(request map[string]any) any {
 			if request["state"] == "pairing_code" && request["pairingCode"] == "PAIR-NEW" {
 				return map[string]any{"ok": false, "error": "overlay unavailable"}
@@ -1924,7 +1924,7 @@ func TestShowPairingCode_ReplacementCommitsEvenWhenItsDeliveryFails(t *testing.T
 		Options{},
 		nil,
 		nil,
-		nil, mocks.CommandSender{CDP: cdpClient},
+		nil, mocks.CommandSender{Player: playerFake},
 		wrapper.NewJSON(),
 		zap.NewNop(),
 	).(*service)
@@ -1940,10 +1940,10 @@ func TestShowPairingCode_ReplacementCommitsEvenWhenItsDeliveryFails(t *testing.T
 	require.True(t, has, "the decision committed regardless of the delivery outcome")
 	assert.Equal(t, "PAIR-NEW", cur.Payload, "newActive's show is what committed, not oldActive's")
 
-	before := len(cdpClient.displayRequestsSnapshot())
+	before := len(playerFake.displayRequestsSnapshot())
 	s.hideSession(oldActive)
 	time.Sleep(20 * time.Millisecond)
-	assert.Len(t, cdpClient.displayRequestsSnapshot(), before, "oldActive no longer holds the screen, so its clear sends nothing")
+	assert.Len(t, playerFake.displayRequestsSnapshot(), before, "oldActive no longer holds the screen, so its clear sends nothing")
 }
 
 // TestHideSession_ConcurrentShowsNeverDesyncFromTheControllersCurrentOwner
@@ -1965,12 +1965,12 @@ func TestShowPairingCode_ReplacementCommitsEvenWhenItsDeliveryFails(t *testing.T
 // hideSession always actually clears it.
 func TestHideSession_ConcurrentShowsNeverDesyncFromTheControllersCurrentOwner(t *testing.T) {
 	active := &activePairing{channelID: "ch1", pairingCode: "PAIR-1", cancel: func() {}}
-	cdpClient := &fakeCDP{}
+	playerFake := &fakePlayer{}
 	s := newService(
 		Options{},
 		nil,
 		nil,
-		nil, mocks.CommandSender{CDP: cdpClient},
+		nil, mocks.CommandSender{Player: playerFake},
 		wrapper.NewJSON(),
 		zap.NewNop(),
 	).(*service)
@@ -1995,12 +1995,12 @@ func TestHideSession_ConcurrentShowsNeverDesyncFromTheControllersCurrentOwner(t 
 		_, has := s.ctrl.Current()
 		require.True(t, has, "round %d: one of the two concurrent Owner shows must have committed", round)
 
-		before := len(cdpClient.displayRequestsSnapshot())
+		before := len(playerFake.displayRequestsSnapshot())
 		s.hideSession(active)
 		_, stillHas := s.ctrl.Current()
 		assert.False(t, stillHas, "round %d: hideSession must clear the screen this active still genuinely owns", round)
 		require.Eventually(t, func() bool {
-			return displayObserved(cdpClient.displayRequestsSnapshot()[before:], "hidden", "", "")
+			return displayObserved(playerFake.displayRequestsSnapshot()[before:], "hidden", "", "")
 		}, time.Second, time.Millisecond, "round %d: hideSession must send its clear to the player", round)
 	}
 }
@@ -2023,7 +2023,7 @@ func TestStop_SendsApprovalCancelledForPendingRequest(t *testing.T) {
 		},
 	}
 	relayerClient := &fakeRelayer{sent: make(chan relayer.Response, 4)}
-	cdpClient := &fakeCDP{}
+	playerFake := &fakePlayer{}
 	s := newService(
 		Options{
 			Enabled:         true,
@@ -2034,7 +2034,7 @@ func TestStop_SendsApprovalCancelledForPendingRequest(t *testing.T) {
 		},
 		&fakeBrokerStarter{channel: ch},
 		fakeSessionCreator{},
-		relayerClient, mocks.CommandSender{CDP: cdpClient},
+		relayerClient, mocks.CommandSender{Player: playerFake},
 		wrapper.NewJSON(),
 		zap.NewNop(),
 	).(*service)
@@ -2056,7 +2056,7 @@ func TestStop_SendsApprovalCancelledForPendingRequest(t *testing.T) {
 	outcome := <-relayerClient.sent
 	assertRelayerNotification(t, outcome, relayer.NOTIFICATION_TYPE_MINT_PAIRING_APPROVAL_OUTCOME)
 	assert.Equal(t, approvalCancellationStatus, outcome.Message.(map[string]any)["status"])
-	assertEventuallyDisplayObserved(t, cdpClient, "hidden", "", "")
+	assertEventuallyDisplayObserved(t, playerFake, "hidden", "", "")
 }
 
 func TestStop_BudgetFitsControldForcedShutdown(t *testing.T) {
@@ -2085,7 +2085,7 @@ func TestStop_BudgetFitsControldForcedShutdown(t *testing.T) {
 		},
 		&fakeBrokerStarter{channel: ch},
 		fakeSessionCreator{},
-		relayerClient, mocks.CommandSender{CDP: &fakeCDP{}},
+		relayerClient, mocks.CommandSender{Player: &fakePlayer{}},
 		wrapper.NewJSON(),
 		zap.NewNop(),
 	).(*service)
@@ -2118,7 +2118,7 @@ func TestStop_DoesNotWaitForDisplayRestore(t *testing.T) {
 		},
 	}
 	relayerClient := &fakeRelayer{sent: make(chan relayer.Response, 4)}
-	cdpClient := &fakeCDP{
+	playerFake := &fakePlayer{
 		defaultNavigateStarted: make(chan struct{}, 1),
 		releaseDefaultNavigate: make(chan struct{}),
 	}
@@ -2132,7 +2132,7 @@ func TestStop_DoesNotWaitForDisplayRestore(t *testing.T) {
 		},
 		&fakeBrokerStarter{channel: ch},
 		fakeSessionCreator{},
-		relayerClient, mocks.CommandSender{CDP: cdpClient},
+		relayerClient, mocks.CommandSender{Player: playerFake},
 		wrapper.NewJSON(),
 		zap.NewNop(),
 	).(*service)
@@ -2155,11 +2155,11 @@ func TestStop_DoesNotWaitForDisplayRestore(t *testing.T) {
 		t.Fatal("Stop waited for best-effort display restoration")
 	}
 	select {
-	case <-cdpClient.defaultNavigateStarted:
+	case <-playerFake.defaultNavigateStarted:
 	case <-time.After(time.Second):
 		t.Fatal("expected default display restoration attempt")
 	}
-	close(cdpClient.releaseDefaultNavigate)
+	close(playerFake.releaseDefaultNavigate)
 }
 
 func TestWaitForBrowserAndApproval_RestoresDisplayAfterSessionCreateFailure(t *testing.T) {
@@ -2177,7 +2177,7 @@ func TestWaitForBrowserAndApproval_RestoresDisplayAfterSessionCreateFailure(t *t
 		},
 	}
 	relayerClient := &fakeRelayer{sent: make(chan relayer.Response, 4)}
-	cdpClient := &fakeCDP{}
+	playerFake := &fakePlayer{}
 	s := newService(
 		Options{
 			Enabled:         true,
@@ -2188,7 +2188,7 @@ func TestWaitForBrowserAndApproval_RestoresDisplayAfterSessionCreateFailure(t *t
 		},
 		&fakeBrokerStarter{channel: ch},
 		fakeSessionCreator{err: errors.New("relayer down")},
-		relayerClient, mocks.CommandSender{CDP: cdpClient},
+		relayerClient, mocks.CommandSender{Player: playerFake},
 		wrapper.NewJSON(),
 		zap.NewNop(),
 	).(*service)
@@ -2220,7 +2220,7 @@ func TestWaitForBrowserAndApproval_RestoresDisplayAfterSessionCreateFailure(t *t
 	outcome := <-relayerClient.sent
 	assertRelayerNotification(t, outcome, relayer.NOTIFICATION_TYPE_MINT_PAIRING_APPROVAL_OUTCOME)
 	assert.Equal(t, "failed", outcome.Message.(map[string]any)["status"])
-	assertEventuallyDisplayObserved(t, cdpClient, "hidden", "", "")
+	assertEventuallyDisplayObserved(t, playerFake, "hidden", "", "")
 }
 
 func TestCompleteDecision_SendsSessionCreateFailureAfterContextCancellation(t *testing.T) {
@@ -2237,7 +2237,7 @@ func TestCompleteDecision_SendsSessionCreateFailureAfterContextCancellation(t *t
 			started: creatorStarted,
 			release: make(chan struct{}),
 		},
-		relayerClient, mocks.CommandSender{CDP: &fakeCDP{}},
+		relayerClient, mocks.CommandSender{Player: &fakePlayer{}},
 		wrapper.NewJSON(),
 		zap.NewNop(),
 	).(*service)
@@ -2302,7 +2302,7 @@ func TestCompleteDecision_RejectsStaleTopicBeforeCreatingSession(t *testing.T) {
 		Options{RelayerBaseURL: "https://relayer.example"},
 		nil,
 		creator,
-		relayerClient, mocks.CommandSender{CDP: nil},
+		relayerClient, mocks.CommandSender{Player: nil},
 		wrapper.NewJSON(),
 		zap.NewNop(),
 	).(*service)
@@ -2346,7 +2346,7 @@ func TestCompleteDecision_RevokesTheSessionWhenTheTopicChangesAfterCreation(t *t
 		Options{RelayerBaseURL: "https://relayer.example"},
 		nil,
 		creator,
-		relayerClient, mocks.CommandSender{CDP: nil},
+		relayerClient, mocks.CommandSender{Player: nil},
 		wrapper.NewJSON(),
 		zap.NewNop(),
 	).(*service)
@@ -2401,7 +2401,7 @@ func TestWaitForInFlightCreates_BlocksUntilThePostCreateGuardHasRun(t *testing.T
 		Options{RelayerBaseURL: "https://relayer.example"},
 		nil,
 		creator,
-		&fakeRelayer{sent: make(chan relayer.Response, 2)}, mocks.CommandSender{CDP: nil},
+		&fakeRelayer{sent: make(chan relayer.Response, 2)}, mocks.CommandSender{Player: nil},
 		wrapper.NewJSON(),
 		zap.NewNop(),
 	).(*service)
@@ -2469,7 +2469,7 @@ func TestCompleteDecision_ResetBetweenAdmissionAndTheGuardCheckIsWaitedFor(t *te
 		Options{RelayerBaseURL: "https://relayer.example"},
 		nil,
 		creator,
-		&fakeRelayer{sent: make(chan relayer.Response, 2)}, mocks.CommandSender{CDP: nil},
+		&fakeRelayer{sent: make(chan relayer.Response, 2)}, mocks.CommandSender{Player: nil},
 		wrapper.NewJSON(),
 		zap.NewNop(),
 	).(*service)
@@ -2545,7 +2545,7 @@ func TestRevokeTopicSessions_RevokesEveryListedSession(t *testing.T) {
 		Options{Enabled: true},
 		nil,
 		creator,
-		nil, mocks.CommandSender{CDP: nil},
+		nil, mocks.CommandSender{Player: nil},
 		wrapper.NewJSON(),
 		zap.NewNop(),
 	).(*service)
@@ -2569,7 +2569,7 @@ func TestRevokeTopicSessions_KeepsGoingAfterAFailure(t *testing.T) {
 		Options{Enabled: true},
 		nil,
 		creator,
-		nil, mocks.CommandSender{CDP: nil},
+		nil, mocks.CommandSender{Player: nil},
 		wrapper.NewJSON(),
 		zap.NewNop(),
 	).(*service)
@@ -2592,7 +2592,7 @@ func TestRevokeTopicSessions_SweepsEvenWhenMintPairingIsDisabled(t *testing.T) {
 		Options{},
 		nil,
 		creator,
-		nil, mocks.CommandSender{CDP: nil},
+		nil, mocks.CommandSender{Player: nil},
 		wrapper.NewJSON(),
 		zap.NewNop(),
 	).(*service)
@@ -2611,7 +2611,7 @@ func TestRevokeTopicSessions_IsANoOpWithoutATopic(t *testing.T) {
 		Options{Enabled: true},
 		nil,
 		creator,
-		nil, mocks.CommandSender{CDP: nil},
+		nil, mocks.CommandSender{Player: nil},
 		wrapper.NewJSON(),
 		zap.NewNop(),
 	).(*service)
@@ -2680,7 +2680,7 @@ func TestCompleteDecision_RejectsAMintForAClaimThatWasReplacedByTheSameTopic(t *
 		Options{RelayerBaseURL: "https://relayer.example"},
 		nil,
 		creator,
-		relayerClient, mocks.CommandSender{CDP: nil},
+		relayerClient, mocks.CommandSender{Player: nil},
 		wrapper.NewJSON(),
 		zap.NewNop(),
 	).(*service)
@@ -2745,7 +2745,7 @@ func TestCompleteDecision_RevokesASessionTheResetSweepCouldNotSee(t *testing.T) 
 		Options{RelayerBaseURL: "https://relayer.example"},
 		nil,
 		creator,
-		relayerClient, mocks.CommandSender{CDP: nil},
+		relayerClient, mocks.CommandSender{Player: nil},
 		wrapper.NewJSON(),
 		zap.NewNop(),
 	).(*service)
@@ -2804,7 +2804,7 @@ func TestCompleteDecision_RevokesASessionMintedAcrossAFactoryReset(t *testing.T)
 		Options{RelayerBaseURL: "https://relayer.example"},
 		nil,
 		creator,
-		relayerClient, mocks.CommandSender{CDP: nil},
+		relayerClient, mocks.CommandSender{Player: nil},
 		wrapper.NewJSON(),
 		zap.NewNop(),
 	).(*service)
@@ -2854,7 +2854,7 @@ func TestCompleteDecision_RevokesWhenTheTopicMovesWhileTheSessionIsDelivered(t *
 		Options{RelayerBaseURL: "https://relayer.example"},
 		nil,
 		creator,
-		relayerClient, mocks.CommandSender{CDP: nil},
+		relayerClient, mocks.CommandSender{Player: nil},
 		wrapper.NewJSON(),
 		zap.New(core),
 	).(*service)
@@ -2900,7 +2900,7 @@ func TestCompleteDecision_KeepsTheSessionWhenTheTopicIsUnchanged(t *testing.T) {
 		Options{RelayerBaseURL: "https://relayer.example"},
 		nil,
 		creator,
-		relayerClient, mocks.CommandSender{CDP: nil},
+		relayerClient, mocks.CommandSender{Player: nil},
 		wrapper.NewJSON(),
 		zap.NewNop(),
 	).(*service)
@@ -2937,7 +2937,7 @@ func TestCompleteDecision_RevokesWhenTheBrokerRefusedTheMessage(t *testing.T) {
 		Options{RelayerBaseURL: "https://relayer.example"},
 		nil,
 		creator,
-		relayerClient, mocks.CommandSender{CDP: nil},
+		relayerClient, mocks.CommandSender{Player: nil},
 		wrapper.NewJSON(),
 		zap.NewNop(),
 	).(*service)
@@ -2987,7 +2987,7 @@ func TestCompleteDecision_LeavesTheSessionInPlaceWhenDeliveryIsIndeterminate(t *
 				Options{RelayerBaseURL: "https://relayer.example"},
 				nil,
 				creator,
-				relayerClient, mocks.CommandSender{CDP: nil},
+				relayerClient, mocks.CommandSender{Player: nil},
 				wrapper.NewJSON(),
 				zap.New(core),
 			).(*service)
@@ -3054,7 +3054,7 @@ func TestCompleteDecision_RevokeFailureIsLoggedAndChangesNothing(t *testing.T) {
 		Options{RelayerBaseURL: "https://relayer.example"},
 		nil,
 		creator,
-		relayerClient, mocks.CommandSender{CDP: nil},
+		relayerClient, mocks.CommandSender{Player: nil},
 		wrapper.NewJSON(),
 		zap.New(core),
 	).(*service)
@@ -3092,7 +3092,7 @@ func TestCompleteDecision_KeepPairedDeliversAPersistentSessionWithNoExpiry(t *te
 		Options{RelayerBaseURL: "https://relayer.example"},
 		nil,
 		creator,
-		relayerClient, mocks.CommandSender{CDP: nil},
+		relayerClient, mocks.CommandSender{Player: nil},
 		wrapper.NewJSON(),
 		zap.NewNop(),
 	).(*service)
@@ -3143,7 +3143,7 @@ func TestCompleteDecision_KeepPairedFallsBackWhenTheRequesterCannotHoldAPersiste
 		Options{RelayerBaseURL: "https://relayer.example"},
 		nil,
 		creator,
-		relayerClient, mocks.CommandSender{CDP: nil},
+		relayerClient, mocks.CommandSender{Player: nil},
 		wrapper.NewJSON(),
 		zap.New(core),
 	).(*service)
@@ -3198,7 +3198,7 @@ func TestCompleteDecision_ReportsTheDeliveredLifetimeNotTheRequestedOne(t *testi
 		Options{RelayerBaseURL: "https://relayer.example"},
 		nil,
 		creator,
-		relayerClient, mocks.CommandSender{CDP: nil},
+		relayerClient, mocks.CommandSender{Player: nil},
 		wrapper.NewJSON(),
 		zap.NewNop(),
 	).(*service)
@@ -3285,7 +3285,7 @@ func TestCompleteDecision_WithoutKeepPairedDeliversAnExpiringSession(t *testing.
 		Options{RelayerBaseURL: "https://relayer.example"},
 		nil,
 		creator,
-		relayerClient, mocks.CommandSender{CDP: nil},
+		relayerClient, mocks.CommandSender{Player: nil},
 		wrapper.NewJSON(),
 		zap.NewNop(),
 	).(*service)
@@ -3342,7 +3342,7 @@ func TestWaitForBrowserAndApproval_DropsARequestArrivingAfterTheClaimIsGone(t *t
 			BrowserInfo: minter.BrowserInfo{Name: "Chrome"},
 		},
 	}
-	cdpClient := &fakeCDP{}
+	playerFake := &fakePlayer{}
 	relayerClient := &fakeRelayer{sent: make(chan relayer.Response, 4)}
 	s := newService(
 		Options{
@@ -3354,7 +3354,7 @@ func TestWaitForBrowserAndApproval_DropsARequestArrivingAfterTheClaimIsGone(t *t
 		},
 		&fakeBrokerStarter{channel: ch},
 		fakeSessionCreator{},
-		relayerClient, mocks.CommandSender{CDP: cdpClient},
+		relayerClient, mocks.CommandSender{Player: playerFake},
 		wrapper.NewJSON(),
 		zap.NewNop(),
 	).(*service)
@@ -3399,7 +3399,7 @@ func TestWaitForBrowserAndApproval_DropsARequestArrivingAfterTheClaimIsGone(t *t
 		t.Fatal("the worker never returned after dropping the request")
 	}
 
-	assert.Empty(t, cdpClient.displayRequestsSnapshot(), "a dropped request never reaches the screen")
+	assert.Empty(t, playerFake.displayRequestsSnapshot(), "a dropped request never reaches the screen")
 	select {
 	case sent := <-relayerClient.sent:
 		t.Fatalf("a dropped request must not notify the controller: %v", sent)
@@ -3425,7 +3425,7 @@ func TestHandleStartPairingSession_ResetDuringTheBrokerCallLeavesNothingBehind(t
 	entered := make(chan struct{})
 	ch := &fakeBrokerChannel{pairingCode: "PAIR-123"}
 	starter := &fakeBrokerStarter{channel: ch, entered: entered, blockUntilCanceled: true}
-	cdpClient := &fakeCDP{}
+	playerFake := &fakePlayer{}
 	relayerClient := &fakeRelayer{sent: make(chan relayer.Response, 4)}
 	s := newService(
 		Options{
@@ -3437,7 +3437,7 @@ func TestHandleStartPairingSession_ResetDuringTheBrokerCallLeavesNothingBehind(t
 		},
 		starter,
 		fakeSessionCreator{},
-		relayerClient, mocks.CommandSender{CDP: cdpClient},
+		relayerClient, mocks.CommandSender{Player: playerFake},
 		wrapper.NewJSON(),
 		zap.NewNop(),
 	).(*service)
@@ -3471,7 +3471,7 @@ func TestHandleStartPairingSession_ResetDuringTheBrokerCallLeavesNothingBehind(t
 		t.Fatal("the canceled start never returned")
 	}
 
-	assert.Empty(t, cdpClient.displayRequestsSnapshot(), "a canceled start paints nothing")
+	assert.Empty(t, playerFake.displayRequestsSnapshot(), "a canceled start paints nothing")
 	s.mu.Lock()
 	active := s.active
 	starting := s.starting
@@ -3492,7 +3492,7 @@ func TestCloseActivePairing_ClosesASessionPublishedWhileItWaited(t *testing.T) {
 		Options{Enabled: true, BrokerBaseURL: "https://broker.example"},
 		nil,
 		fakeSessionCreator{},
-		&fakeRelayer{sent: make(chan relayer.Response, 2)}, mocks.CommandSender{CDP: &fakeCDP{}},
+		&fakeRelayer{sent: make(chan relayer.Response, 2)}, mocks.CommandSender{Player: &fakePlayer{}},
 		wrapper.NewJSON(),
 		zap.NewNop(),
 	).(*service)
@@ -3544,7 +3544,7 @@ func TestHandleStartPairingSession_DropsASessionWhoseClaimWentWhileTheCodeWasDis
 	}
 
 	ch := &fakeBrokerChannel{pairingCode: "PAIR-123", closed: make(chan struct{}, 1)}
-	cdpClient := &fakeCDP{}
+	playerFake := &fakePlayer{}
 	relayerClient := &fakeRelayer{sent: make(chan relayer.Response, 4)}
 	s := newService(
 		Options{
@@ -3556,7 +3556,7 @@ func TestHandleStartPairingSession_DropsASessionWhoseClaimWentWhileTheCodeWasDis
 		},
 		&fakeBrokerStarter{channel: ch},
 		fakeSessionCreator{},
-		relayerClient, mocks.CommandSender{CDP: cdpClient},
+		relayerClient, mocks.CommandSender{Player: playerFake},
 		wrapper.NewJSON(),
 		zap.NewNop(),
 	).(*service)
@@ -3568,13 +3568,13 @@ func TestHandleStartPairingSession_DropsASessionWhoseClaimWentWhileTheCodeWasDis
 	// the start — which is the whole point: the close sees a start to wait for
 	// and no session to close.
 	resetDone := make(chan struct{})
-	cdpClient.onDisplay = func(displayState string) {
+	playerFake.onDisplay = func(displayState string) {
 		if displayState != "pairing_code" {
 			return
 		}
-		cdpClient.mu.Lock()
-		cdpClient.onDisplay = nil // only the first paint
-		cdpClient.mu.Unlock()
+		playerFake.mu.Lock()
+		playerFake.onDisplay = nil // only the first paint
+		playerFake.mu.Unlock()
 		if _, _, err := state.InvalidateRelayerTopic(); err != nil {
 			t.Logf("InvalidateRelayerTopic save failed as expected in tests: %v", err)
 		}
@@ -3641,7 +3641,7 @@ func TestHandleStartPairingSession_DropsAChannelWhoseClaimMovedWhileStarting(t *
 			t.Logf("InvalidateRelayerTopic save failed as expected in tests: %v", err)
 		}
 	}
-	cdpClient := &fakeCDP{}
+	playerFake := &fakePlayer{}
 	relayerClient := &fakeRelayer{sent: make(chan relayer.Response, 4)}
 	s := newService(
 		Options{
@@ -3653,7 +3653,7 @@ func TestHandleStartPairingSession_DropsAChannelWhoseClaimMovedWhileStarting(t *
 		},
 		starter,
 		fakeSessionCreator{},
-		relayerClient, mocks.CommandSender{CDP: cdpClient},
+		relayerClient, mocks.CommandSender{Player: playerFake},
 		wrapper.NewJSON(),
 		zap.NewNop(),
 	).(*service)
@@ -3670,7 +3670,7 @@ func TestHandleStartPairingSession_DropsAChannelWhoseClaimMovedWhileStarting(t *
 		t.Fatal("the channel that outlived its claim was never closed")
 	}
 
-	assert.Empty(t, cdpClient.displayRequestsSnapshot(), "nothing is painted for a wiped claim")
+	assert.Empty(t, playerFake.displayRequestsSnapshot(), "nothing is painted for a wiped claim")
 	s.mu.Lock()
 	active := s.active
 	s.mu.Unlock()
@@ -3687,7 +3687,7 @@ func TestCloseActivePairing_EndsTheWorkerAndStopsLaterRequests(t *testing.T) {
 	state.GetState().Relayer.TopicID = "topic-1"
 
 	ch := &fakeBrokerChannel{pairingCode: "PAIR-123"}
-	cdpClient := &fakeCDP{}
+	playerFake := &fakePlayer{}
 	relayerClient := &fakeRelayer{sent: make(chan relayer.Response, 4)}
 	s := newService(
 		Options{
@@ -3699,7 +3699,7 @@ func TestCloseActivePairing_EndsTheWorkerAndStopsLaterRequests(t *testing.T) {
 		},
 		&fakeBrokerStarter{channel: ch},
 		fakeSessionCreator{},
-		relayerClient, mocks.CommandSender{CDP: cdpClient},
+		relayerClient, mocks.CommandSender{Player: playerFake},
 		wrapper.NewJSON(),
 		zap.NewNop(),
 	).(*service)
@@ -3724,7 +3724,7 @@ func TestCloseActivePairing_EndsTheWorkerAndStopsLaterRequests(t *testing.T) {
 	ch.mu.Unlock()
 
 	time.Sleep(50 * time.Millisecond)
-	for _, request := range cdpClient.displayRequestsSnapshot() {
+	for _, request := range playerFake.displayRequestsSnapshot() {
 		assert.NotEqual(t, "request_received", request["state"],
 			"no worker is left to display a request arriving after the close")
 	}
@@ -3768,7 +3768,7 @@ func TestWaitForBrowserAndApproval_RejectsIfTopicChangesAfterApproval(t *testing
 		},
 		&fakeBrokerStarter{channel: ch},
 		fakeSessionCreator{started: creatorStarted, release: creatorRelease},
-		relayerClient, mocks.CommandSender{CDP: &fakeCDP{}},
+		relayerClient, mocks.CommandSender{Player: &fakePlayer{}},
 		wrapper.NewJSON(),
 		zap.NewNop(),
 	).(*service)
@@ -3858,7 +3858,7 @@ func TestWaitForBrowserAndApproval_AcceptedDecisionBeforeExpiryWinsAfterSessionD
 		},
 		&fakeBrokerStarter{channel: ch},
 		fakeSessionCreator{delay: 220 * time.Millisecond},
-		relayerClient, mocks.CommandSender{CDP: &fakeCDP{}},
+		relayerClient, mocks.CommandSender{Player: &fakePlayer{}},
 		wrapper.NewJSON(),
 		zap.NewNop(),
 	).(*service)
@@ -3900,7 +3900,7 @@ func newTestService() *service {
 		Options{ApprovalTimeout: time.Minute, PollInterval: time.Millisecond},
 		nil,
 		nil,
-		nil, mocks.CommandSender{CDP: nil},
+		nil, mocks.CommandSender{Player: nil},
 		wrapper.NewJSON(),
 		zap.NewNop(),
 	).(*service)
@@ -4366,7 +4366,7 @@ func (f *fakeRelayer) OnRelayerMessage(relayer.Handler)     {}
 func (f *fakeRelayer) RemoveRelayerMessage(relayer.Handler) {}
 func (f *fakeRelayer) Close()                               {}
 
-type fakeCDP struct {
+type fakePlayer struct {
 	mu                     sync.Mutex
 	displayRequests        []map[string]any
 	err                    error
@@ -4379,53 +4379,40 @@ type fakeCDP struct {
 	onDisplay func(state string)
 }
 
-func (f *fakeCDP) Init(context.Context) error { return nil }
+func (f *fakePlayer) Ready() bool { return true }
 
-func (f *fakeCDP) Start(context.Context, func()) {}
-func (f *fakeCDP) Send(string, map[string]interface{}) (interface{}, error) {
-	return nil, nil
-}
-func (f *fakeCDP) NoLogSend(method string, params map[string]interface{}) (interface{}, error) {
+func (f *fakePlayer) Send(payload string) (interface{}, error) {
+	request, ok := mintPairingDisplayRequest(payload)
+	if !ok {
+		return nil, nil
+	}
 	if f.err != nil {
 		return nil, f.err
 	}
-	if method == mocks.METHOD_EVALUATE {
-		request, ok := mintPairingDisplayRequest(params)
-		if !ok {
-			return f.mintPairingDisplayResponse(nil), nil
-		}
-
-		if request["state"] == "hidden" && f.releaseDefaultNavigate != nil {
-			if f.defaultNavigateStarted != nil {
-				select {
-				case f.defaultNavigateStarted <- struct{}{}:
-				default:
-				}
+	if request["state"] == "hidden" && f.releaseDefaultNavigate != nil {
+		if f.defaultNavigateStarted != nil {
+			select {
+			case f.defaultNavigateStarted <- struct{}{}:
+			default:
 			}
-			<-f.releaseDefaultNavigate
 		}
-
-		f.mu.Lock()
-		f.displayRequests = append(f.displayRequests, request)
-		onDisplay := f.onDisplay
-		f.mu.Unlock()
-		if onDisplay != nil {
-			state, _ := request["state"].(string)
-			onDisplay(state)
-		}
-		return f.mintPairingDisplayResponse(request), nil
+		<-f.releaseDefaultNavigate
 	}
-	return f.mintPairingDisplayResponse(nil), nil
-}
-func (f *fakeCDP) PageNavigationURL(context.Context) (string, error) {
-	return "", nil
-}
-func (f *fakeCDP) Close()            {}
-func (f *fakeCDP) Initialized() bool { return true }
 
-var _ mocks.CDP = (*fakeCDP)(nil)
+	f.mu.Lock()
+	f.displayRequests = append(f.displayRequests, request)
+	onDisplay := f.onDisplay
+	f.mu.Unlock()
+	if onDisplay != nil {
+		state, _ := request["state"].(string)
+		onDisplay(state)
+	}
+	return f.mintPairingDisplayResponse(request), nil
+}
 
-func (f *fakeCDP) mintPairingDisplayResponse(request map[string]any) any {
+var _ mocks.Player = (*fakePlayer)(nil)
+
+func (f *fakePlayer) mintPairingDisplayResponse(request map[string]any) any {
 	if f.appResponseForRequest != nil {
 		return f.appResponseForRequest(request)
 	}
@@ -4435,28 +4422,21 @@ func (f *fakeCDP) mintPairingDisplayResponse(request map[string]any) any {
 	return map[string]any{"ok": true}
 }
 
-func mintPairingDisplayRequest(params map[string]interface{}) (map[string]any, bool) {
-	expression, _ := params["expression"].(string)
-	const prefix = "window.handleCDPRequest("
-	if !strings.HasPrefix(expression, prefix) || !strings.HasSuffix(expression, ")") {
-		return nil, false
-	}
-
-	raw := strings.TrimSuffix(strings.TrimPrefix(expression, prefix), ")")
-	var payload struct {
+func mintPairingDisplayRequest(payload string) (map[string]any, bool) {
+	var command struct {
 		Command string         `json:"command"`
 		Request map[string]any `json:"request"`
 	}
-	if err := json.Unmarshal([]byte(raw), &payload); err != nil {
+	if err := json.Unmarshal([]byte(payload), &command); err != nil {
 		return nil, false
 	}
-	if payload.Command != "mintPairingDisplay" || payload.Request == nil {
+	if command.Command != "mintPairingDisplay" || command.Request == nil {
 		return nil, false
 	}
-	return payload.Request, true
+	return command.Request, true
 }
 
-func (f *fakeCDP) displayRequestsSnapshot() []map[string]any {
+func (f *fakePlayer) displayRequestsSnapshot() []map[string]any {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	copied := make([]map[string]any, len(f.displayRequests))
@@ -4471,29 +4451,29 @@ func assertRelayerNotification(t *testing.T, response relayer.Response, notifica
 	assert.Equal(t, 10, response.PersistRecordCount)
 }
 
-func assertEventuallyDisplayObserved(t *testing.T, cdpClient *fakeCDP, state string, pairingCode string, browserName string) {
+func assertEventuallyDisplayObserved(t *testing.T, playerFake *fakePlayer, state string, pairingCode string, browserName string) {
 	t.Helper()
 	deadline := time.Now().Add(time.Second)
 	for time.Now().Before(deadline) {
-		if displayObserved(cdpClient.displayRequestsSnapshot(), state, pairingCode, browserName) {
+		if displayObserved(playerFake.displayRequestsSnapshot(), state, pairingCode, browserName) {
 			return
 		}
 		time.Sleep(10 * time.Millisecond)
 	}
-	assert.Failf(t, "mint pairing display state not observed", "state=%q pairingCode=%q browserName=%q requests=%v", state, pairingCode, browserName, cdpClient.displayRequestsSnapshot())
+	assert.Failf(t, "mint pairing display state not observed", "state=%q pairingCode=%q browserName=%q requests=%v", state, pairingCode, browserName, playerFake.displayRequestsSnapshot())
 }
 
-func assertLastDisplay(t *testing.T, cdpClient *fakeCDP, state string, pairingCode string, browserName string) {
+func assertLastDisplay(t *testing.T, playerFake *fakePlayer, state string, pairingCode string, browserName string) {
 	t.Helper()
-	requests := cdpClient.displayRequestsSnapshot()
+	requests := playerFake.displayRequestsSnapshot()
 	require.NotEmpty(t, requests)
 	last := requests[len(requests)-1]
 	assertDisplayRequest(t, last, state, pairingCode, browserName)
 }
 
-func countDisplayRequests(cdpClient *fakeCDP, state string, pairingCode string, browserName string) int {
+func countDisplayRequests(playerFake *fakePlayer, state string, pairingCode string, browserName string) int {
 	count := 0
-	for _, request := range cdpClient.displayRequestsSnapshot() {
+	for _, request := range playerFake.displayRequestsSnapshot() {
 		if requestMatchesDisplay(request, state, pairingCode, browserName) {
 			count++
 		}
@@ -4577,7 +4557,7 @@ func (f *fakeBrokerJoiner) Requests() []joinChannelRequest {
 
 const testSiteOrigin = "https://www.artblocks.io"
 
-func newJoinTestService(t *testing.T, joiner *fakeBrokerJoiner, starter brokerStarter, relayerClient relayer.Relayer, cdpClient *fakeCDP) *service {
+func newJoinTestService(t *testing.T, joiner *fakeBrokerJoiner, starter brokerStarter, relayerClient relayer.Relayer, playerFake *fakePlayer) *service {
 	t.Helper()
 	s := newService(
 		Options{
@@ -4590,7 +4570,7 @@ func newJoinTestService(t *testing.T, joiner *fakeBrokerJoiner, starter brokerSt
 		},
 		starter,
 		fakeSessionCreator{},
-		relayerClient, mocks.CommandSender{CDP: cdpClient},
+		relayerClient, mocks.CommandSender{Player: playerFake},
 		wrapper.NewJSON(),
 		zap.NewNop(),
 	).(*service)
@@ -4630,8 +4610,8 @@ func TestHandleJoinPairingChannel_ByTokenRunsTheApprovalFlowWithoutPainting(t *t
 	}
 	joiner := &fakeBrokerJoiner{joined: joinedFor(ch, "ch_site")}
 	relayerClient := &fakeRelayer{sent: make(chan relayer.Response, 4)}
-	cdpClient := &fakeCDP{}
-	s := newJoinTestService(t, joiner, nil, relayerClient, cdpClient)
+	playerFake := &fakePlayer{}
+	s := newJoinTestService(t, joiner, nil, relayerClient, playerFake)
 
 	result, err := s.HandleJoinPairingChannel(context.Background(), map[string]any{
 		"channelId":    "ch_site",
@@ -4680,7 +4660,7 @@ func TestHandleJoinPairingChannel_ByTokenRunsTheApprovalFlowWithoutPainting(t *t
 	}, time.Second, time.Millisecond)
 	// Let any stray detached restore run before asserting nothing was painted.
 	time.Sleep(20 * time.Millisecond)
-	assert.Empty(t, cdpClient.displayRequestsSnapshot(), "a joined channel must never paint the panel")
+	assert.Empty(t, playerFake.displayRequestsSnapshot(), "a joined channel must never paint the panel")
 	assert.False(t, s.DisplayActive())
 }
 
@@ -4710,7 +4690,7 @@ func TestHandleJoinPairingChannel_AsksFromTheAnnouncedRequest(t *testing.T) {
 	joined.announcedRequest = &announced
 	joiner := &fakeBrokerJoiner{joined: joined}
 	relayerClient := &fakeRelayer{sent: make(chan relayer.Response, 4)}
-	s := newJoinTestService(t, joiner, nil, relayerClient, &fakeCDP{})
+	s := newJoinTestService(t, joiner, nil, relayerClient, &fakePlayer{})
 
 	result, err := s.HandleJoinPairingChannel(context.Background(), map[string]any{
 		"channelId":    "ch_site",
@@ -4769,7 +4749,7 @@ func TestHandleJoinPairingChannel_AnnouncedApprovalRunsToTheJoinExpiry(t *testin
 	joined.expiresAt = brokerExpiry
 	joined.announcedRequest = &announced
 	relayerClient := &fakeRelayer{sent: make(chan relayer.Response, 4)}
-	s := newJoinTestService(t, &fakeBrokerJoiner{joined: joined}, nil, relayerClient, &fakeCDP{})
+	s := newJoinTestService(t, &fakeBrokerJoiner{joined: joined}, nil, relayerClient, &fakePlayer{})
 	s.opts.ApprovalTimeout = 10 * time.Minute
 
 	_, err := s.HandleJoinPairingChannel(context.Background(), map[string]any{"channelId": "ch_site", "pairingToken": "pt_secret"})
@@ -4785,8 +4765,8 @@ func TestHandleJoinPairingChannel_ByShortCode(t *testing.T) {
 
 	ch := &fakeBrokerChannel{channelID: "ch_resolved"}
 	joiner := &fakeBrokerJoiner{joined: joinedFor(ch, "ch_resolved")}
-	cdpClient := &fakeCDP{}
-	s := newJoinTestService(t, joiner, nil, nil, cdpClient)
+	playerFake := &fakePlayer{}
+	s := newJoinTestService(t, joiner, nil, nil, playerFake)
 
 	result, err := s.HandleJoinPairingChannel(context.Background(), map[string]any{"shortCode": " 123456 "})
 	require.NoError(t, err)
@@ -4797,7 +4777,7 @@ func TestHandleJoinPairingChannel_ByShortCode(t *testing.T) {
 	requests := joiner.Requests()
 	require.Len(t, requests, 1)
 	assert.Equal(t, joinChannelRequest{BrokerBaseURL: "https://broker.example", ShortCode: "123456"}, requests[0])
-	assert.Empty(t, cdpClient.displayRequestsSnapshot())
+	assert.Empty(t, playerFake.displayRequestsSnapshot())
 }
 
 func TestHandleJoinPairingChannel_MapsBrokerErrors(t *testing.T) {
@@ -4821,7 +4801,7 @@ func TestHandleJoinPairingChannel_MapsBrokerErrors(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			joiner := &fakeBrokerJoiner{err: tc.err}
-			s := newJoinTestService(t, joiner, nil, nil, &fakeCDP{})
+			s := newJoinTestService(t, joiner, nil, nil, &fakePlayer{})
 			result, err := s.HandleJoinPairingChannel(context.Background(), map[string]any{"shortCode": "123456"})
 			require.NoError(t, err)
 			assertCommandError(t, result, tc.code, tc.retryable)
@@ -4854,7 +4834,7 @@ func TestHandleJoinPairingChannel_RejectsMalformedArguments(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			joiner := &fakeBrokerJoiner{}
-			s := newJoinTestService(t, joiner, nil, nil, &fakeCDP{})
+			s := newJoinTestService(t, joiner, nil, nil, &fakePlayer{})
 			result, err := s.HandleJoinPairingChannel(context.Background(), tc.args)
 			require.NoError(t, err)
 			assertCommandError(t, result, "invalid_request", false)
@@ -4866,18 +4846,18 @@ func TestHandleJoinPairingChannel_RejectsMalformedArguments(t *testing.T) {
 func TestHandleJoinPairingChannel_PreconditionErrors(t *testing.T) {
 	defer state.ResetForTesting()
 
-	disabled := newService(Options{}, nil, nil, nil, mocks.CommandSender{CDP: nil}, wrapper.NewJSON(), zap.NewNop()).(*service)
+	disabled := newService(Options{}, nil, nil, nil, mocks.CommandSender{Player: nil}, wrapper.NewJSON(), zap.NewNop()).(*service)
 	result, err := disabled.HandleJoinPairingChannel(context.Background(), map[string]any{"shortCode": "123456"})
 	require.NoError(t, err)
 	assertCommandError(t, result, "disabled", false)
 
-	noJoiner := newService(Options{Enabled: true, BrokerBaseURL: "https://broker.example"}, nil, nil, nil, mocks.CommandSender{CDP: nil}, wrapper.NewJSON(), zap.NewNop()).(*service)
+	noJoiner := newService(Options{Enabled: true, BrokerBaseURL: "https://broker.example"}, nil, nil, nil, mocks.CommandSender{Player: nil}, wrapper.NewJSON(), zap.NewNop()).(*service)
 	result, err = noJoiner.HandleJoinPairingChannel(context.Background(), map[string]any{"shortCode": "123456"})
 	require.NoError(t, err)
 	assertCommandError(t, result, "invalid_config", false)
 
 	joiner := &fakeBrokerJoiner{}
-	s := newJoinTestService(t, joiner, nil, nil, &fakeCDP{})
+	s := newJoinTestService(t, joiner, nil, nil, &fakePlayer{})
 	state.GetState().Relayer.TopicID = ""
 	result, err = s.HandleJoinPairingChannel(context.Background(), map[string]any{"shortCode": "123456"})
 	require.NoError(t, err)
@@ -4908,15 +4888,15 @@ func TestHandleJoinPairingChannel_ReplacesAPendingDeviceInitiatedPairing(t *test
 	newChannel := &fakeBrokerChannel{channelID: "ch_site"}
 	joiner := &fakeBrokerJoiner{joined: joinedFor(newChannel, "ch_site")}
 	relayerClient := &fakeRelayer{sent: make(chan relayer.Response, 8)}
-	cdpClient := &fakeCDP{}
-	s := newJoinTestService(t, joiner, &fakeBrokerStarter{channel: oldChannel}, relayerClient, cdpClient)
+	playerFake := &fakePlayer{}
+	s := newJoinTestService(t, joiner, &fakeBrokerStarter{channel: oldChannel}, relayerClient, playerFake)
 
 	result, err := s.HandleStartPairingSession(context.Background(), nil)
 	require.NoError(t, err)
 	require.True(t, result.(startPairingResponse).OK)
 	approval := <-relayerClient.sent
 	assertRelayerNotification(t, approval, relayer.NOTIFICATION_TYPE_MINT_PAIRING_APPROVAL_REQUEST)
-	assertEventuallyDisplayObserved(t, cdpClient, "request_received", "", "Chrome")
+	assertEventuallyDisplayObserved(t, playerFake, "request_received", "", "Chrome")
 
 	result, err = s.HandleJoinPairingChannel(context.Background(), map[string]any{"channelId": "ch_site", "pairingToken": "pt_secret"})
 	require.NoError(t, err)
@@ -4927,7 +4907,7 @@ func TestHandleJoinPairingChannel_ReplacesAPendingDeviceInitiatedPairing(t *test
 	assert.Equal(t, approvalCancellationStatus, outcome.Message.(map[string]any)["status"])
 	assert.Equal(t, "ch_old", outcome.Message.(map[string]any)["channelID"])
 	assert.Contains(t, oldChannel.RejectionReasons(), approvalCancellationStatus)
-	assertEventuallyDisplayObserved(t, cdpClient, "hidden", "", "")
+	assertEventuallyDisplayObserved(t, playerFake, "hidden", "", "")
 
 	s.mu.Lock()
 	require.NotNil(t, s.active)
@@ -4946,7 +4926,7 @@ func TestHandleJoinPairingChannel_ReplacesAnOlderJoin(t *testing.T) {
 	first := &fakeBrokerChannel{channelID: "ch_first", closed: make(chan struct{}, 1)}
 	second := &fakeBrokerChannel{channelID: "ch_second"}
 	joiner := &fakeBrokerJoiner{joined: joinedFor(first, "ch_first")}
-	s := newJoinTestService(t, joiner, nil, nil, &fakeCDP{})
+	s := newJoinTestService(t, joiner, nil, nil, &fakePlayer{})
 
 	_, err := s.HandleJoinPairingChannel(context.Background(), map[string]any{"shortCode": "111111"})
 	require.NoError(t, err)
@@ -4977,7 +4957,7 @@ func TestHandleJoinPairingChannel_RetryOfTheSameJoinIsAnsweredFromThePairing(t *
 
 	ch := &fakeBrokerChannel{channelID: "ch_site"}
 	joiner := &fakeBrokerJoiner{joined: joinedFor(ch, "ch_site")}
-	s := newJoinTestService(t, joiner, nil, nil, &fakeCDP{})
+	s := newJoinTestService(t, joiner, nil, nil, &fakePlayer{})
 
 	args := map[string]any{"channelId": "ch_site", "pairingToken": "pt_secret"}
 	first, err := s.HandleJoinPairingChannel(context.Background(), args)
@@ -5016,9 +4996,9 @@ func TestHandleJoinPairingChannel_AttestationMismatchEndsThePairingWithoutAsking
 			}
 			joiner := &fakeBrokerJoiner{joined: joinedFor(ch, "ch_site")}
 			relayerClient := &fakeRelayer{sent: make(chan relayer.Response, 4)}
-			cdpClient := &fakeCDP{}
+			playerFake := &fakePlayer{}
 			core, logs := observer.New(zap.WarnLevel)
-			s := newJoinTestService(t, joiner, nil, relayerClient, cdpClient)
+			s := newJoinTestService(t, joiner, nil, relayerClient, playerFake)
 			s.logger = zap.New(core)
 
 			_, err := s.HandleJoinPairingChannel(context.Background(), map[string]any{"channelId": "ch_site", "pairingToken": "pt_secret"})
@@ -5046,7 +5026,7 @@ func TestHandleJoinPairingChannel_AttestationMismatchEndsThePairingWithoutAsking
 				t.Fatalf("no approval request may be sent for a mismatched request, got %s", extra.NotificationType)
 			default:
 			}
-			assert.Empty(t, cdpClient.displayRequestsSnapshot())
+			assert.Empty(t, playerFake.displayRequestsSnapshot())
 			assert.Equal(t, 1, logs.FilterMessageSnippet("does not match what the broker attested").Len())
 		})
 	}
@@ -5058,8 +5038,8 @@ func TestHandleClosePairingSession_ClosesAJoinedPairingWithoutPainting(t *testin
 
 	ch := &fakeBrokerChannel{channelID: "ch_site", closed: make(chan struct{}, 1)}
 	joiner := &fakeBrokerJoiner{joined: joinedFor(ch, "ch_site")}
-	cdpClient := &fakeCDP{}
-	s := newJoinTestService(t, joiner, nil, nil, cdpClient)
+	playerFake := &fakePlayer{}
+	s := newJoinTestService(t, joiner, nil, nil, playerFake)
 
 	_, err := s.HandleJoinPairingChannel(context.Background(), map[string]any{"shortCode": "123456"})
 	require.NoError(t, err)
@@ -5076,7 +5056,7 @@ func TestHandleClosePairingSession_ClosesAJoinedPairingWithoutPainting(t *testin
 		t.Fatal("close must close the joined broker channel")
 	}
 	time.Sleep(20 * time.Millisecond)
-	assert.Empty(t, cdpClient.displayRequestsSnapshot(), "closing a joined pairing has nothing to hide")
+	assert.Empty(t, playerFake.displayRequestsSnapshot(), "closing a joined pairing has nothing to hide")
 }
 
 // TestHandleStartPairingSession_LeavesAJoinedPairingAlone: the legacy card's
@@ -5088,8 +5068,8 @@ func TestHandleStartPairingSession_LeavesAJoinedPairingAlone(t *testing.T) {
 	ch := &fakeBrokerChannel{channelID: "ch_site"}
 	joiner := &fakeBrokerJoiner{joined: joinedFor(ch, "ch_site")}
 	starter := &fakeBrokerStarter{channel: &fakeBrokerChannel{pairingCode: "PAIR-123"}}
-	cdpClient := &fakeCDP{}
-	s := newJoinTestService(t, joiner, starter, nil, cdpClient)
+	playerFake := &fakePlayer{}
+	s := newJoinTestService(t, joiner, starter, nil, playerFake)
 
 	_, err := s.HandleJoinPairingChannel(context.Background(), map[string]any{"shortCode": "123456"})
 	require.NoError(t, err)
@@ -5098,7 +5078,7 @@ func TestHandleStartPairingSession_LeavesAJoinedPairingAlone(t *testing.T) {
 	require.NoError(t, err)
 	assertCommandError(t, result, "site_pairing_active", true)
 	assert.Equal(t, 0, starter.StartCount())
-	assert.Empty(t, cdpClient.displayRequestsSnapshot())
+	assert.Empty(t, playerFake.displayRequestsSnapshot())
 	assert.Equal(t, 0, ch.CloseCount())
 }
 
@@ -5110,7 +5090,7 @@ func TestCloseActivePairing_ClosesAJoinedPairing(t *testing.T) {
 
 	ch := &fakeBrokerChannel{channelID: "ch_site", closed: make(chan struct{}, 1)}
 	joiner := &fakeBrokerJoiner{joined: joinedFor(ch, "ch_site")}
-	s := newJoinTestService(t, joiner, nil, nil, &fakeCDP{})
+	s := newJoinTestService(t, joiner, nil, nil, &fakePlayer{})
 
 	_, err := s.HandleJoinPairingChannel(context.Background(), map[string]any{"shortCode": "123456"})
 	require.NoError(t, err)
@@ -5147,8 +5127,8 @@ func TestHandleJoinPairingChannel_ReplacesEvenWhenTheJoinFails(t *testing.T) {
 
 	oldChannel := &fakeBrokerChannel{channelID: "ch_old", pairingCode: "PAIR-123", closed: make(chan struct{}, 1)}
 	joiner := &fakeBrokerJoiner{err: errors.New("broker POST /v1/pairing-codes/resolve failed with status 410")}
-	cdpClient := &fakeCDP{}
-	s := newJoinTestService(t, joiner, &fakeBrokerStarter{channel: oldChannel}, nil, cdpClient)
+	playerFake := &fakePlayer{}
+	s := newJoinTestService(t, joiner, &fakeBrokerStarter{channel: oldChannel}, nil, playerFake)
 
 	result, err := s.HandleStartPairingSession(context.Background(), nil)
 	require.NoError(t, err)
@@ -5163,7 +5143,7 @@ func TestHandleJoinPairingChannel_ReplacesEvenWhenTheJoinFails(t *testing.T) {
 	case <-time.After(time.Second):
 		t.Fatal("the replaced pairing's channel must be closed before the join is attempted")
 	}
-	assertEventuallyDisplayObserved(t, cdpClient, "hidden", "", "")
+	assertEventuallyDisplayObserved(t, playerFake, "hidden", "", "")
 	s.mu.Lock()
 	assert.Nil(t, s.active)
 	s.mu.Unlock()
@@ -5178,8 +5158,8 @@ func TestHandleJoinPairingChannel_CancelsAStartStillInItsBrokerCall(t *testing.T
 	starter := &fakeBrokerStarter{entered: make(chan struct{}), blockUntilCanceled: true}
 	ch := &fakeBrokerChannel{channelID: "ch_site"}
 	joiner := &fakeBrokerJoiner{joined: joinedFor(ch, "ch_site")}
-	cdpClient := &fakeCDP{}
-	s := newJoinTestService(t, joiner, starter, nil, cdpClient)
+	playerFake := &fakePlayer{}
+	s := newJoinTestService(t, joiner, starter, nil, playerFake)
 
 	startResult := make(chan any, 1)
 	go func() {
@@ -5205,7 +5185,7 @@ func TestHandleJoinPairingChannel_CancelsAStartStillInItsBrokerCall(t *testing.T
 	case <-time.After(time.Second):
 		t.Fatal("the superseded start never returned")
 	}
-	assert.Empty(t, cdpClient.displayRequestsSnapshot())
+	assert.Empty(t, playerFake.displayRequestsSnapshot())
 	s.mu.Lock()
 	assert.Equal(t, "ch_site", s.active.channelID)
 	s.mu.Unlock()
@@ -5221,7 +5201,7 @@ func TestHandleJoinPairingChannel_ARetryDoesNotCancelTheSameJoinInFlight(t *test
 	ch := &fakeBrokerChannel{channelID: "ch_site"}
 	release := make(chan struct{})
 	joiner := &fakeBrokerJoiner{joined: joinedFor(ch, "ch_site"), entered: make(chan struct{}, 2), release: release}
-	s := newJoinTestService(t, joiner, nil, nil, &fakeCDP{})
+	s := newJoinTestService(t, joiner, nil, nil, &fakePlayer{})
 
 	args := map[string]any{"channelId": "ch_site", "pairingToken": "pt_secret"}
 	results := make(chan any, 2)
@@ -5261,7 +5241,7 @@ func TestHandleJoinPairingChannel_DeadlineIsTheBrokerExpiry(t *testing.T) {
 	joined := joinedFor(&fakeBrokerChannel{channelID: "ch_site"}, "ch_site")
 	joined.expiresAt = brokerExpiry
 	joiner := &fakeBrokerJoiner{joined: joined}
-	s := newJoinTestService(t, joiner, nil, nil, &fakeCDP{})
+	s := newJoinTestService(t, joiner, nil, nil, &fakePlayer{})
 
 	_, err := s.HandleJoinPairingChannel(context.Background(), map[string]any{"shortCode": "111111"})
 	require.NoError(t, err)
@@ -5309,7 +5289,7 @@ func TestHandleJoinPairingChannel_ApprovalFollowsTheExtendedBrokerExpiry(t *test
 	joined.expiresAt = joinExpiry
 	joiner := &fakeBrokerJoiner{joined: joined}
 	relayerClient := &fakeRelayer{sent: make(chan relayer.Response, 4)}
-	s := newJoinTestService(t, joiner, nil, relayerClient, &fakeCDP{})
+	s := newJoinTestService(t, joiner, nil, relayerClient, &fakePlayer{})
 
 	_, err := s.HandleJoinPairingChannel(context.Background(), map[string]any{"channelId": "ch_site", "pairingToken": "pt_secret"})
 	require.NoError(t, err)
@@ -5350,7 +5330,7 @@ func TestHandleJoinPairingChannel_AnEarlierBrokerExpiryNeverShortensTheDeadline(
 	joined := joinedFor(ch, "ch_site")
 	joined.expiresAt = joinExpiry
 	relayerClient := &fakeRelayer{sent: make(chan relayer.Response, 4)}
-	s := newJoinTestService(t, &fakeBrokerJoiner{joined: joined}, nil, relayerClient, &fakeCDP{})
+	s := newJoinTestService(t, &fakeBrokerJoiner{joined: joined}, nil, relayerClient, &fakePlayer{})
 
 	_, err := s.HandleJoinPairingChannel(context.Background(), map[string]any{"shortCode": "123456"})
 	require.NoError(t, err)
@@ -5389,7 +5369,7 @@ func TestHandleJoinPairingChannel_FencesAnApprovedPairingMidCreate(t *testing.T)
 	}
 	creator := fakeSessionCreator{started: make(chan struct{}, 1), release: make(chan struct{}), revoked: make(chan revokedSession, 1)}
 	relayerClient := &fakeRelayer{sent: make(chan relayer.Response, 8)}
-	s := newJoinTestService(t, &fakeBrokerJoiner{joined: joinedFor(&fakeBrokerChannel{channelID: "ch_site"}, "ch_site")}, &fakeBrokerStarter{channel: oldChannel}, relayerClient, &fakeCDP{})
+	s := newJoinTestService(t, &fakeBrokerJoiner{joined: joinedFor(&fakeBrokerChannel{channelID: "ch_site"}, "ch_site")}, &fakeBrokerStarter{channel: oldChannel}, relayerClient, &fakePlayer{})
 	s.sessionCreator = creator
 
 	approvalID := pendingDeviceInitiatedPairing(t, s, relayerClient)
@@ -5438,7 +5418,7 @@ func TestHandleJoinPairingChannel_WaitsForADeliveryAlreadyInFlight(t *testing.T)
 		},
 	}
 	relayerClient := &fakeRelayer{sent: make(chan relayer.Response, 8)}
-	s := newJoinTestService(t, &fakeBrokerJoiner{joined: joinedFor(&fakeBrokerChannel{channelID: "ch_site"}, "ch_site")}, &fakeBrokerStarter{channel: oldChannel}, relayerClient, &fakeCDP{})
+	s := newJoinTestService(t, &fakeBrokerJoiner{joined: joinedFor(&fakeBrokerChannel{channelID: "ch_site"}, "ch_site")}, &fakeBrokerStarter{channel: oldChannel}, relayerClient, &fakePlayer{})
 
 	approvalID := pendingDeviceInitiatedPairing(t, s, relayerClient)
 	_, err := s.HandleApprovalDecision(context.Background(), validDecisionArgs(approvalID, "topic-1", "ch_old", "msg_old"))
@@ -5496,7 +5476,7 @@ func TestHandleJoinPairingChannel_AJoinedPairingOutlivesItsJoinTimeDeadline(t *t
 	joined.expiresAt = joinExpiry
 	joiner := &fakeBrokerJoiner{joined: joined}
 	starter := &fakeBrokerStarter{channel: &fakeBrokerChannel{pairingCode: "PAIR-123"}}
-	s := newJoinTestService(t, joiner, starter, nil, &fakeCDP{})
+	s := newJoinTestService(t, joiner, starter, nil, &fakePlayer{})
 
 	args := map[string]any{"channelId": "ch_site", "pairingToken": "pt_secret"}
 	_, err := s.HandleJoinPairingChannel(context.Background(), args)
@@ -5534,7 +5514,7 @@ func TestHandleJoinPairingChannel_AJoinedPairingEndsAtItsDeadline(t *testing.T) 
 	ch := &fakeBrokerChannel{channelID: "ch_site", closed: make(chan struct{}, 1)}
 	joined := joinedFor(ch, "ch_site")
 	joined.expiresAt = time.Now().Add(100 * time.Millisecond)
-	s := newJoinTestService(t, &fakeBrokerJoiner{joined: joined}, nil, nil, &fakeCDP{})
+	s := newJoinTestService(t, &fakeBrokerJoiner{joined: joined}, nil, nil, &fakePlayer{})
 
 	_, err := s.HandleJoinPairingChannel(context.Background(), map[string]any{"shortCode": "123456"})
 	require.NoError(t, err)
@@ -5574,7 +5554,7 @@ func TestHandleClosePairingSession_CancelsAJoinInItsBrokerCall(t *testing.T) {
 	release := make(chan struct{})
 	joiner := &fakeBrokerJoiner{joined: joinedFor(ch, "ch_site"), entered: make(chan struct{}, 1), release: release, ignoreCancel: true}
 	relayerClient := &fakeRelayer{sent: make(chan relayer.Response, 4)}
-	s := newJoinTestService(t, joiner, nil, relayerClient, &fakeCDP{})
+	s := newJoinTestService(t, joiner, nil, relayerClient, &fakePlayer{})
 
 	joinResult := make(chan any, 1)
 	go func() {
@@ -5633,8 +5613,8 @@ func TestHandleClosePairingSession_CancelsAStartInItsBrokerCall(t *testing.T) {
 	state.GetState().Relayer.TopicID = "topic-1"
 
 	starter := &fakeBrokerStarter{entered: make(chan struct{}), blockUntilCanceled: true}
-	cdpClient := &fakeCDP{}
-	s := newJoinTestService(t, &fakeBrokerJoiner{}, starter, nil, cdpClient)
+	playerFake := &fakePlayer{}
+	s := newJoinTestService(t, &fakeBrokerJoiner{}, starter, nil, playerFake)
 
 	startResult := make(chan any, 1)
 	go func() {
@@ -5654,7 +5634,7 @@ func TestHandleClosePairingSession_CancelsAStartInItsBrokerCall(t *testing.T) {
 	s.mu.Lock()
 	assert.Nil(t, s.active)
 	s.mu.Unlock()
-	assert.Empty(t, cdpClient.displayRequestsSnapshot())
+	assert.Empty(t, playerFake.displayRequestsSnapshot())
 }
 
 // ctxCheckingRelayer refuses a send whose context has already ended, the way
@@ -5683,7 +5663,7 @@ func TestHandleJoinPairingChannel_MismatchOutcomeSurvivesASlowRejection(t *testi
 		closed:           make(chan struct{}, 1),
 	}
 	relayerClient := &ctxCheckingRelayer{fakeRelayer{sent: make(chan relayer.Response, 4)}}
-	s := newJoinTestService(t, &fakeBrokerJoiner{joined: joinedFor(ch, "ch_site")}, nil, relayerClient, &fakeCDP{})
+	s := newJoinTestService(t, &fakeBrokerJoiner{joined: joinedFor(ch, "ch_site")}, nil, relayerClient, &fakePlayer{})
 
 	_, err := s.HandleJoinPairingChannel(context.Background(), map[string]any{"shortCode": "123456"})
 	require.NoError(t, err)
@@ -5713,7 +5693,7 @@ func TestShowPairingCode_LiveFalseAtDecisionIsErrSessionEnded(t *testing.T) {
 		Options{},
 		nil,
 		nil,
-		nil, mocks.CommandSender{CDP: &fakeCDP{}},
+		nil, mocks.CommandSender{Player: &fakePlayer{}},
 		wrapper.NewJSON(),
 		zap.NewNop(),
 	).(*service)
@@ -5724,5 +5704,5 @@ func TestShowPairingCode_LiveFalseAtDecisionIsErrSessionEnded(t *testing.T) {
 	require.Error(t, err)
 	assert.ErrorIs(t, err, errSessionEnded)
 	assert.True(t, isBenignRejection(err), "errSessionEnded is a benign rejection, not a fault")
-	assert.False(t, isBenignRejection(errors.New("cdp send failed")), "a genuine delivery error is not benign")
+	assert.False(t, isBenignRejection(errors.New("player send failed")), "a genuine delivery error is not benign")
 }

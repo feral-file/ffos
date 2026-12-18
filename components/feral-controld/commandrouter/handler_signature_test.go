@@ -149,7 +149,7 @@ func TestCommandHandler_Process_DisplayPlaylist_Inline_UnsignedStillPlays(t *tes
 
 	raw := []byte(`{"dpVersion":"1.1.0","id":"app-1","title":"t","items":[{"id":"i","source":"https://example.com/a","duration":10,"license":"open"}]}`)
 	command := inlineCast(ts, raw, inlineTyped("app-1"))
-	ts.mockCDP.EXPECT().Send(mocks.METHOD_EVALUATE, gomock.Any()).Return(playerOkResponse(), nil).Times(1)
+	ts.mockPlayer.EXPECT().Send(gomock.Any()).Return(playerOkResponse(), nil).Times(1)
 	ts.mockStatusPoller.EXPECT().ForceRefresh().Times(1)
 
 	result, err := ts.handler.Process(ts.ctx, command)
@@ -175,7 +175,7 @@ func TestCommandHandler_Process_DisplayPlaylist_Inline_VerifiesMarshaledBytes(t 
 	wireVerification(ts)
 
 	command := inlineCast(ts, signedFixture(t), inlineTyped("stub"))
-	ts.mockCDP.EXPECT().Send(mocks.METHOD_EVALUATE, gomock.Any()).Return(playerOkResponse(), nil).Times(1)
+	ts.mockPlayer.EXPECT().Send(gomock.Any()).Return(playerOkResponse(), nil).Times(1)
 	ts.mockStatusPoller.EXPECT().ForceRefresh().Times(1)
 
 	result, err := ts.handler.Process(ts.ctx, command)
@@ -234,7 +234,7 @@ func TestCommandHandler_Process_DisplayPlaylist_Inline_VerifiesWireTokenNotRemar
 		ResolveSeriesCastPlan(ts.ctx, gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any()).
 		DoAndReturn(passthroughCastPlan).
 		AnyTimes()
-	ts.mockCDP.EXPECT().Send(mocks.METHOD_EVALUATE, gomock.Any()).Return(playerOkResponse(), nil).Times(1)
+	ts.mockPlayer.EXPECT().Send(gomock.Any()).Return(playerOkResponse(), nil).Times(1)
 	ts.mockStatusPoller.EXPECT().ForceRefresh().Times(1)
 
 	result, err := ts.handler.Process(ts.ctx, command)
@@ -261,7 +261,7 @@ func TestCommandHandler_Process_DisplayPlaylist_Inline_InvalidStillPlaysAndRepor
 	require.NoError(t, err)
 
 	command := inlineCast(ts, tampered, inlineTyped("pl-tampered"))
-	ts.mockCDP.EXPECT().Send(mocks.METHOD_EVALUATE, gomock.Any()).Return(playerOkResponse(), nil).Times(1)
+	ts.mockPlayer.EXPECT().Send(gomock.Any()).Return(playerOkResponse(), nil).Times(1)
 	ts.mockStatusPoller.EXPECT().ForceRefresh().Times(1)
 
 	result, err := ts.handler.Process(ts.ctx, command)
@@ -287,13 +287,13 @@ func TestCommandHandler_Process_DisplayPlaylist_LogsBoundedPlaylistID(t *testing
 	ts := setup(t)
 	defer ts.teardown()
 	core, logs := observer.New(zap.InfoLevel)
-	ts.handler = commandrouter.New(ts.mockExecutor, mocks.CommandSender{CDP: ts.mockCDP}, ts.mockDP1, ts.mockStatusPoller, nil, nil, nil, nil, ts.mockJSON, zap.New(core))
+	ts.handler = commandrouter.New(ts.mockExecutor, mocks.CommandSender{Player: ts.mockPlayer}, ts.mockDP1, ts.mockStatusPoller, nil, nil, nil, nil, ts.mockJSON, zap.New(core))
 	wireVerification(ts)
 
 	hugeID := strings.Repeat("x", 1<<20)
 	raw := []byte(`{"dpVersion":"1.1.0","id":"` + hugeID + `","title":"t","items":[{"source":"https://example.com/a"}]}`)
 	command := inlineCast(ts, raw, inlineTyped(hugeID))
-	ts.mockCDP.EXPECT().Send(mocks.METHOD_EVALUATE, gomock.Any()).Return(playerOkResponse(), nil).Times(1)
+	ts.mockPlayer.EXPECT().Send(gomock.Any()).Return(playerOkResponse(), nil).Times(1)
 	ts.mockStatusPoller.EXPECT().ForceRefresh().Times(1)
 
 	_, err := ts.handler.Process(ts.ctx, command)
@@ -317,7 +317,7 @@ func TestCommandHandler_Process_DisplayDefaultPlaylist_ClearsCurrentKeepsPending
 	active.Set("showing", "https://feed.example/p.json", sigverify.StatusValid)
 	active.SetPending("scheduled", "", sigverify.StatusInvalid)
 
-	ts.mockCDP.EXPECT().Send(mocks.METHOD_EVALUATE, gomock.Any()).Return(playerOkResponse(), nil).Times(1)
+	ts.mockPlayer.EXPECT().Send(gomock.Any()).Return(playerOkResponse(), nil).Times(1)
 	ts.mockStatusPoller.EXPECT().ForceRefresh().Times(1)
 
 	_, err := ts.handler.Process(ts.ctx, commands.Command{Type: commands.CMD_DISPLAY_DEFAULT_PLAYLIST, Arguments: map[string]any{}})
@@ -343,7 +343,7 @@ func TestCommandHandler_Process_DisplayPlaylist_NotWired_ReplyUntouched(t *testi
 	defer ts.teardown()
 
 	command := inlineCast(ts, signedFixture(t), inlineTyped("pl-1"))
-	ts.mockCDP.EXPECT().Send(mocks.METHOD_EVALUATE, gomock.Any()).Return(playerOkResponse(), nil).Times(1)
+	ts.mockPlayer.EXPECT().Send(gomock.Any()).Return(playerOkResponse(), nil).Times(1)
 	ts.mockStatusPoller.EXPECT().ForceRefresh().Times(1)
 
 	result, err := ts.handler.Process(ts.ctx, command)
@@ -402,7 +402,7 @@ func TestCommandHandler_Process_DisplayPlaylist_Deferred_PendingUntilCutover(t *
 	logger := zaptest.NewLogger(t, zaptest.Level(zap.FatalLevel))
 	ctx := context.Background()
 	mockExecutor := newRoutableExecutor(ctrl)
-	mockCDP := mocks.NewMockCDP(ctrl)
+	mockPlayer := mocks.NewMockPlayer(ctrl)
 	mockDP1 := mocks.NewMockDP1(ctrl)
 	mockStatusPoller := mocks.NewMockStatusPoller(ctrl)
 	mockJSON := mocks.NewMockJSON(ctrl)
@@ -413,8 +413,8 @@ func TestCommandHandler_Process_DisplayPlaylist_Deferred_PendingUntilCutover(t *
 		func(c context.Context, _ time.Duration) error { <-c.Done(); return c.Err() },
 	).AnyTimes()
 
-	sched := playlistschedule.New(ctx, mocks.CommandSender{CDP: mockCDP}, mockClock, func() *time.Location { return time.UTC }, logger)
-	handler := commandrouter.New(mockExecutor, mocks.CommandSender{CDP: mockCDP}, mockDP1, mockStatusPoller, nil, nil, nil, sched, mockJSON, logger)
+	sched := playlistschedule.New(ctx, mocks.CommandSender{Player: mockPlayer}, mockClock, func() *time.Location { return time.UTC }, logger)
+	handler := commandrouter.New(mockExecutor, mocks.CommandSender{Player: mockPlayer}, mockDP1, mockStatusPoller, nil, nil, nil, sched, mockJSON, logger)
 	active := &sigverify.Active{}
 	commandrouter.SetSignatureVerification(handler, commandrouter.SignatureVerificationOptions{Active: active}, logger)
 	sched.SetPushObserver(func(p playlistschedule.PushPhase) {
@@ -430,7 +430,7 @@ func TestCommandHandler_Process_DisplayPlaylist_Deferred_PendingUntilCutover(t *
 		ID:    "future-1",
 		Items: []dp1playlist.PlaylistItem{{ID: "future", Source: "https://example.com/future.html", DisplayAt: strPtr("2026-09-13T00:00:00Z")}},
 	}, Verification: &verdict}, dp1.CastPlan{}, nil)
-	mockCDP.EXPECT().Send(mocks.METHOD_EVALUATE, gomock.Any()).Times(0)
+	mockPlayer.EXPECT().Send(gomock.Any()).Times(0)
 	mockStatusPoller.EXPECT().ForceRefresh().Times(1)
 
 	result, err := handler.Process(ctx, displayPlaylistURLCommand(playlistURL))
@@ -468,7 +468,7 @@ func TestCommandHandler_Process_ScheduledCast_SurvivesReconnectRepush(t *testing
 	logger := zaptest.NewLogger(t, zaptest.Level(zap.FatalLevel))
 	ctx := context.Background()
 	mockExecutor := newRoutableExecutor(ctrl)
-	mockCDP := mocks.NewMockCDP(ctrl)
+	mockPlayer := mocks.NewMockPlayer(ctrl)
 	mockDP1 := mocks.NewMockDP1(ctrl)
 	mockStatusPoller := mocks.NewMockStatusPoller(ctrl)
 	mockJSON := mocks.NewMockJSON(ctrl)
@@ -478,9 +478,9 @@ func TestCommandHandler_Process_ScheduledCast_SurvivesReconnectRepush(t *testing
 		func(c context.Context, _ time.Duration) error { <-c.Done(); return c.Err() },
 	).AnyTimes()
 
-	sched := playlistschedule.New(ctx, mocks.CommandSender{CDP: mockCDP}, mockClock, func() *time.Location { return time.UTC }, logger)
+	sched := playlistschedule.New(ctx, mocks.CommandSender{Player: mockPlayer}, mockClock, func() *time.Location { return time.UTC }, logger)
 	defer sched.Stop()
-	handler := commandrouter.New(mockExecutor, mocks.CommandSender{CDP: mockCDP}, mockDP1, mockStatusPoller, nil, nil, nil, sched, mockJSON, logger)
+	handler := commandrouter.New(mockExecutor, mocks.CommandSender{Player: mockPlayer}, mockDP1, mockStatusPoller, nil, nil, nil, sched, mockJSON, logger)
 	active := &sigverify.Active{}
 	commandrouter.SetSignatureVerification(handler, commandrouter.SignatureVerificationOptions{Active: active}, logger)
 	sched.SetPushObserver(func(p playlistschedule.PushPhase) {
@@ -511,7 +511,7 @@ func TestCommandHandler_Process_ScheduledCast_SurvivesReconnectRepush(t *testing
 		ResolveSeriesCastPlan(ctx, gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any()).
 		DoAndReturn(passthroughCastPlan).
 		AnyTimes()
-	mockCDP.EXPECT().Send(mocks.METHOD_EVALUATE, gomock.Any()).Return(playerOkResponse(), nil).Times(1)
+	mockPlayer.EXPECT().Send(gomock.Any()).Return(playerOkResponse(), nil).Times(1)
 	mockStatusPoller.EXPECT().ForceRefresh().Times(1)
 
 	_, err := handler.Process(ctx, commands.Command{Type: commands.CMD_DISPLAY_PLAYLIST, Arguments: map[string]any{"dp1_call": playlistMap}})
@@ -525,8 +525,8 @@ func TestCommandHandler_Process_ScheduledCast_SurvivesReconnectRepush(t *testing
 	active.ClearCurrent()
 	_, ok = active.Lookup("sched-1", "")
 	require.False(t, ok)
-	mockCDP.EXPECT().Initialized().Return(true).AnyTimes()
-	mockCDP.EXPECT().Send(mocks.METHOD_EVALUATE, gomock.Any()).Return(playerOkResponse(), nil).Times(1)
+	mockPlayer.EXPECT().Ready().Return(true).AnyTimes()
+	mockPlayer.EXPECT().Send(gomock.Any()).Return(playerOkResponse(), nil).Times(1)
 	sched.RecomputeNow(ctx)
 
 	st, ok = active.Lookup("sched-1", "")
@@ -535,7 +535,7 @@ func TestCommandHandler_Process_ScheduledCast_SurvivesReconnectRepush(t *testing
 }
 
 // TestCommandHandler_Process_DisplayPlaylist_InvalidatesBeforeSend pins the
-// pre-send invalidation: at the moment the CDP send runs — when the player
+// pre-send invalidation: at the moment the player send runs — when the player
 // may already be showing the new document — the previous document's slot
 // (same URL) must already be gone, so a concurrent status round can only
 // omit, never re-attest the old verdict for the new document.
@@ -552,7 +552,7 @@ func TestCommandHandler_Process_DisplayPlaylist_InvalidatesBeforeSend(t *testing
 		Items: []dp1playlist.PlaylistItem{{ID: "i", Source: "https://example.com/a"}},
 	}, Verification: &unsigned}, dp1.CastPlan{}, nil).Times(1)
 	var atSend bool
-	ts.mockCDP.EXPECT().Send(mocks.METHOD_EVALUATE, gomock.Any()).DoAndReturn(func(string, map[string]any) (any, error) {
+	ts.mockPlayer.EXPECT().Send(gomock.Any()).DoAndReturn(func(string) (any, error) {
 		_, atSend = active.Lookup("", playlistURL)
 		return playerOkResponse(), nil
 	}).Times(1)
@@ -583,7 +583,7 @@ func TestCommandHandler_Process_DisplayPlaylist_PublishesInsidePushLock(t *testi
 	logger := zaptest.NewLogger(t, zaptest.Level(zap.FatalLevel))
 	ctx := context.Background()
 	mockExecutor := newRoutableExecutor(ctrl)
-	mockCDP := mocks.NewMockCDP(ctrl)
+	mockPlayer := mocks.NewMockPlayer(ctrl)
 	mockDP1 := mocks.NewMockDP1(ctrl)
 	mockStatusPoller := mocks.NewMockStatusPoller(ctrl)
 	mockJSON := mocks.NewMockJSON(ctrl)
@@ -593,8 +593,8 @@ func TestCommandHandler_Process_DisplayPlaylist_PublishesInsidePushLock(t *testi
 		func(c context.Context, _ time.Duration) error { <-c.Done(); return c.Err() },
 	).AnyTimes()
 
-	sched := playlistschedule.New(ctx, mocks.CommandSender{CDP: mockCDP}, mockClock, func() *time.Location { return time.UTC }, logger)
-	handler := commandrouter.New(mockExecutor, mocks.CommandSender{CDP: mockCDP}, mockDP1, mockStatusPoller, nil, nil, nil, sched, mockJSON, logger)
+	sched := playlistschedule.New(ctx, mocks.CommandSender{Player: mockPlayer}, mockClock, func() *time.Location { return time.UTC }, logger)
+	handler := commandrouter.New(mockExecutor, mocks.CommandSender{Player: mockPlayer}, mockDP1, mockStatusPoller, nil, nil, nil, sched, mockJSON, logger)
 	active := &sigverify.Active{}
 	commandrouter.SetSignatureVerification(handler, commandrouter.SignatureVerificationOptions{Active: active}, logger)
 
@@ -614,7 +614,7 @@ func TestCommandHandler_Process_DisplayPlaylist_PublishesInsidePushLock(t *testi
 	bDone := make(chan error, 1)
 	var bSawAttestation bool
 	sends := 0
-	mockCDP.EXPECT().Send(mocks.METHOD_EVALUATE, gomock.Any()).DoAndReturn(func(string, map[string]any) (any, error) {
+	mockPlayer.EXPECT().Send(gomock.Any()).DoAndReturn(func(string) (any, error) {
 		sends++
 		switch sends {
 		case 1: // A's send: kick off B, which must queue behind A's push lock.
