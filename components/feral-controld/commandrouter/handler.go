@@ -1499,26 +1499,22 @@ func (h *handler) Process(ctx context.Context, command commands.Command) (interf
 			castVerdict = playlist.Verification
 			castPlaylistID = playlist.ID
 		}
-		// Decided before the send: the host decides at least as late, so a
-		// cohort due here is due there too.
-		futureOnly := playlist != nil && !dp1.AnyDue(playlist.Items, time.Now(), sleepschedule.LocalTimezone())
+		// unplaced: the host may keep showing the outgoing document at the
+		// reply's generation (or later) under the same id, so no fence names
+		// what it will show — a future-only cast (no cohort due; decided
+		// before the send, and the host decides at least as late), a
+		// schedule_play (run after any number of generation bumps), and a
+		// controller's refresh:true (playback.update, which can defer and
+		// later reselect the outgoing document). Omit.
+		unplaced := playlist != nil && (!dp1.AnyDue(playlist.Items, time.Now(), sleepschedule.LocalTimezone()) ||
+			isSchedulePlay(command) || isSoftRefresh(command))
 		publishVerdict := func(deferred bool) {
 			if h.activeVerdict == nil || commandType != commands.CMD_DISPLAY_PLAYLIST || playlist == nil {
 				return
 			}
 			switch {
 			case deferred:
-			case futureOnly:
-				// The host keeps the outgoing work on screen and restamps it
-				// at this generation until a cohort activates; when the two
-				// share an id no fence tells them apart. Omit.
-				h.activeVerdict.Clear()
-			case isSchedulePlay(command):
-				// The host only stores a schedule_play cast and runs it at a
-				// later boundary, after any number of generation bumps (cohort
-				// boundaries, soft refreshes of what is on screen), so no
-				// fence taken now can tell the stored document from the one
-				// still showing. Omit until the next display.
+			case unplaced:
 				h.activeVerdict.Clear()
 			case castVerdict != nil:
 				h.activeVerdict.Set(castPlaylistID, schedulerSource.PlaylistURL, castVerdict.Status, castFence(result))
@@ -2192,6 +2188,11 @@ func castFence(result interface{}) sigverify.Fence {
 		return sigverify.Fence{}
 	}
 	return sigverify.Fence{Instance: instance, Generation: generation}
+}
+
+func isSoftRefresh(command commands.Command) bool {
+	refresh, _ := command.Arguments["refresh"].(bool)
+	return refresh
 }
 
 func isSchedulePlay(command commands.Command) bool {
