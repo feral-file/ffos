@@ -18,8 +18,10 @@ Where the detail lives:
 
 - Rules by area: `.cursor/rules/*.mdc`. Read the ones whose `globs` match the
   files you touch.
-- Sub-agent roles for the Agent tool (`reviewer`, `planner-researcher`,
-  `go-rust-maintainer`): `.codex/agents/`.
+- Sub-agent role briefs (`reviewer`, `planner-researcher`,
+  `go-rust-maintainer`): `.codex/agents/`. They are Codex agents, not
+  Claude Code agent types; to use one with the Agent tool, give its brief
+  in the prompt.
 - Per-component instructions: `components/*/AGENTS.md`.
 - Review posture: `prompts/code-review.md`. Execution plans: `PLANS.md`.
 - Build layers: `README.md`. Device update and recovery flows: `docs/`.
