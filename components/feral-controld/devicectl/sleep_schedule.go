@@ -326,8 +326,8 @@ func (e *executor) invalidatePlayerSleepState() {
 	// sleepScheduleFileMu discipline (invalidate is called from
 	// wakeSleepScheduleLoop's caller, not the file-lock holder), and put file
 	// I/O on the reconcile loop. The cache's zero value "" is neither awake nor
-	// sleeping, so a bare executor (loop never started) yields no onAwake
-	// fire — exactly the pinned no-sleep-edge case.
+	// sleeping, so a bare executor (loop never started) never reads as
+	// sleeping (wasSleepingLocked).
 	e.sleepDesiredAtInvalidate = e.sleepScheduleDesiredCache
 	e.sleepApplyMu.Unlock()
 	// Safe before the loop starts (nil wake channel is a no-op) — the loop's first
@@ -473,30 +473,13 @@ func (e *executor) applySleepTransition(ctx context.Context, state sleepschedule
 	//
 	//   • Shutdown does not wait for queued or in-flight DDC alignment.
 	e.sleepApplyMu.Lock()
-	wasSleeping := e.onAwakeWasSleepingLocked()
 	err := e.applySleepTransitionLocked(ctx, state, reason)
-	onAwake := e.onAwake
 	e.sleepApplyMu.Unlock()
-	// Fire outside sleepApplyMu: displayAt recompute does its own player round-trip
-	// and must not serialize behind (or extend) the sleep-transition critical section.
-	// Fire only on the sleep→awake EDGE, never on a successful re-drive of an
-	// already-awake player: the hook's job is to catch a displayAt timer that
-	// fired while the player slept, and re-drives are routine (every new
-	// player instance invalidates the tracker; wakeNow re-drives unconditionally).
-	// Firing on those would force-push — and visibly remount — a byte-identical
-	// active set on top of the playlist a restarted player
-	// already restores. A FAILED previous sleep apply still counts as the edge:
-	// the player state is unknown and a timer may have fired into it, so the
-	// recompute errs toward one redundant push over a stale playlist.
-	if err == nil && state == sleepschedule.StateAwake && wasSleeping && onAwake != nil {
-		onAwake(ctx)
-	}
 	// Swallow the generation-race sentinel specifically before
 	// returning to this function's RPC-facing caller (setSleepSchedule /
 	// sleepNow / wakeNow): the send itself did not fail, so a manual
 	// override must still report success — see
-	// errSleepTransitionGenerationRace's doc. The onAwake suppression above
-	// already happened correctly against the non-nil err.
+	// errSleepTransitionGenerationRace's doc.
 	if errors.Is(err, errSleepTransitionGenerationRace) {
 		return nil
 	}
@@ -580,15 +563,9 @@ func (e *executor) applySleepTransitionLocked(ctx context.Context, state sleepsc
 	// against whatever document is current now, rather than trusting a stale
 	// success.
 	//
-	// Returns errSleepTransitionGenerationRace, NOT nil: a nil
-	// return here reads as "applied" to applySleepTransition's onAwake edge
-	// check, which would fire onAwake for an UNCONFIRMED wake — and fire
-	// AGAIN when the schedule loop's next tick re-drives the (still
-	// playerUnknownFailed) tracker, double-recomputing displayAt. Returning
-	// this distinct, mirror-the-failed-apply error suppresses onAwake here
-	// (exactly like a real send failure) and skips applyFfpPowerStateAsync/
-	// ForceRefresh below, which is correct — nothing here was actually
-	// confirmed applied. applySleepTransition (the RPC-facing path) swallows
+	// Returns errSleepTransitionGenerationRace, NOT nil: like a real send
+	// failure it skips applyFfpPowerStateAsync/ForceRefresh below, which is
+	// correct — nothing here was actually confirmed applied. applySleepTransition (the RPC-facing path) swallows
 	// this SPECIFIC error before returning to its own caller: the send
 	// itself did not fail, so a manual override still reports success to the
 	// relayer — only the internal tracker's bookkeeping withholds "applied".
@@ -628,11 +605,9 @@ func (e *executor) applySleepTransitionLocked(ctx context.Context, state sleepsc
 	return nil
 }
 
-// onAwakeWasSleepingLocked evaluates the onAwake edge predicate (design doc
-// §7) against the CURRENT (pre-transition) tracker record; caller must
-// hold sleepApplyMu and call this BEFORE applySleepTransitionLocked
-// overwrites the record.
-func (e *executor) onAwakeWasSleepingLocked() bool {
+// wasSleepingLocked reports whether the player was last left sleeping
+// (design doc §7), from the tracker record; caller must hold sleepApplyMu.
+func (e *executor) wasSleepingLocked() bool {
 	switch e.sleepPlayerState {
 	case playerSleeping:
 		return true
@@ -643,49 +618,11 @@ func (e *executor) onAwakeWasSleepingLocked() bool {
 		return e.sleepAttempted == sleepschedule.StateSleeping || e.sleepLastGood == sleepschedule.StateSleeping
 	case playerFreshDocument:
 		// A restart while the schedule said sleeping, with the
-		// sleeping re-drive skipped/deferred, must still fire at the wake
-		// boundary — the displayAt recompute must not stay silent from boot
-		// to the wake edge.
+		// sleeping re-drive skipped/deferred, still counts as sleeping.
 		return e.sleepDesiredAtInvalidate == sleepschedule.StateSleeping
 	default:
 		return false
 	}
-}
-
-// SetOnAwake registers a callback invoked after a successful sleep→awake
-// transition (the edge, not every awake re-drive). Safe before or after the
-// sleep schedule loop starts.
-func SetOnAwake(exec Executor, fn func(context.Context), logger *zap.Logger) {
-	setter, ok := exec.(interface{ setOnAwake(func(context.Context)) })
-	if !ok {
-		logger.Warn("Executor does not support on-awake hook")
-		return
-	}
-	setter.setOnAwake(fn)
-}
-
-func (e *executor) setOnAwake(fn func(context.Context)) {
-	e.sleepApplyMu.Lock()
-	defer e.sleepApplyMu.Unlock()
-	e.onAwake = fn
-}
-
-// SetWithPlayerPush registers the playlist-write serialization hook shared with
-// displayAt scheduling. It intentionally serializes claim-time default fallback
-// writes without giving devicectl permission to clear scheduler-owned cache.
-func SetWithPlayerPush(exec Executor, fn func(func()), logger *zap.Logger) {
-	setter, ok := exec.(interface{ setWithPlayerPush(func(func())) })
-	if !ok {
-		logger.Warn("Executor does not support player-push serialization hook")
-		return
-	}
-	setter.setWithPlayerPush(fn)
-}
-
-func (e *executor) setWithPlayerPush(fn func(func())) {
-	e.sleepApplyMu.Lock()
-	defer e.sleepApplyMu.Unlock()
-	e.withPlayerPush = fn
 }
 
 // applySleepTransitionIfChanged drives a transition only when it is not already
@@ -754,16 +691,8 @@ func (e *executor) applySleepTransitionIfChanged(ctx context.Context, state slee
 		return nil
 	}
 
-	wasSleeping := e.onAwakeWasSleepingLocked()
 	err := e.applySleepTransitionLocked(ctx, state, reason)
-	onAwake := e.onAwake
 	e.sleepApplyMu.Unlock()
-	// Sleep→awake edge only — see applySleepTransition for why re-drives
-	// (tracker invalidated on a new player instance, or a failed awake retry) must
-	// not re-fire the displayAt recompute.
-	if err == nil && state == sleepschedule.StateAwake && wasSleeping && onAwake != nil {
-		onAwake(ctx)
-	}
 	return err
 }
 
@@ -919,12 +848,11 @@ func (e *executor) applyFfpPowerState(ctx context.Context, state sleepschedule.S
 // wake (tracker playerUnknownFailed, attempted awake, desired awake) still
 // needs one: the player was last confirmed sleeping, so the display request
 // must retry the wake rather than forward into it. The predicate therefore
-// takes the onAwake edge's own view of "was sleeping"
-// (onAwakeWasSleepingLocked, which keeps a failed wake eligible through
-// sleepLastGood) OR the schedule's desired state, so a player restarted
-// inside the sleep window is woken by override before the loop can sleep it
-// again. Executors without the tracker (test doubles) yield an always-false
-// predicate.
+// takes the tracker's view of "was sleeping" (wasSleepingLocked, which keeps
+// a failed wake eligible through sleepLastGood) OR the schedule's desired
+// state, so a player restarted inside the sleep window is woken by override
+// before the loop can sleep it again. Executors without the tracker (test
+// doubles) yield an always-false predicate.
 func PlayerCastWakeGate(exec Executor) func() bool {
 	g, ok := exec.(interface{ playerNeedsWakeForCast() bool })
 	if !ok {
@@ -937,5 +865,5 @@ func PlayerCastWakeGate(exec Executor) func() bool {
 func (e *executor) playerNeedsWakeForCast() bool {
 	e.sleepApplyMu.Lock()
 	defer e.sleepApplyMu.Unlock()
-	return e.sleepScheduleDesiredCache == sleepschedule.StateSleeping || e.onAwakeWasSleepingLocked()
+	return e.sleepScheduleDesiredCache == sleepschedule.StateSleeping || e.wasSleepingLocked()
 }

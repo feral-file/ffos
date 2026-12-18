@@ -59,18 +59,13 @@ for relayer topic assignment:
   (`playback.replace` and its siblings; no JavaScript crosses the player
   socket). Controld defaults a missing `intent.action` to `now_display` so the
   player accepts the request. When the
-  playlist contains item-level `displayAt` values, controld filters them to the
-  current active set before sending, commits only the refreshable source identity to
-  durable cache after the player accepts that filtered request, keeps the resolved
-  full playlist in memory, and advances the player on the next `displayAt`
-  (timer), sleep-schedule wake, or a new player instance with a force display
-  (`intent.action=now_display`, not `refresh: true`) so cutover is not deferred
-  until the current artwork duration ends. URL / dynamic playlist refresh still
-  uses `refresh: true`, except the first scheduled reconstruction after a
-  controld restart force-displays because scheduler ownership may need to be
-  restored from persisted state. Every display request is then filtered against the
+  playlist contains item-level `displayAt` values, controld sends the whole
+  list with `activationTimes` and the native host advances it on its own
+  clock. URL / dynamic playlist refresh still
+  uses `refresh: true`, except the startup loop's escalation after repeated
+  rejections, which force-displays. Every display request is then filtered against the
   device's content policy for the request's `contentContext` before it reaches
-  the player, so a playlist without item-level `displayAt` is forwarded unchanged only
+  the player, so a playlist is forwarded unchanged only
   when the policy admits all of its items (see "Content policy effect on
   playlists" below). An optional `request.startItem`
   (`{ "id", "source" }`, either member optional) names the work the display request
@@ -796,8 +791,7 @@ A display request that still carries the walk is refused by name, below.
 Current success response: the player's reply as `playercontrol.Native`
 shapes it (`{"ok": true, "outcome": ..., "runtime": {...}}`), with the
 signature verdict merged in as
-additive keys beside `ok` (the displayAt-deferred acceptance
-`{"ok": true, "deferred": true}` carries them too):
+additive keys beside `ok`:
 
 ```json
 {
@@ -3679,10 +3673,9 @@ The device filters the playlist against its policy before displaying:
   themselves remain signed in the source.
 - When the projection is empty, the request is refused with `contentBlocked`
   (HTTP 422 on the LAN hub, `"error":"contentBlocked"` over the relayer). A
-  scheduled **cutover** whose cohort projects empty is different: there is no
-  caller to refuse, so the empty list is sent with `retireBlockedCurrent` —
-  retiring the frame rather than leaving blocked content on screen because the
-  only cohort that could replace it is the one the policy emptied.
+  periodic **refresh** whose projection is empty is different: there is no
+  caller to refuse, so the empty list is sent with `retireBlockedCurrent` when
+  the item on screen is itself blocked, and otherwise nothing is sent.
 
 **Only `mature` hides anything.** A `contentRating` this build does not
 recognize is treated exactly as **unrated** — `general`, an absent rating, and

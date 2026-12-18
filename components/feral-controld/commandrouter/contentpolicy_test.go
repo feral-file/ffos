@@ -17,7 +17,6 @@ import (
 	"github.com/golang/mock/gomock"
 	"github.com/stretchr/testify/require"
 
-	"github.com/display-protocol/dp1-go/extension/contentrating"
 	dp1playlist "github.com/display-protocol/dp1-go/playlist"
 
 	"github.com/feral-file/ffos-user/components/feral-controld/commandrouter"
@@ -218,64 +217,6 @@ func TestGetContentPolicyIsUnavailableWhileTheStoreIsNotDurable(t *testing.T) {
 	require.Equal(t, "contentPolicyUnavailable", result.(map[string]interface{})["error"])
 }
 
-// capturingScheduler records the projector the router installs. Embedding the
-// interface satisfies the rest of it; every other method would panic if called,
-// which is the point — this test exercises only the projector wiring.
-type capturingScheduler struct {
-	playlistschedule.Scheduler
-	projector playlistschedule.Projector
-}
-
-func (c *capturingScheduler) SetProjector(p playlistschedule.Projector) { c.projector = p }
-
-// The router must install the scheduler projector when the content policy is
-// wired, and that projector must apply the CURRENT policy — a displayAt cutover
-// replays a cohort of a document the router filtered once, at accept time, so a
-// policy tightened afterwards reaches those cohorts only here.
-func TestSetContentPolicyInstallsTheSchedulerProjector(t *testing.T) {
-	ctrl := gomock.NewController(t)
-	store, err := contentpolicy.Open(filepath.Join(t.TempDir(), "policy.json"), false)
-	require.NoError(t, err)
-	sched := &capturingScheduler{}
-	h := commandrouter.New(newRoutableExecutor(ctrl), mocks.CommandSender{Player: mocks.NewMockPlayer(ctrl)}, newPassthroughMockDP1(ctrl),
-		mocks.NewMockStatusPoller(ctrl), nil, nil, nil, sched, wrapper.NewJSON(), zaptest.NewLogger(t))
-	commandrouter.SetContentPolicy(h, store, zaptest.NewLogger(t))
-	require.NotNil(t, sched.projector, "scheduler pushes would escape the content policy")
-
-	mature := contentrating.RatingMature
-	cohort := &dp1.Playlist{Playlist: dp1playlist.Playlist{Items: []dp1playlist.PlaylistItem{
-		{ID: "ok", Source: "https://ok"},
-		{ID: "mature", Source: "https://mature", ContentRating: &mature},
-	}}}
-
-	projected, empty := sched.projector(cohort, "curated")
-	require.False(t, empty)
-	require.Len(t, projected.Items, 1)
-	require.Equal(t, "ok", projected.Items[0].ID)
-
-	// Relaxed personal context admits the same cohort whole.
-	projected, empty = sched.projector(cohort, "personal")
-	require.False(t, empty)
-	require.Len(t, projected.Items, 2)
-
-	// A policy change is picked up without re-installing the projector.
-	store.Lock()
-	_, err = store.UpdateLocked(false, true)
-	store.Unlock()
-	require.NoError(t, err)
-	projected, empty = sched.projector(cohort, "personal")
-	require.False(t, empty)
-	require.Len(t, projected.Items, 1, "a tightened policy must reach later cutovers")
-
-	// An all-blocked cohort reports empty so the push is dropped rather than
-	// sent as an empty displayPlaylist the player would reject.
-	allMature := &dp1.Playlist{Playlist: dp1playlist.Playlist{Items: []dp1playlist.PlaylistItem{
-		{ID: "mature", Source: "https://mature", ContentRating: &mature},
-	}}}
-	_, empty = sched.projector(allMature, "curated")
-	require.True(t, empty)
-}
-
 // A modern player that answers ok:true with a policy that does not match is a
 // synchronization failure, not a missing capability.
 func TestContentPolicyKeepsAMismatchedAckUnavailable(t *testing.T) {
@@ -317,17 +258,14 @@ func TestDisplayPlaylistRejectsAnExplicitlyEmptyContentContext(t *testing.T) {
 	}
 }
 
-// barrierScheduler records whether a callback ran inside WithPlayerPush, which
-// is the barrier that keeps a policy activation from being acknowledged while a
-// scheduler cutover already holding pushMu is still in flight with the old
-// policy's cohort.
+// barrierScheduler records whether a callback ran inside WithPlayerPush, the
+// player-push lock that orders a policy activation against playlist sends.
 type barrierScheduler struct {
 	playlistschedule.Scheduler
 	inPush  bool
 	entered bool
 }
 
-func (b *barrierScheduler) SetProjector(playlistschedule.Projector) {}
 func (b *barrierScheduler) WithPlayerPush(fn func()) {
 	b.entered = true
 	b.inPush = true
@@ -336,9 +274,8 @@ func (b *barrierScheduler) WithPlayerPush(fn func()) {
 }
 
 // The durable write AND the player acknowledgement must both happen under the
-// player-push lock. Otherwise a timer push that already snapshotted the old
-// policy can deliver its cohort after setContentPolicy has answered active:true.
-func TestSetContentPolicySerializesWithSchedulerPushes(t *testing.T) {
+// player-push lock, ordered against display requests and refreshes.
+func TestSetContentPolicySerializesWithPlayerPushes(t *testing.T) {
 	ctrl := gomock.NewController(t)
 	player := mocks.NewMockPlayer(ctrl)
 	store, err := contentpolicy.Open(filepath.Join(t.TempDir(), "policy.json"), false)
@@ -986,37 +923,6 @@ func TestDisplayPlaylistRechecksSignedURLsAfterTheProjection(t *testing.T) {
 	require.Error(t, err)
 	var unreachable *commandrouter.SourceUnreachableError
 	require.ErrorAs(t, err, &unreachable)
-}
-
-// A schedule persisted before contentContext existed restores with an empty
-// value, which means "from before", not "curated" — the router sets the field
-// on every source it hands the scheduler. Projecting it as curated would strip
-// the mature items an owner scheduled as personal, at the first cutover after
-// an upgrade.
-func TestSchedulerProjectorLeavesALegacyCohortUnprojected(t *testing.T) {
-	ctrl := gomock.NewController(t)
-	store, err := contentpolicy.Open(filepath.Join(t.TempDir(), "policy.json"), false)
-	require.NoError(t, err)
-	sched := &capturingScheduler{}
-	h := commandrouter.New(newRoutableExecutor(ctrl), mocks.CommandSender{Player: mocks.NewMockPlayer(ctrl)}, newPassthroughMockDP1(ctrl),
-		mocks.NewMockStatusPoller(ctrl), nil, nil, nil, sched, wrapper.NewJSON(), zaptest.NewLogger(t))
-	commandrouter.SetContentPolicy(h, store, zaptest.NewLogger(t))
-	require.NotNil(t, sched.projector)
-
-	mature := contentrating.RatingMature
-	cohort := &dp1.Playlist{Playlist: dp1playlist.Playlist{Items: []dp1playlist.PlaylistItem{
-		{ID: "ok", Source: "https://ok"},
-		{ID: "mature", Source: "https://mature", ContentRating: &mature},
-	}}}
-
-	projected, empty := sched.projector(cohort, "")
-	require.False(t, empty)
-	require.Len(t, projected.Items, 2, "a pre-feature schedule must not be reclassified as curated")
-
-	// A known context still projects.
-	projected, empty = sched.projector(cohort, "curated")
-	require.False(t, empty)
-	require.Len(t, projected.Items, 1)
 }
 
 // fakePolicyRefresher records the re-send an accepted policy change triggers.

@@ -198,51 +198,13 @@ func (h *handler) setDeviceLocalMaterializer(m DeviceLocalMaterializer) { h.onch
 
 func (h *handler) setContentPolicy(policy *contentpolicy.Store) {
 	h.contentPolicy = policy
-	if h.scheduler == nil || policy == nil {
-		return
-	}
-	// A displayAt cutover is the one display request this router does not mediate: it
-	// replays a later cohort of a document that was policy-filtered once, when
-	// it was displayed. Without this projection a policy tightened afterwards would
-	// never reach those cohorts. Reads the store's lock-free Snapshot because
-	// this runs on the scheduler's push path — see playlistschedule.Projector.
-	h.scheduler.SetProjector(func(playlist *dp1.Playlist, contentContext string) (*dp1.Playlist, bool) {
-		// An EMPTY context on a scheduler source means the schedule was
-		// persisted before this field existed, not that it was curated: the
-		// router sets the field on every source it hands the scheduler. Guessing
-		// curated here would strip the mature items an owner sent as personal
-		// at the first cutover after an upgrade, so the cohort is displayed as the
-		// original display request admitted it — matching what the refresher does with the
-		// same signal.
-		if contentContext == "" {
-			return playlist, false
-		}
-		origin, err := contentpolicy.NormalizeContext(contentContext)
-		if err != nil {
-			origin = contentpolicy.ContextCurated
-		}
-		projected, empty, projectErr := policy.Snapshot().Project(&playlist.Playlist, origin)
-		if projectErr != nil {
-			// Fail open on a malformed cache rather than silently blanking a
-			// scheduled wall: the router already validated this document.
-			return playlist, false
-		}
-		out := *playlist
-		out.Playlist = *projected
-		return &out, empty
-	})
 }
 
 // SyncContentPolicy pushes the stored policy to the current player generation.
 // It runs on reconnect, when the player has just come up on ITS defaults.
 //
-// Serialized against scheduler-owned pushes, not only against display requests: a due
-// timer or wake recompute holds pushMu and reads the lock-free policy snapshot,
-// so without this barrier it could deliver a cohort to the freshly defaulted
-// player before this acknowledgement lands — and the scheduler records that
-// cohort as delivered, so nothing replays it once the sync succeeds. An
-// acknowledged showMatureContent:true would then visibly fail after a player
-// restart until some later display request, refresh or cutover.
+// Serialized against display requests and refreshes under the player-push
+// lock, so the policy and a playlist send cannot interleave.
 //
 // Lock order is the same one displayPlaylist and setContentPolicy use: content
 // policy store, then pushMu.
@@ -496,10 +458,11 @@ func (h *handler) Process(ctx context.Context, command commands.Command) (interf
 		return h.handleDisplayCapsule(ctx, command.Arguments)
 	}
 
+	// The host owns default playback: it plays its own default playlist, or
+	// nothing with onlyIfNoPlaylist. The verdict slot needs no clear: the
+	// default playlist's id never matches it.
 	if commandType == commands.CMD_DISPLAY_DEFAULT_PLAYLIST {
-		if owner, ok := h.player.(interface{ OwnsSchedule() bool }); ok && owner.OwnsSchedule() {
-			return h.player.Send(ctx, command)
-		}
+		return h.displayDefaultPlaylist(ctx, command)
 	}
 
 	if nativeControl(commandType) {
@@ -736,29 +699,7 @@ func (h *handler) Process(ctx context.Context, command commands.Command) (interf
 			return nil, err
 		}
 		var playlist *dp1.Playlist
-		var schedulerSnapshot playlistschedule.Snapshot
 		var schedulerSource playlistschedule.Source
-		// scheduleUnfilteredItems is set only inside the
-		// CMD_DISPLAY_PLAYLIST+scheduler branch further down, to that
-		// branch's own fullPlaylist.Items — the content-policy-filtered
-		// but NOT YET schedule-filtered list — right where that branch
-		// captures fullPlaylist, before PrepareWithSource narrows playlist
-		// itself down to the active-now cohort. Declared at this outer
-		// scope because that branch and the accepted-pick push defer
-		// (further down still) sit in different, narrower blocks that do
-		// not otherwise share one. Stays nil on every other path (no
-		// scheduler, or this display request carries no displayAt schedule at all),
-		// in which case the push defer falls back to playlist.Items
-		// directly. Without this, the defer's own survival check — reading
-		// playlist.Items AFTER PrepareWithSource has already dropped a
-		// not-yet-due segment's items entirely — would read a
-		// legitimately-decided but not-yet-displayed random pick as
-		// "never survived" and never push it (run-reviewer consolidated F1
-		// on pass 4 of this fix, 2026-11-16): displayAt only defers WHEN a
-		// segment shows, never WHAT it resolved to, so the survival check
-		// a pick needs is against the fully content-policy-filtered list,
-		// not the schedule-active subset.
-		var scheduleUnfilteredItems []dp1playlist.PlaylistItem
 		// replayScopeTouched records whether THIS request reached
 		// syncReplayScope (even a failed sync counts — it still bumps the
 		// playback generation). The corrective resync in the failure defer
@@ -1035,7 +976,7 @@ func (h *handler) Process(ctx context.Context, command commands.Command) (interf
 					seriesCastPlan = h.dp1.ResolveSeriesCastPlan(ctx, *playlist, playlistBytes, deviceSeriesMode, dp1.CAST_PLAYLIST_ITEMS_LIMIT)
 					narrowed := *playlist
 					narrowed.Items = seriesCastPlan.Narrow(deviceSeriesMode)
-					// A later cutover expands the next day's series from the
+					// A later day's series is expanded from the
 					// UNEXPANDED document, which neither the player nor its
 					// status holds, so the source keeps it (a playlistUrl or
 					// dynamic cast re-resolves its own source instead).
@@ -1100,9 +1041,7 @@ func (h *handler) Process(ctx context.Context, command commands.Command) (interf
 			// err alone: Process's returns are unnamed, so a rejection such
 			// as `return nil, filterErr` never assigns err, but every
 			// rejection leaves result without ok:true (it is nil until the
-			// player send, and the send's own reply otherwise). A
-			// displayAt-deferred acceptance reports ok:true and counts as
-			// accepted, same as the scheduler keeps the display request.
+			// player send, and the send's own reply otherwise).
 			seriesCastSeq := h.rememberSeriesCast(*playlist, seriesCastPlan, contentContext, schedulerSource)
 			// preFilterPlan/preFilterItems/preFilterDeviceMode feed
 			// RandomPicksFromNarrowed's lockstep walk below, which is only
@@ -1131,18 +1070,12 @@ func (h *handler) Process(ctx context.Context, command commands.Command) (interf
 				// below has already run — are pushed; checked by Source
 				// membership, never by re-running the lockstep walk against
 				// the filtered list, which filtering can desync
-				// (survivingRandomPicks's own doc). That list is
-				// scheduleUnfilteredItems when this display request went through the
-				// scheduler branch (schedule-deferred is not the same as
-				// never-displayed — see that variable's own doc), or
-				// playlist.Items otherwise.
+				// (survivingRandomPicks's own doc). The host receives the
+				// whole list, future displayAt cohorts included, so that is
+				// playlist.Items.
 				if accepted && h.acceptedPickRecorder != nil {
-					finalItems := playlist.Items
-					if scheduleUnfilteredItems != nil {
-						finalItems = scheduleUnfilteredItems
-					}
 					candidates := preFilterPlan.RandomPicksFromNarrowed(preFilterDeviceMode, preFilterItems)
-					survived := survivingRandomPicks(candidates, finalItems)
+					survived := survivingRandomPicks(candidates, playlist.Items)
 					for i := range survived {
 						survived[i].Seq = seriesCastSeq
 					}
@@ -1235,9 +1168,8 @@ func (h *handler) Process(ctx context.Context, command commands.Command) (interf
 				// the current cohort can be dead NOW and live at display
 				// time — publish-then-upload is the normal premiere
 				// ordering, so a scheduled drop's sources routinely 404
-				// until go-live, and rejecting would silently lose the display request
-				// the scheduler was about to defer-accept and arm a timer
-				// for (the {ok:true, deferred:true} path below). Since the
+				// until go-live, and rejecting would silently lose a display request
+				// the host would have scheduled. Since the
 				// probe can therefore never affect a scheduled display request, it is
 				// skipped entirely for them — see the branch below.
 				scheduledPlaylist := false
@@ -1253,10 +1185,9 @@ func (h *handler) Process(ctx context.Context, command commands.Command) (interf
 					// (dead-now is not dead-at-display-time), so on this
 					// path it buys only log lines — at a price of up to
 					// probePhaseCeiling of added latency sitting directly
-					// in front of PrepareWithSource arming the timer and
-					// sending the current cohort, which can make a due
-					// cutover visibly late (#308 review). The scheduler's
-					// timing contract wins; dead scheduled sources surface
+					// in front of the send, which can make a due cohort
+					// visibly late (#308 review). The schedule's timing
+					// contract wins; dead scheduled sources surface
 					// when the cohort actually fails to render, and via
 					// the playlist-refresher follow-up tracked in #304.
 					h.logger.Debug("displayPlaylist: displayAt-scheduled playlist; source preflight skipped",
@@ -1361,7 +1292,7 @@ func (h *handler) Process(ctx context.Context, command commands.Command) (interf
 			// must not be outrun by this display request. A policy RELAXED during the
 			// probe does not re-admit what was already filtered out, matching
 			// the rest of this path — those items were never probed, and a
-			// relaxed policy takes effect on the next display request, refresh or cutover.
+			// relaxed policy takes effect on the next display request or refresh.
 			//
 			// LOCK ORDER, load-bearing: content policy BEFORE the kiosk replay
 			// playback lock, which is acquired a few lines below. The
@@ -1437,14 +1368,13 @@ func (h *handler) Process(ctx context.Context, command commands.Command) (interf
 		// replay is a strict enhancement over the live path.
 		//
 		// Callers invoke this ONLY once a player send for p is actually
-		// going to happen, immediately before it — never for a display request the
-		// scheduler defers or rejects. Scope must keep tracking what is
-		// genuinely on screen: a deferred (future-only) display request leaves the
-		// previous playlist displaying, and switching interception to the
-		// new playlist anyway would — under a fail_closed scope — start
-		// blocking the on-screen playlist's own requests even with live
-		// network, until a later corrective pass noticed
-		// (feral-file/ffos-user#229 review finding).
+		// going to happen, immediately before it — never for a display request
+		// rejected first. Scope must keep tracking what is genuinely on
+		// screen: switching interception to a playlist that never reached
+		// the player would — under a fail_closed scope — start blocking the
+		// on-screen playlist's own requests even with live network, until a
+		// later corrective pass noticed (feral-file/ffos-user#229 review
+		// finding).
 		syncReplayScope := func(p *dp1.Playlist) {
 			if h.kioskReplay == nil || p == nil {
 				return
@@ -1481,16 +1411,13 @@ func (h *handler) Process(ctx context.Context, command commands.Command) (interf
 		// publishVerdict records what this cast did to the screen in the
 		// active-verdict slot (#307). It MUST run inside the same player-push
 		// critical section as the send it describes: WithPlayerPush orders
-		// display requests, refreshes, and scheduler cutovers, and a publication after
+		// display requests and refreshes, and a publication after
 		// the lock is released could land after a later request's, leaving the
 		// slot describing a playlist that is no longer on screen. A display request
 		// without a verdict (the cached-copy fallback) CLEARS the slot rather
 		// than leaving a previous request's verdict standing for the same URL.
-		// A displayAt-deferred acceptance leaves the slot alone: nothing new
-		// reached the player, and the previous playlist keeps showing.
-		// Captured BEFORE the scheduler filters the playlist below: the
-		// verdict describes the document as resolved, and the identity is
-		// read from the same pre-filter document so it cannot drift.
+		// Captured here: the verdict describes the document as resolved, and
+		// the identity is read from the same document so it cannot drift.
 		var castVerdict *sigverify.Verdict
 		var castPlaylistID string
 		if commandType == commands.CMD_DISPLAY_PLAYLIST && playlist != nil {
@@ -1498,12 +1425,11 @@ func (h *handler) Process(ctx context.Context, command commands.Command) (interf
 			castVerdict = playlist.Verification
 			castPlaylistID = playlist.ID
 		}
-		publishVerdict := func(deferred bool) {
+		publishVerdict := func() {
 			if h.activeVerdict == nil || commandType != commands.CMD_DISPLAY_PLAYLIST || playlist == nil {
 				return
 			}
 			switch {
-			case deferred:
 			case castVerdict != nil:
 				h.activeVerdict.Set(castPlaylistID, schedulerSource.PlaylistURL, castVerdict.Status, castFence(command, result))
 			default:
@@ -1511,7 +1437,7 @@ func (h *handler) Process(ctx context.Context, command commands.Command) (interf
 			}
 			// Keep the original inline dynamic document for refresh diagnostics;
 			// player status omits its verification verdict.
-			if !deferred && h.scheduler != nil {
+			if h.scheduler != nil {
 				if schedulerSource.DynamicPlaylist != nil && schedulerSource.PlaylistURL == "" {
 					h.scheduler.SetInlineDynamicSource(schedulerSource.DynamicPlaylist)
 				} else {
@@ -1535,121 +1461,48 @@ func (h *handler) Process(ctx context.Context, command commands.Command) (interf
 			}
 		}
 
-		// clearVerdictForDefaultPlayback: an accepted displayDefaultPlaylist
-		// puts player-owned content on screen that controld never verified —
-		// or, with onlyIfNoPlaylist, may no-op. Either way controld can no
-		// longer vouch for what is showing, so current is cleared (omission,
-		// never a stale claim). Pending is kept: this command does not clear
-		// scheduler authority (see the case comment below).
-		clearVerdictForDefaultPlayback := func() {
-			if commandType != commands.CMD_DISPLAY_DEFAULT_PLAYLIST {
-				return
-			}
-			if h.activeVerdict != nil {
-				h.activeVerdict.Clear()
-			}
-			// See clearSeriesCast's doc: the same inability to prove a real
-			// replacement (vs. an onlyIfNoPlaylist no-op) applies to the
-			// cached series this device may be tracking.
-			h.clearSeriesCast()
-		}
-
-		// Forward to the player. displayPlaylist and displayDefaultPlaylist share the
-		// scheduler push lock with RecomputeNow so a stale timed push cannot land
-		// after a newer display request or fallback.
-		// displayDefaultPlaylist is player-owned fallback today; it may no-op
-		// successfully, so this path must not clear scheduler authority until
-		// controld can prove that default playback replaced the current playlist.
+		// Forward to the player. A display request takes the player-push lock
+		// (WithPlayerPush) so a refresh that resolved before it cannot land
+		// after it: Prepare advances the authority token that refresh
+		// re-checks under the same lock.
 		switch {
 		case commandType == commands.CMD_DISPLAY_PLAYLIST && h.scheduler != nil:
 			h.scheduler.WithPlayerPush(func() {
-				schedulerSnapshot = h.scheduler.Snapshot()
-				// Filter displayAt playlists to the active set before the player
-				// sees them. The scheduler keeps the full list for timer/wake updates.
-				fullPlaylist := playlist
-				scheduleUnfilteredItems = fullPlaylist.Items
-				playlist = h.scheduler.PrepareWithSource(playlist, schedulerSource)
+				playlist = h.scheduler.Prepare(playlist)
 				if playlist == nil {
 					err = fmt.Errorf("playlist has invalid displayAt")
-					h.scheduler.Restore(schedulerSnapshot)
 					return
 				}
-				if len(playlist.Items) == 0 {
-					// The scheduler retained and armed the future schedule; the
-					// player rejects an empty displayPlaylist, so leave its current
-					// artwork in place until a cohort becomes eligible. Replay
-					// scope is deliberately NOT synced on this path (see
-					// syncReplayScope's caller contract): nothing new reaches
-					// the screen, so interception must stay pointed at the
-					// playlist that keeps displaying.
-					h.scheduler.Commit()
-					publishVerdict(true)
-					// A relayer RPC and hub request both need an explicit acceptance
-					// response even though nothing was sent to the player. This also prevents
-					// playback metrics from treating the deferred schedule as a failure.
-					result = map[string]interface{}{
-						"message": map[string]interface{}{"ok": true, "deferred": true},
-					}
-					return
-				}
-				// Scope the FULL playlist's items, not just the filtered
-				// active cohort: the scheduler's own timer/wake/retry
-				// cutovers push later cohorts of this same playlist
-				// directly (playlistschedule's push), with no replay-scope
-				// hook of their own, so the scope installed here must
-				// already cover every cohort a cutover can display. The
-				// cost is only precision, in the safe direction: uncached
-				// future items keep the scope "mixed", whose miss policy
-				// is pass-through rather than fail_closed (see
-				// Replayer.EnableForPlaylist), and the playlist-refresher's
-				// periodic pass re-syncs as downloads complete.
-				syncReplayScope(fullPlaylist)
+				syncReplayScope(playlist)
 				// A cache-rescued display request can only show artwork through replay,
 				// so a scope-sync failure means the rescue's one path to the
 				// screen is gone: reject with the preflight's own evidence
 				// instead of forwarding a display request whose every origin is proven
-				// dead (see rescuedByCache's doc). Restore mirrors the other
-				// pre-send failure exits from this closure.
+				// dead (see rescuedByCache's doc).
 				if rescuedByCache && (scopeSyncErr != nil || scopeSyncEnabled == 0) {
 					err = &SourceUnreachableError{Results: rescueProbeResults}
-					h.scheduler.Restore(schedulerSnapshot)
 					return
 				}
 				command.Arguments["dp1_call"] = playlist
 				invalidateVerdictBeforeSend()
 				result, err = h.sendPlayerCommand(ctx, command)
-				if err != nil || !playerresponse.OK(result) {
-					h.scheduler.Restore(schedulerSnapshot)
-				} else {
-					h.scheduler.Commit()
-					publishVerdict(false)
-					// Retained independent of whether this display request carries a
+				if err == nil && playerresponse.OK(result) {
+					publishVerdict()
+					// Retained whether or not this display request carries a
 					// displayAt schedule, and NOT inside publishVerdict: that
 					// closure returns immediately when h.activeVerdict is nil
 					// (signature verification disabled), which must not also
-					// disable this. PrepareWithSource above only persists
-					// schedulerSource into the scheduler's own source field
-					// for a scheduled result (see its doc), so an unscheduled
-					// recastForMode re-display — which reaches here as a static
-					// dp1_call with no playlistUrl/dynamicQuery of its own —
-					// would otherwise leave the refresher with no way to
-					// learn the original source (feralfile-bot F1 on PR #454,
-					// 2026-11-10 14:15).
+					// disable this. An unscheduled recastForMode re-display —
+					// which reaches here as a static dp1_call with no
+					// playlistUrl/dynamicQuery of its own — would otherwise
+					// leave the refresher with no way to learn the original
+					// source (feralfile-bot F1 on PR #454, 2026-11-10 14:15).
 					h.scheduler.SetRefreshSource(castPlaylistID, schedulerSource)
-				}
-			})
-		case commandType == commands.CMD_DISPLAY_DEFAULT_PLAYLIST && h.scheduler != nil:
-			h.scheduler.WithPlayerPush(func() {
-				invalidateVerdictBeforeSend()
-				result, err = h.sendPlayerCommand(ctx, command)
-				if err == nil && playerresponse.OK(result) {
-					clearVerdictForDefaultPlayback()
 				}
 			})
 		default:
 			if commandType == commands.CMD_DISPLAY_PLAYLIST {
-				// No scheduler configured: every display request reaches the player
-				// unfiltered, so scope-sync immediately precedes the send.
+				// No scheduler configured: scope-sync immediately precedes the send.
 				syncReplayScope(playlist)
 				// Same fatal-for-rescue rule as the scheduler branch above
 				// — see rescuedByCache's doc.
@@ -1658,26 +1511,21 @@ func (h *handler) Process(ctx context.Context, command commands.Command) (interf
 					return nil, err
 				}
 				command.Arguments["dp1_call"] = playlist
-			}
-			if commandType == commands.CMD_DISPLAY_PLAYLIST || commandType == commands.CMD_DISPLAY_DEFAULT_PLAYLIST {
 				invalidateVerdictBeforeSend()
 			}
 			result, err = h.sendPlayerCommand(ctx, command)
 			if err == nil && playerresponse.OK(result) {
 				// No scheduler ⇒ no push lock to be inside of; publishing
 				// right after the send is the tightest ordering available.
-				publishVerdict(false)
-				clearVerdictForDefaultPlayback()
+				publishVerdict()
 			}
 		}
 		if err != nil {
-			// Cast failures restore their scheduler snapshot inside the push
-			// lock above. Do not retry a mutation or navigate a browser here.
+			// Do not retry a mutation or navigate a browser here.
 			return nil, err
 		}
 
-		// Report the signature verdict on the accepted reply (both the
-		// deferred acceptance map and the player's own ok reply). Additive
+		// Report the signature verdict on the accepted reply. Additive
 		// keys only: existing controllers decide success by ok and ignore
 		// the rest. The active-verdict slot was already updated inside the
 		// push critical section above (publishVerdict).
@@ -1726,14 +1574,9 @@ func (h *handler) handleContentPolicy(command commands.Command) (interface{}, er
 	defer h.contentPolicy.Unlock()
 	policy := h.contentPolicy.CurrentLocked()
 	if command.Type == commands.CMD_SET_CONTENT_POLICY {
-		// Serialized against scheduler-owned pushes, not just against display requests.
-		// A timer push holding pushMu has already read the old policy through
-		// the lock-free Snapshot and built its payload; without this barrier
-		// setContentPolicy could persist, be acknowledged, and answer
-		// active:true while that pending cutover still delivered the old
-		// cohort. The lock order is the same one displayPlaylist uses — policy
-		// store, then pushMu — and the projector deliberately takes no store
-		// lock, so it cannot invert (see playlistschedule.Projector).
+		// Serialized against display requests and refreshes under the
+		// player-push lock. The lock order is the same one displayPlaylist
+		// uses: policy store, then pushMu.
 		var reply interface{}
 		update := func() { reply = h.applyContentPolicyLocked(show, strict) }
 		if h.scheduler != nil {
@@ -1757,7 +1600,7 @@ func (h *handler) handleContentPolicy(command commands.Command) (interface{}, er
 
 // applyContentPolicyLocked persists the requested policy and reconciles the
 // player. The caller holds the content-policy store lock, and — when a
-// scheduler exists — the player-push lock, so no cutover can interleave
+// scheduler exists — the player-push lock, so no playlist send can interleave
 // between the durable write and its acknowledgement.
 func (h *handler) applyContentPolicyLocked(show, strict bool) interface{} {
 	// Acknowledgement FIRST, then the durable write. Persisting first and then
@@ -2149,7 +1992,7 @@ func ensureDisplayPlaylistIntent(args map[string]interface{}) {
 // "show it now"; forwarding the display request to a page parked on /sleep answered ok
 // while the screen did nothing. The wake is the same manual override wakeNow
 // applies, so it expires at the next schedule boundary and the schedule then
-// resumes. The device's own display requests (playlistschedule cutovers, OOM recovery)
+// resumes. The device's own display requests (refreshes, OOM recovery)
 // are built in-process, carry no controller mark, and leave the wall asleep.
 // A failed wake fails the display request: the reply must not claim a display that
 // cannot happen. Only commands that put artwork on screen wake.
@@ -2166,6 +2009,27 @@ func (h *handler) wakeForControllerCast(ctx context.Context, commandType command
 		return fmt.Errorf("wake the player for %s: %w", commandType, err)
 	}
 	return nil
+}
+
+// displayDefaultPlaylist forwards default playback to the host. A controller's
+// request wakes a sleeping wall first, as a display request does; an accepted
+// reply invalidates the displayed-series cache (see clearSeriesCast) and
+// refreshes status.
+func (h *handler) displayDefaultPlaylist(ctx context.Context, command commands.Command) (interface{}, error) {
+	if err := h.wakeForControllerCast(ctx, command.Type); err != nil {
+		return nil, err
+	}
+	result, err := h.player.Send(ctx, command)
+	if err != nil {
+		return nil, err
+	}
+	if playerresponse.OK(result) {
+		h.clearSeriesCast()
+	}
+	if h.statusPoller != nil {
+		h.statusPoller.ForceRefresh()
+	}
+	return result, nil
 }
 
 // castFence is the host cast an accepted displayPlaylist reply names, for the

@@ -310,29 +310,6 @@ func TestCommandHandler_Process_DisplayPlaylist_LogsBoundedPlaylistID(t *testing
 	assert.LessOrEqual(t, len(logged.(string)), logger.MAX_FIELD_LENGTH)
 }
 
-// TestCommandHandler_Process_DisplayDefaultPlaylist_ClearsVerdict: accepted
-// default playback shows player-owned content controld never verified, so the
-// attested verdict is dropped.
-func TestCommandHandler_Process_DisplayDefaultPlaylist_ClearsVerdict(t *testing.T) {
-	ts := setup(t)
-	defer ts.teardown()
-	active := wireVerification(ts)
-	active.Set("showing", "https://feed.example/p.json", sigverify.StatusValid, castAt)
-
-	ts.mockPlayer.EXPECT().Send(gomock.Any()).Return(playerOkResponse(), nil).Times(1)
-	ts.mockStatusPoller.EXPECT().ForceRefresh().Times(1)
-
-	_, err := ts.handler.Process(ts.ctx, commands.Command{Type: commands.CMD_DISPLAY_DEFAULT_PLAYLIST, Arguments: map[string]any{}})
-
-	require.NoError(t, err)
-	_, found := active.Lookup(castAt, "showing", "https://feed.example/p.json")
-	assert.False(t, found, "default playback replaced the attested document")
-}
-
-// Strict mode (#307 phase 3): the one mode in which a verdict changes what
-// plays. Everything not proven valid is refused before the preflight, the
-// playback lock, and the scheduler snapshot, with nothing to restore.
-
 // TestCommandHandler_Process_DisplayPlaylist_NotWired_ReplyUntouched: without
 // SetSignatureVerification the reply is byte-for-byte the player's own, which
 // is the shape old firmware has and what a disabled config must produce.
@@ -385,57 +362,6 @@ func TestCommandHandler_Process_DisplayPlaylist_CachedFallback_NotVerified(t *te
 	assert.Equal(t, playerOkResponse(), result, "no verdict keys on a cached-copy display request")
 	_, found := active.Lookup(castAt, "cached-1", playlistURL)
 	assert.False(t, found, "the seeded verdict must not survive a cached push of the same URL")
-}
-
-// TestCommandHandler_Process_DisplayPlaylist_Deferred_LeavesTheSlot: a
-// future-only displayAt display request is accepted without reaching the
-// player. The verdict is reported on the acceptance reply, and the playlist
-// still showing keeps its own verdict (same URL, different document).
-func TestCommandHandler_Process_DisplayPlaylist_Deferred_LeavesTheSlot(t *testing.T) {
-	ctrl := gomock.NewController(t)
-	defer ctrl.Finish()
-
-	logger := zaptest.NewLogger(t, zaptest.Level(zap.FatalLevel))
-	ctx := context.Background()
-	mockExecutor := newRoutableExecutor(ctrl)
-	mockPlayer := mocks.NewMockPlayer(ctrl)
-	mockDP1 := mocks.NewMockDP1(ctrl)
-	mockStatusPoller := mocks.NewMockStatusPoller(ctrl)
-	mockJSON := mocks.NewMockJSON(ctrl)
-	mockClock := mocks.NewMockClock(ctrl)
-	now := time.Date(2026, 9, 11, 12, 0, 0, 0, time.UTC)
-	mockClock.EXPECT().Now().Return(now).AnyTimes()
-	mockClock.EXPECT().SleepContext(gomock.Any(), gomock.Any()).DoAndReturn(
-		func(c context.Context, _ time.Duration) error { <-c.Done(); return c.Err() },
-	).AnyTimes()
-
-	sched := playlistschedule.New(ctx, mocks.CommandSender{Player: mockPlayer}, mockClock, func() *time.Location { return time.UTC }, logger)
-	handler := commandrouter.New(mockExecutor, mocks.CommandSender{Player: mockPlayer}, mockDP1, mockStatusPoller, nil, nil, nil, sched, mockJSON, logger)
-	active := &sigverify.Active{}
-	commandrouter.SetSignatureVerification(handler, commandrouter.SignatureVerificationOptions{Active: active}, logger)
-
-	playlistURL := "https://example.com/future.json"
-	active.Set("showing", playlistURL, sigverify.StatusUnsigned, castAt) // the document on screen, same URL republished
-	verdict := sigverify.Verify(signedFixture(t))
-	mockDP1.EXPECT().ProcessPlaylistURLForCast(ctx, playlistURL, gomock.Any()).Return(&dp1.Playlist{Playlist: dp1playlist.Playlist{
-		ID:    "future-1",
-		Items: []dp1playlist.PlaylistItem{{ID: "future", Source: "https://example.com/future.html", DisplayAt: strPtr("2026-09-13T00:00:00Z")}},
-	}, Verification: &verdict}, dp1.CastPlan{}, nil)
-	mockPlayer.EXPECT().Send(gomock.Any()).Times(0)
-	mockStatusPoller.EXPECT().ForceRefresh().Times(1)
-
-	result, err := handler.Process(ctx, displayPlaylistURLCommand(playlistURL))
-
-	require.NoError(t, err)
-	msg := replyMessage(t, result)
-	assert.Equal(t, true, msg["ok"])
-	assert.Equal(t, true, msg["deferred"])
-	assert.Equal(t, "valid", msg["signatureStatus"])
-	st, found := active.Lookup(castAt, "showing", playlistURL)
-	assert.True(t, found, "the playlist still on screen keeps its own verdict")
-	assert.Equal(t, sigverify.StatusUnsigned, st)
-	_, found = active.Lookup(castAt, "future-1", "")
-	assert.False(t, found, "the deferred document is not on screen yet")
 }
 
 // TestCommandHandler_Process_DisplayPlaylist_InvalidatesBeforeSend pins the
@@ -497,7 +423,7 @@ func TestCommandHandler_Process_DisplayPlaylist_PublishesInsidePushLock(t *testi
 		func(c context.Context, _ time.Duration) error { <-c.Done(); return c.Err() },
 	).AnyTimes()
 
-	sched := playlistschedule.New(ctx, mocks.CommandSender{Player: mockPlayer}, mockClock, func() *time.Location { return time.UTC }, logger)
+	sched := playlistschedule.New(func() *time.Location { return time.UTC }, logger)
 	handler := commandrouter.New(mockExecutor, mocks.CommandSender{Player: mockPlayer}, mockDP1, mockStatusPoller, nil, nil, nil, sched, mockJSON, logger)
 	active := &sigverify.Active{}
 	commandrouter.SetSignatureVerification(handler, commandrouter.SignatureVerificationOptions{Active: active}, logger)

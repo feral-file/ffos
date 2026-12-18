@@ -5,13 +5,11 @@ import (
 	"errors"
 	"io"
 	"net/http"
-	"slices"
 	"strings"
 	"sync"
 	"testing"
 	"time"
 
-	dp1playlist "github.com/display-protocol/dp1-go/playlist"
 	"github.com/golang/mock/gomock"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -20,10 +18,8 @@ import (
 
 	"github.com/feral-file/ffos-user/components/feral-controld/commands"
 	constants "github.com/feral-file/ffos-user/components/feral-controld/constant"
-	"github.com/feral-file/ffos-user/components/feral-controld/dp1"
 	"github.com/feral-file/ffos-user/components/feral-controld/mocks"
 	"github.com/feral-file/ffos-user/components/feral-controld/otagate"
-	"github.com/feral-file/ffos-user/components/feral-controld/playlistschedule"
 	"github.com/feral-file/ffos-user/components/feral-controld/provisioning"
 	"github.com/feral-file/ffos-user/components/feral-controld/state"
 	"github.com/feral-file/ffos-user/components/feral-controld/wrapper"
@@ -1192,118 +1188,6 @@ func TestConnectClaimTransitionPlayerDownDoesNotFailClaim(t *testing.T) {
 	case <-time.After(2 * time.Second):
 		t.Fatal("claim-time default playlist was never attempted")
 	}
-}
-
-func TestConnectClaimTransitionDefaultPlaybackDoesNotClearDisplayAtCache(t *testing.T) {
-	ctrl := gomock.NewController(t)
-	defer ctrl.Finish()
-
-	sm := mocks.NewMockStateManager(ctrl)
-	state.InjectStateManagerForTesting(sm)
-	sm.EXPECT().GetState().Return(&state.State{}).AnyTimes()
-	sm.EXPECT().ClaimSnapshot().Return(state.ClaimInfo{}).AnyTimes()
-	sm.EXPECT().SetConnectedDevice(gomock.Any()).Return(nil)
-
-	mockClock := mocks.NewMockClock(ctrl)
-	now := time.Date(2026, 7, 22, 12, 0, 0, 0, time.UTC)
-	mockClock.EXPECT().Now().Return(now).AnyTimes()
-	mockClock.EXPECT().SleepContext(gomock.Any(), gomock.Any()).DoAndReturn(
-		func(ctx context.Context, _ time.Duration) error {
-			<-ctx.Done()
-			return ctx.Err()
-		},
-	).AnyTimes()
-
-	enteredOldPush := make(chan struct{})
-	releaseOldPush := make(chan struct{})
-	var enteredOnce sync.Once
-	var mu sync.Mutex
-	var pushed []string
-
-	mockPlayer := mocks.NewMockPlayer(ctrl)
-	mockPlayer.EXPECT().Ready().Return(true).AnyTimes()
-	mockPlayer.EXPECT().Send(gomock.Any()).DoAndReturn(
-		func(payload string) (interface{}, error) {
-			switch {
-			case strings.Contains(payload, `"id":"old"`):
-				mu.Lock()
-				pushed = append(pushed, "old")
-				mu.Unlock()
-				enteredOnce.Do(func() { close(enteredOldPush) })
-				<-releaseOldPush
-			case strings.Contains(payload, string(commands.CMD_DISPLAY_DEFAULT_PLAYLIST)):
-				assert.Contains(t, payload, `"onlyIfNoPlaylist":true`)
-				mu.Lock()
-				pushed = append(pushed, "default")
-				mu.Unlock()
-			default:
-				mu.Lock()
-				pushed = append(pushed, "other")
-				mu.Unlock()
-			}
-			return map[string]interface{}{"message": map[string]interface{}{"ok": true}}, nil
-		},
-	).AnyTimes()
-
-	scheduler := playlistschedule.New(context.Background(), mocks.CommandSender{Player: mockPlayer}, mockClock, func() *time.Location {
-		return time.UTC
-	}, zap.NewNop())
-	_ = scheduler.Prepare(&dp1.Playlist{
-		Playlist: dp1playlist.Playlist{
-			Title: "Daily",
-			Items: []dp1playlist.PlaylistItem{
-				{
-					ID:        "old",
-					Title:     "old",
-					Source:    "https://example.com/old.html",
-					DisplayAt: strPtr("2026-07-22T00:00:00Z"),
-				},
-			},
-		},
-	})
-	require.True(t, scheduler.HasCache())
-
-	go scheduler.RecomputeNow(context.Background())
-	<-enteredOldPush
-
-	spy := &narratorSpy{}
-	e := &executor{
-		logger:        zap.NewNop(),
-		setupNarrator: spy,
-		json:          wrapper.NewJSON(),
-		player:        mocks.CommandSender{Player: mockPlayer},
-	}
-	SetWithPlayerPush(e, scheduler.WithPlayerPush, zap.NewNop())
-
-	doneConnect := make(chan struct{})
-	go func() {
-		res, err := e.connect(context.Background(), []byte(`{"clientDevice":{"device_id":"phone-1","device_name":"Phone","platform":1},"primaryAddress":"192.168.1.50"}`))
-		require.NoError(t, err)
-		assert.Equal(t, CmdOK, res)
-		close(doneConnect)
-	}()
-
-	time.Sleep(50 * time.Millisecond)
-	mu.Lock()
-	assert.NotContains(t, pushed, "default", "claim-time fallback must wait for the in-flight scheduler push lock")
-	mu.Unlock()
-	close(releaseOldPush)
-
-	select {
-	case <-doneConnect:
-	case <-time.After(2 * time.Second):
-		t.Fatal("connect did not finish")
-	}
-
-	require.Eventually(t, func() bool {
-		mu.Lock()
-		defer mu.Unlock()
-		return slices.Contains(pushed, "default")
-	}, 2*time.Second, 10*time.Millisecond, "claim-time default is still sent as conditional player fallback")
-	assert.True(t, scheduler.HasCache())
-	mu.Lock()
-	defer mu.Unlock()
-	assert.Contains(t, pushed, "old", "existing displayAt schedule remains authoritative in this branch")
 }
 
 // TestMaybeShowClaimQROnOnline_NoTopicWithholds: without a relayer topic the

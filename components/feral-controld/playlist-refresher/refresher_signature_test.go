@@ -27,10 +27,10 @@ import (
 	"github.com/feral-file/ffos-user/components/feral-controld/commands"
 	"github.com/feral-file/ffos-user/components/feral-controld/dp1"
 	"github.com/feral-file/ffos-user/components/feral-controld/mocks"
-	"github.com/feral-file/ffos-user/components/feral-controld/offlinecache"
 	refresher "github.com/feral-file/ffos-user/components/feral-controld/playlist-refresher"
 	"github.com/feral-file/ffos-user/components/feral-controld/playlistschedule"
 	"github.com/feral-file/ffos-user/components/feral-controld/sigverify"
+	"github.com/feral-file/ffos-user/components/feral-controld/status"
 	"github.com/feral-file/ffos-user/components/feral-controld/wrapper"
 )
 
@@ -178,134 +178,6 @@ func TestRefresher_CachedFallback_ClearsSlot(t *testing.T) {
 	assert.False(t, found, "the earlier verdict must not survive a cached re-push of the same URL")
 }
 
-// scheduledRefresher builds a refresher over a REAL scheduler, for schedules
-// whose active cohort is non-empty and therefore pushed. The scheduler's timer
-// is parked on ctx so no cutover fires on its own.
-func scheduledRefresher(t *testing.T, ts *testSetup, offlineCache *mocks.MockOfflineCacheService) (refresher.Refresher, *sigverify.Active) {
-	t.Helper()
-	logger := zaptest.NewLogger(t, zaptest.Level(zap.FatalLevel))
-	setupBackgroundMocks(ts)
-	ts.mockClock.EXPECT().Now().Return(time.Date(2026, 7, 22, 12, 0, 0, 0, time.UTC)).AnyTimes()
-	ts.mockClock.EXPECT().SleepContext(gomock.Any(), gomock.Any()).DoAndReturn(
-		func(c context.Context, _ time.Duration) error { <-c.Done(); return c.Err() },
-	).AnyTimes()
-	sched := playlistschedule.New(ts.ctx, mocks.CommandSender{Player: ts.mockPlayer}, ts.mockClock, func() *time.Location { return time.UTC }, logger)
-	t.Cleanup(sched.Stop)
-	var cache offlinecache.Service
-	if offlineCache != nil {
-		cache = offlineCache
-	}
-	r := refresher.New(ts.ctx, ts.mockDP1, ts.mockStatusPoller, mocks.CommandSender{Player: ts.mockPlayer}, nil, cache, wrapper.NewJSON(), sched, ts.mockClock, logger)
-	active := &sigverify.Active{}
-	refresher.SetSignatureVerification(r, active, logger)
-	return r, active
-}
-
-// TestRefresher_ForceCast_UnpublishedAcrossGenerationBump: the cold-cache
-// reconstruction of a scheduled playlist is a force-display; when the page
-// generation moves while the send is in flight, its accepted reply is for a
-// page that is gone, so the verdict is not published.
-func TestRefresher_ForceCast_UnpublishedAcrossGenerationBump(t *testing.T) {
-	ts := setup(t)
-	defer ts.teardown()
-	r, active := scheduledRefresher(t, ts, nil)
-	gen := uint64(1)
-	refresher.SetSessionGeneration(r, func() uint64 { return gen }, zap.NewNop())
-
-	playlistURL := "http://example.com/daily.json"
-	today, tomorrow := "2026-07-22T00:00:00Z", "2026-07-23T00:00:00Z"
-	v2 := &dp1.Playlist{Playlist: dp1playlist.Playlist{
-		ID: "v2",
-		Items: []dp1playlist.PlaylistItem{
-			{ID: "today", Source: "https://example.com/today", DisplayAt: &today},
-			{ID: "tomorrow", Source: "https://example.com/tomorrow", DisplayAt: &tomorrow},
-		},
-	}}
-	unsigned := sigverify.Verify([]byte(`{"dpVersion":"1.1.0","title":"v2","items":[]}`))
-	v2.Verification = &unsigned
-
-	sent := make(chan struct{}, 1)
-	ts.mockStatusPoller.EXPECT().
-		FetchPlayerStatus(ts.ctx).
-		Return(createMockPlayerStatus(string(commands.CMD_DISPLAY_PLAYLIST), &playlistURL, nil), nil).
-		AnyTimes()
-	ts.mockDP1.EXPECT().FetchPlaylist(ts.ctx, playlistURL).Return(v2, json.RawMessage(nil), nil).AnyTimes()
-	ts.mockPlayer.EXPECT().Send(gomock.Any()).DoAndReturn(func(payload string) (any, error) {
-		assert.Contains(t, payload, `"now_display"`, "cold-cache reconstruction is a force display")
-		gen++ // the page reloads while the send is in flight
-		select {
-		case sent <- struct{}{}:
-		default:
-		}
-		return playerOKResponse(), nil
-	}).AnyTimes()
-
-	r.Start()
-	select {
-	case <-sent:
-	case <-time.After(2 * time.Second):
-		t.Fatal("refresher never force-displayed")
-	}
-	time.Sleep(200 * time.Millisecond)
-	r.Stop()
-
-	_, ok := active.Lookup(castAt, "v2", playlistURL)
-	assert.False(t, ok, "an accepted reply from a page that is gone publishes nothing")
-}
-
-// TestRefresher_ForceCast_PublishesAtTheReplysHostCast: a force re-push that
-// reached the screen publishes its verdict bound to the host cast the accepted
-// reply named, so the outgoing work (an earlier generation) is not attested.
-func TestRefresher_ForceCast_PublishesAtTheReplysHostCast(t *testing.T) {
-	ts := setup(t)
-	defer ts.teardown()
-	r, active := scheduledRefresher(t, ts, nil)
-	gen := uint64(1)
-	refresher.SetSessionGeneration(r, func() uint64 { return gen }, zap.NewNop())
-
-	playlistURL := "http://example.com/daily.json"
-	today, tomorrow := "2026-07-22T00:00:00Z", "2026-07-23T00:00:00Z"
-	v2 := &dp1.Playlist{Playlist: dp1playlist.Playlist{
-		ID: "v2",
-		Items: []dp1playlist.PlaylistItem{
-			{ID: "today", Source: "https://example.com/today", DisplayAt: &today},
-			{ID: "tomorrow", Source: "https://example.com/tomorrow", DisplayAt: &tomorrow},
-		},
-	}}
-	unsigned := sigverify.Verify([]byte(`{"dpVersion":"1.1.0","title":"v2","items":[]}`))
-	v2.Verification = &unsigned
-
-	sent := make(chan struct{}, 1)
-	ts.mockStatusPoller.EXPECT().
-		FetchPlayerStatus(ts.ctx).
-		Return(createMockPlayerStatus(string(commands.CMD_DISPLAY_PLAYLIST), &playlistURL, nil), nil).
-		AnyTimes()
-	ts.mockDP1.EXPECT().FetchPlaylist(ts.ctx, playlistURL).Return(v2, json.RawMessage(nil), nil).AnyTimes()
-	ts.mockPlayer.EXPECT().Send(gomock.Any()).DoAndReturn(func(payload string) (any, error) {
-		assert.Contains(t, payload, `"now_display"`, "cold-cache reconstruction is a force display")
-		select {
-		case sent <- struct{}{}:
-		default:
-		}
-		return playerOKResponse(), nil
-	}).AnyTimes()
-
-	r.Start()
-	select {
-	case <-sent:
-	case <-time.After(2 * time.Second):
-		t.Fatal("refresher never force-displayed")
-	}
-	time.Sleep(200 * time.Millisecond)
-	r.Stop()
-
-	st, ok := active.Lookup(castAt, "v2", playlistURL)
-	assert.True(t, ok)
-	assert.Equal(t, sigverify.StatusUnsigned, st)
-	_, ok = active.Lookup(sigverify.Fence{Instance: castAt.Instance, Generation: castAt.Generation - 1}, "v2", playlistURL)
-	assert.False(t, ok, "the outgoing work belongs to the previous cast")
-}
-
 // TestRefresher_SetSignatureVerification_ForeignImplementationIsLeftAlone
 // pins the setter's contract: a non-concrete Refresher logs and is untouched
 // rather than panicking.
@@ -396,8 +268,15 @@ func TestRestoredStaticRefreshRechecksOriginalForNativePlan(t *testing.T) {
 	defer ts.teardown()
 	setupBackgroundMocks(ts)
 	raw := signedFixture(t)
-	scheduler := &fakePlaylistScheduler{source: playlistschedule.Source{StaticDocument: raw, ContentContext: "curated"}}
-	ts.mockStatusPoller.EXPECT().FetchPlayerStatus(ts.ctx).Return(nil, nil).AnyTimes()
+	// A restored inline source (playlistschedule.Store) behind the static
+	// playlist the host shows: its verdict was not persisted.
+	const id = "dd875fbe-d4bb-4d92-a546-da58fdec1f59"
+	scheduler := &fakePlaylistScheduler{refreshSourceID: id, refreshSource: playlistschedule.Source{StaticDocument: raw, ContentContext: "curated"}}
+	ts.mockStatusPoller.EXPECT().FetchPlayerStatus(ts.ctx).Return(&status.PlayerStatus{
+		Command:        string(commands.CMD_DISPLAY_PLAYLIST),
+		Playlist:       &dp1.Playlist{Playlist: dp1playlist.Playlist{ID: id}},
+		ContentContext: "curated",
+	}, nil).AnyTimes()
 	sent := make(captureRefresh, 1)
 	r := refresher.New(ts.ctx, ts.mockDP1, ts.mockStatusPoller, sent, nil, nil, wrapper.NewJSON(), scheduler, ts.mockClock, zap.NewNop())
 	refresher.SetSignatureVerification(r, &sigverify.Active{}, zap.NewNop())

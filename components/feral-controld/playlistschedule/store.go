@@ -8,10 +8,11 @@ import (
 	"github.com/feral-file/ffos-user/components/feral-controld/wrapper"
 )
 
-// Store persists the refreshable source identity for the active displayAt display request
-// across controld-only restarts. The full playlist is intentionally not durable:
-// restart recovery refetches the source, and if that fails the player keeps its
-// current artwork instead of controld force-displaying stale cached content.
+// Store persists the inline refresh source (Source.StaticDocument) across
+// controld restarts: the unexpanded document an inline series cast resolves
+// its later days from, which player status cannot carry. The file name
+// predates the native host; older builds wrote URL/dynamic schedule sources
+// to it, which restore ignores.
 type Store interface {
 	Load() (*Source, error)
 	Save(Source) error

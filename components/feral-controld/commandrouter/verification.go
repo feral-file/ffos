@@ -20,8 +20,7 @@ const (
 
 // annotateCastReply merges the verdict into the reply map the caller is
 // about to return: into "message" when the reply has the player's
-// {messageID, message:{ok...}} envelope (or the deferred acceptance built in
-// the same shape), else into the top level — mirroring how
+// {messageID, message:{ok...}} envelope, else into the top level — mirroring how
 // playerresponse.OK locates ok. Anything that is not a map is returned
 // untouched; the verdict is reporting, never a reason to fail a reply.
 //

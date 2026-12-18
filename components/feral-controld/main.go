@@ -500,13 +500,6 @@ func (app *app) run(ctx context.Context, conf *config.Config) error {
 	// established one — and Close is a no-op on a nil conn.
 	defer app.Relayer.Close()
 
-	// Register scheduler Stop before refresher Stop so LIFO shutdown stops the
-	// refresher first — otherwise a late Prepare could re-arm a displayAt
-	// timer after the scheduler already canceled timers on Stop.
-	if app.PlaylistScheduler != nil {
-		defer app.PlaylistScheduler.Stop()
-	}
-
 	// Start Playlist Refresher
 	app.PlaylistRefresher.Start()
 	defer app.PlaylistRefresher.Stop()
@@ -804,14 +797,6 @@ func forceRefreshAfterPolicySync(store *contentpolicy.Store, refresher policyRef
 	refresher.ForceRefresh()
 }
 
-// onAwakeHook runs the displayAt recompute — see its call site's doc for why
-// this must be a named file-scope function.
-func onAwakeHook(scheduler playlistschedule.Scheduler, executor devicectl.Executor, logger *zap.Logger) func(context.Context) {
-	return func(ctx context.Context) {
-		scheduler.RecomputeNow(ctx)
-	}
-}
-
 // initializeApp initializes the app with real dependencies
 func initializeApp(
 	logger *zap.Logger,
@@ -959,19 +944,10 @@ func initializeApp(
 	dp1 := dp1.New(dp1Client, json, io, logger, debug, sigVerifyEnabled)
 	wireHostLimits(dp1)
 
-	// displayAt scheduler: filters playlists with displayAt items before they
-	// reach the player and advances them on timer / wake. Durable state stores
-	// only the refreshable source identity; after a controld-only restart the
-	// source must be fetched again before scheduled cutovers resume.
-	playlistScheduler := playlistschedule.NewWithStore(context, nativeCommands, clock, nil,
-		playlistschedule.NewFileStore(os, json), logger)
-	// Claim fallback enters the router, which owns the cast serialization lock.
-	// onAwake runs the displayAt recompute. A named file-scope function, not an
-	// inline closure: initializeApp's own local `context` variable shadows
-	// the context PACKAGE for the rest of this function (see
-	// sleepInvalidateReconciler's doc), so a func literal written here
-	// cannot spell out the context.Context parameter type it needs.
-	devicectl.SetOnAwake(executor, onAwakeHook(playlistScheduler, executor, logger), logger)
+	// The player-push lock and the refresh source behind what is displayed;
+	// the native host schedules displayAt itself. Durable state keeps only an
+	// inline cast's document (playlistschedule.Store).
+	playlistScheduler := playlistschedule.NewWithStore(nil, playlistschedule.NewFileStore(os, json), logger)
 
 	// Session watches the native player (playerlink) and bumps its generation
 	// on every new player instance; the reconcilers registered on it below
