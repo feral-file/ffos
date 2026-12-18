@@ -134,90 +134,37 @@ func TestActive_ZeroFenceNeverMatches(t *testing.T) {
 	assert.False(t, ok)
 }
 
-// The native host keeps the cast's id and URL across a soft refresh and moves
-// what it shows onto the new generation, so the refreshed verdict is bound to
-// the cast's identity at the reply's generation (feral-display playback.update).
-func TestActive_SoftRefreshBindsNewVerdictToCastIdentityAtNewGeneration(t *testing.T) {
+// A soft refresh keeps the cast's id on the host, and a later generation can
+// still show the outgoing document (deferred update, future-only cohorts,
+// then any reselection). A changed verdict is withdrawn and never re-bound.
+func TestActive_SoftRefreshWithdrawsAChangedVerdict(t *testing.T) {
 	var a sigverify.Active
-	a.Set("a", "https://example.com/feed", sigverify.StatusValid, at)
+	a.Set("a", "https://example.com/feed", sigverify.StatusInvalid, at)
 
-	prior, ok := a.BeginSoft(sigverify.StatusUnsigned)
-	assert.True(t, ok)
-	// In flight: the new items may land before the reply, so the old verdict
-	// must not answer for the cast's id meanwhile.
-	_, hit := a.Lookup(sigverify.Fence{Instance: "host-a", Generation: 5}, "a", "")
-	assert.False(t, hit, "a changed verdict is withdrawn while the soft refresh is in flight")
+	a.ReconcileSoft(sigverify.StatusValid)
 
-	a.FinishSoft(prior, sigverify.StatusUnsigned, sigverify.Fence{Instance: "host-a", Generation: 5})
-
-	st, hit := a.Lookup(sigverify.Fence{Instance: "host-a", Generation: 5}, "a", "")
-	assert.True(t, hit, "the host still reports the cast's id for the refreshed items")
-	assert.Equal(t, sigverify.StatusUnsigned, st)
-	_, hit = a.Lookup(at, "a", "")
-	assert.False(t, hit, "an occurrence from before the refresh (deferred update) is not attested")
+	for gen := at.Generation; gen <= at.Generation+2; gen++ {
+		_, hit := a.Lookup(sigverify.Fence{Instance: at.Instance, Generation: gen}, "a", "")
+		assert.False(t, hit, "generation %d", gen)
+	}
 }
 
-func TestActive_SoftRefreshSameVerdictKeepsAnswering(t *testing.T) {
+func TestActive_SoftRefreshKeepsAnUnchangedVerdict(t *testing.T) {
 	var a sigverify.Active
 	a.Set("a", "", sigverify.StatusValid, at)
 
-	prior, ok := a.BeginSoft(sigverify.StatusValid)
-	assert.True(t, ok)
-	st, hit := a.Lookup(at, "a", "")
+	a.ReconcileSoft(sigverify.StatusValid)
+
+	st, hit := a.Lookup(sigverify.Fence{Instance: at.Instance, Generation: at.Generation + 1}, "a", "")
 	assert.True(t, hit, "an unchanged verdict is true of either document")
 	assert.Equal(t, sigverify.StatusValid, st)
-
-	a.FinishSoft(prior, sigverify.StatusValid, sigverify.Fence{Instance: "host-a", Generation: 5})
-	_, hit = a.Lookup(sigverify.Fence{Instance: "host-a", Generation: 5}, "a", "")
-	assert.True(t, hit)
 }
 
-// No generation bump with the same verdict: the attestation stands.
-func TestActive_SoftRefreshWithoutGenerationChangeKeepsAnUnchangedVerdict(t *testing.T) {
+func TestActive_SoftRefreshCannotEstablishAnAttestation(t *testing.T) {
 	var a sigverify.Active
-	a.Set("a", "", sigverify.StatusValid, at)
 
-	prior, _ := a.BeginSoft(sigverify.StatusValid)
-	a.FinishSoft(prior, sigverify.StatusValid, at)
+	a.ReconcileSoft(sigverify.StatusValid)
 
-	st, hit := a.Lookup(at, "a", "")
-	assert.True(t, hit)
-	assert.Equal(t, sigverify.StatusValid, st)
-}
-
-// A (invalid) on screen; soft B (valid) is deferred by the host, which bumps
-// while A's occurrence stays behind; soft C reverts to A's items, so the host
-// cancels B without a bump and restamps A at B's generation. Restoring B's
-// "valid" there would vouch for A. A changed verdict without a bump clears.
-func TestActive_SoftRefreshRevertAfterDeferredUpdateClears(t *testing.T) {
-	var a sigverify.Active
-	a.Set("a", "", sigverify.StatusInvalid, at)
-	next := sigverify.Fence{Instance: "host-a", Generation: 5}
-
-	prior, _ := a.BeginSoft(sigverify.StatusValid)
-	a.FinishSoft(prior, sigverify.StatusValid, next)
-	prior, _ = a.BeginSoft(sigverify.StatusInvalid)
-	a.FinishSoft(prior, sigverify.StatusInvalid, next)
-
-	_, hit := a.Lookup(next, "a", "")
+	_, hit := a.Lookup(at, "a", "")
 	assert.False(t, hit)
-}
-
-func TestActive_SoftRefreshOnAnotherInstanceClears(t *testing.T) {
-	var a sigverify.Active
-	a.Set("a", "", sigverify.StatusValid, at)
-
-	prior, _ := a.BeginSoft(sigverify.StatusValid)
-	a.FinishSoft(prior, sigverify.StatusValid, sigverify.Fence{Instance: "host-b", Generation: 1})
-
-	_, hit := a.Lookup(sigverify.Fence{Instance: "host-b", Generation: 1}, "a", "")
-	assert.False(t, hit)
-}
-
-func TestActive_SoftRefreshCannotEstablishAFirstAttestation(t *testing.T) {
-	var a sigverify.Active
-
-	_, ok := a.BeginSoft(sigverify.StatusValid)
-
-	assert.False(t, ok)
 }

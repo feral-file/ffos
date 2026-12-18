@@ -26,6 +26,7 @@ import (
 	"github.com/feral-file/ffos-user/components/feral-controld/playlistschedule"
 	"github.com/feral-file/ffos-user/components/feral-controld/seriesplayback"
 	"github.com/feral-file/ffos-user/components/feral-controld/sigverify"
+	"github.com/feral-file/ffos-user/components/feral-controld/sleepschedule"
 	"github.com/feral-file/ffos-user/components/feral-controld/status"
 	"github.com/feral-file/ffos-user/components/feral-controld/statusform"
 	"github.com/feral-file/ffos-user/components/feral-controld/wrapper"
@@ -1428,11 +1429,19 @@ func (h *handler) Process(ctx context.Context, command commands.Command) (interf
 			castVerdict = playlist.Verification
 			castPlaylistID = playlist.ID
 		}
+		// Decided before the send: the host decides at least as late, so a
+		// cohort due here is due there too.
+		futureOnly := playlist != nil && !dp1.AnyDue(playlist.Items, time.Now(), sleepschedule.LocalTimezone())
 		publishVerdict := func() {
 			if h.activeVerdict == nil || commandType != commands.CMD_DISPLAY_PLAYLIST || playlist == nil {
 				return
 			}
 			switch {
+			case futureOnly:
+				// The host keeps the outgoing work on screen and restamps it
+				// at this generation until a cohort activates; when the two
+				// share an id no fence tells them apart. Omit.
+				h.activeVerdict.Clear()
 			case isSchedulePlay(command):
 				// The host only stores a schedule_play cast and runs it at a
 				// later boundary, after any number of generation bumps (cohort
