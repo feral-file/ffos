@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"hash/fnv"
 	"os"
 	"slices"
 	"time"
@@ -124,13 +125,27 @@ func (m *DeviceLocalMaterializer) Prioritize(items []dp1playlist.PlaylistItem, i
 	for _, job := range m.inflight {
 		waiting = append(waiting, job)
 	}
-	if len(waiting) == 0 || (m.playing == index && m.playingOf == len(items)) {
-		m.playing, m.playingOf = index, len(items)
-		m.mu.Unlock()
+	m.mu.Unlock()
+	if len(waiting) == 0 {
 		return
 	}
-	m.playing, m.playingOf = index, len(items)
+	// The whole list counts, not only its length and position: a list
+	// replaced by one of the same length, or reordered, ranks afresh. Hashed
+	// only while reads wait, since this runs on every status poll.
+	h := fnv.New64a()
+	_, _ = fmt.Fprintf(h, "%d\x00", index)
+	for i := range items {
+		_, _ = h.Write([]byte(items[i].Source))
+		_, _ = h.Write([]byte{0})
+	}
+	key := h.Sum64()
+	m.mu.Lock()
+	seen := m.playing == key
+	m.playing = key
 	m.mu.Unlock()
+	if seen {
+		return
+	}
 	ranks := make(map[string]int64, len(items))
 	for i := range items {
 		// Last first, so a work listed twice keeps its sooner place.

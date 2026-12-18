@@ -177,6 +177,33 @@ func TestIPFSWorksAreFetchedInPlayOrder(t *testing.T) {
 	close(reader.gate)
 }
 
+// A list replaced by one of the same length, at the same position, ranks the
+// waiting reads again.
+func TestIPFSPriorityFollowsAReplacedList(t *testing.T) {
+	store, _ := newTestStore(t)
+	reader := &fakeIPFS{files: map[string]string{"index.html": "x"}, gate: make(chan struct{})}
+	m := newTestMaterializer(t, store, nil, offlinecache.DeviceLocalMaterializerConfig{IPFS: reader, StagingDir: t.TempDir()})
+	list := func(qs ...string) (items []dp1playlist.PlaylistItem) {
+		for _, q := range qs {
+			items = append(items, dp1playlist.PlaylistItem{Source: "ipfs://" + ipfsCID + "/?" + q})
+		}
+		return items
+	}
+	first := list("a", "b", "c", "d", "e", "f")
+	m.Ensure(t.Context(), first, 0)
+	m.Prioritize(first, 0)
+	require.Eventually(t, func() bool { return len(reader.fetched()) == 3 }, 5*time.Second, 5*time.Millisecond)
+	assert.ElementsMatch(t, []string{"a", "b", "c"}, reader.fetched())
+
+	second := list("f", "b", "c", "e", "d", "a")
+	m.Ensure(t.Context(), second, 0)
+	m.Prioritize(second, 0)
+	reader.gate <- struct{}{}
+	require.Eventually(t, func() bool { return len(reader.fetched()) == 4 }, 5*time.Second, 5*time.Millisecond)
+	assert.Equal(t, "f", reader.fetched()[3], "the work now first goes next")
+	close(reader.gate)
+}
+
 // Reads still queued when the playlist changes are dropped, so the new one
 // does not wait behind them.
 func TestIPFSQueueFollowsThePlaylist(t *testing.T) {

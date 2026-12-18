@@ -229,8 +229,9 @@ type DeviceLocalMaterializer struct {
 	staging       string
 	ipfsAdmission *deviceLocalAdmission
 	retries       map[string]int // failed IPFS reads by SourceKey; guarded by mu
-	// playing and playingOf are the last position Prioritize saw; guarded by mu.
-	playing, playingOf int
+	// playing is a fingerprint of the last list and position Prioritize saw;
+	// guarded by mu.
+	playing uint64
 	// addressed is AddressedSource's answers, "" for a source that is not IPFS.
 	addressedMu sync.Mutex
 	addressed   map[string]string
