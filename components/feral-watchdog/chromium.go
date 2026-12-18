@@ -64,7 +64,8 @@ const (
 	CHROMIUM_MAX_FALLBACK_REBOOTS = 1
 )
 
-// ChromiumMonitor monitors Chromium browser health via Chrome DevTools Protocol.
+// ChromiumMonitor monitors the native player host (launched by
+// chromium-kiosk.service) by probing its command socket (`health.get`).
 //
 // Hang detection has two distinct modes that must not be conflated:
 //

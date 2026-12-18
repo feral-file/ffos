@@ -49,8 +49,9 @@ type handler struct {
 	offlineCache offlinecache.Service
 	// kioskReplay may be nil for the same reason as offlineCache above.
 	// Kept as a separate nilable dependency (rather than folded into
-	// offlineCache) because it is specifically about the kiosk's live CDP
-	// Fetch-interception scope, not the download/store side of caching.
+	// offlineCache) because it is specifically about the playback scope
+	// (which cached bundles the player may open), not the download/store
+	// side of caching.
 	kioskReplay offlinecache.KioskReplay
 	scheduler   playlistschedule.Scheduler
 	logger      *zap.Logger
@@ -303,10 +304,6 @@ func (h *handler) syncContentPolicyLocked() error {
 	}
 	return nil
 }
-
-// ErrGenerationRace remains for the not-yet-migrated CDP cast consumers.
-// Native commands use host instance/generation preconditions instead.
-var ErrGenerationRace = errors.New("commandrouter: command reply raced a page generation change")
 
 // SetSessionGeneration injects the generation-getter seam onto h, if h
 // supports it (the concrete *handler built by New — NOT the storm-protection
@@ -867,7 +864,7 @@ func (h *handler) Process(ctx context.Context, command commands.Command) (interf
 					}
 					// SyncPlaylist below already switched replay's live
 					// Fetch-interception scope to the NEW playlist before
-					// this CDP send ran (see that call site's doc for why
+					// this player send ran (see that call site's doc for why
 					// that ordering is required). Since the send itself
 					// failed, the kiosk never actually switched — it is
 					// still showing whatever it displayed before — so
@@ -882,7 +879,7 @@ func (h *handler) Process(ctx context.Context, command commands.Command) (interf
 					}
 					return
 				}
-				h.logger.Info("result from CDP", zap.Any("result", result))
+				h.logger.Info("result from player", zap.Any("result", result))
 				if !playerresponse.OK(result) {
 					h.logger.Warn("Playback verification failed: player did not respond with ok")
 					status.RecordPlaybackFailure()
@@ -901,7 +898,7 @@ func (h *handler) Process(ctx context.Context, command commands.Command) (interf
 			// heldPlaybackLock records whether this path acquired the
 			// playback coordinator (only when it actually syncs replay
 			// scope below). Releasing it is deferred so the lock spans
-			// BOTH the scope sync and the CDP send at the end of this
+			// BOTH the scope sync and the player send at the end of this
 			// branch, making that pair atomic against concurrent
 			// displayPlaylist commands and playlist-refresher passes (see
 			// KioskReplay.LockPlayback's doc). Registered AFTER the
@@ -1097,7 +1094,7 @@ func (h *handler) Process(ctx context.Context, command commands.Command) (interf
 			// was previously tracking whenever the screen moves to content
 			// with no series groups — a stale entry must not outlive what
 			// is actually being display. See rememberSeriesCast's doc for why
-			// this runs eagerly rather than after the CDP send.
+			// this runs eagerly rather than after the player send.
 			//
 			// Settled once the outcome is known: marked accepted only for an
 			// accepted display request, retracted otherwise. Judged from result, not
@@ -1420,7 +1417,7 @@ func (h *handler) Process(ctx context.Context, command commands.Command) (interf
 
 			// Acquire the playback coordinator here and hold it (via the
 			// deferred unlock above) across both the replay scope sync
-			// (syncReplayScope below) and the CDP send, so scope-sync +
+			// (syncReplayScope below) and the player send, so scope-sync +
 			// navigation cannot interleave with another display/refresh's
 			// own sync+send. Deliberately acquired AFTER the (possibly
 			// slow, network-bound) DP-1 resolution above, which does not
@@ -1440,7 +1437,7 @@ func (h *handler) Process(ctx context.Context, command commands.Command) (interf
 		// must never block the actual display command, since offline
 		// replay is a strict enhancement over the live path.
 		//
-		// Callers invoke this ONLY once a CDP send for p is actually
+		// Callers invoke this ONLY once a player send for p is actually
 		// going to happen, immediately before it — never for a display request the
 		// scheduler defers or rejects. Scope must keep tracking what is
 		// genuinely on screen: a deferred (future-only) display request leaves the
@@ -1576,7 +1573,7 @@ func (h *handler) Process(ctx context.Context, command commands.Command) (interf
 			h.clearSeriesCast()
 		}
 
-		// Forward to CDP. displayPlaylist and displayDefaultPlaylist share the
+		// Forward to the player. displayPlaylist and displayDefaultPlaylist share the
 		// scheduler push lock with RecomputeNow so a stale timed push cannot land
 		// after a newer display request or fallback.
 		// displayDefaultPlaylist is player-owned fallback today; it may no-op
@@ -1607,7 +1604,7 @@ func (h *handler) Process(ctx context.Context, command commands.Command) (interf
 					h.scheduler.Commit()
 					publishVerdict(true)
 					// A relayer RPC and hub request both need an explicit acceptance
-					// response even though no CDP write was valid. This also prevents
+					// response even though nothing was sent to the player. This also prevents
 					// playback metrics from treating the deferred schedule as a failure.
 					result = map[string]interface{}{
 						"message": map[string]interface{}{"ok": true, "deferred": true},

@@ -86,7 +86,7 @@ func TestAddCloudflareKeepsDebugRecordsLocal(t *testing.T) {
 		SampleRate: floatPtr(1),
 	}, "FF1-1")
 	require.NoError(t, err)
-	streamed.Debug("periodic CDP diagnostic")
+	streamed.Debug("periodic player diagnostic")
 	streamed.Info("meaningful activity")
 	require.NoError(t, closer.Close())
 

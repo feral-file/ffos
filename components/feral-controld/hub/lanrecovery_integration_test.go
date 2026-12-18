@@ -7,7 +7,7 @@ package hub
 // execute the ex-BLE recovery command set against the device through the REAL
 // command pipeline — the hub's http.ServeMux, the shared withMiddleware storm
 // cap, the real commandrouter storm gate, and the real devicectl executor —
-// with only the leaf OS/exec/dbus/cdp seams mocked.
+// with only the leaf OS/exec/dbus/player seams mocked.
 //
 // "Internet down / no relayer" is simulated by construction: nothing in this
 // wiring touches relayer/ or mediator/ at all. There is no relayer client, no
@@ -70,7 +70,7 @@ var errLANNotExist = errors.New("lan test: not exist")
 
 // lanRig is a fully wired offline hub: real executor -> real storm gate ->
 // real hub handler chain, fronted by a loopback httptest.Server. Only the leaf
-// device seams (cdp/exec/os/...) are mocked.
+// device seams (player/exec/os/...) are mocked.
 type lanRig struct {
 	ctrl       *gomock.Controller
 	server     *httptest.Server
@@ -93,13 +93,13 @@ func newLANRig(t *testing.T, gateCfg commandrouter.GateConfig, statusInfo Status
 	logger := zaptest.NewLogger(t, zaptest.Level(zap.FatalLevel))
 	ctx := context.Background()
 
-	mockCDP := mocks.NewMockCDP(ctrl)
-	// Setup-narration (factory reset) is a best-effort async CDP push; tolerate
+	mockPlayer := mocks.NewMockPlayer(ctrl)
+	// Setup-narration (factory reset) is a best-effort async player push; tolerate
 	// any/none. On this environment the player contract file is absent so
 	// narration disables itself and never sends, but AnyTimes keeps the test
 	// robust where it is present.
-	mockCDP.EXPECT().Send(gomock.Any(), gomock.Any()).Return(map[string]any{"ok": true}, nil).AnyTimes()
-	mockCDP.EXPECT().NoLogSend(gomock.Any(), gomock.Any()).Return(map[string]any{"ok": true}, nil).AnyTimes()
+	mockPlayer.EXPECT().Send(gomock.Any()).Return(map[string]any{"ok": true}, nil).AnyTimes()
+	mockPlayer.EXPECT().Send(gomock.Any()).Return(map[string]any{"ok": true}, nil).AnyTimes()
 
 	mockExec := mocks.NewMockExec(ctrl)
 	mockOS := mocks.NewMockOS(ctrl)
@@ -112,14 +112,14 @@ func newLANRig(t *testing.T, gateCfg commandrouter.GateConfig, statusInfo Status
 	jsonw := wrapper.NewJSON()
 	panelDDC := ddc.New(mockExec, mockClock, logger)
 
-	executor := devicectl.New(mocks.CommandSender{CDP: mockCDP}, mockDevSts, mockPoller, panelDDC,
+	executor := devicectl.New(mocks.CommandSender{Player: mockPlayer}, mockDevSts, mockPoller, panelDDC,
 		jsonw, mockOS, mockExec, mockMath, mockClock, logger,
 	)
 
 	// Real command router + real storm gate. dp1, mintPairing, offlineCache,
 	// kioskReplay and the playlist scheduler are unused by the device-control
 	// recovery commands and are left nil.
-	inner := commandrouter.New(executor, mocks.CommandSender{CDP: mockCDP}, nil, mockPoller, nil, nil, nil, nil, jsonw, logger)
+	inner := commandrouter.New(executor, mocks.CommandSender{Player: mockPlayer}, nil, mockPoller, nil, nil, nil, nil, jsonw, logger)
 	gated := commandrouter.NewGate(inner, gateCfg, logger)
 
 	// Grab the mux the hub registers its routed+middlewared handlers onto, then

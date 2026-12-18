@@ -13,7 +13,7 @@
 // learn how the join went, which is why the outcome lives in the machine (fed
 // here via StatusFunc) and survives portal restarts.
 //
-// This package carries no relayer, D-Bus, or CDP coupling and no wifictl/softap
+// This package carries no relayer, D-Bus, or player coupling and no wifictl/softap
 // import: it depends only on the three injected seams below.
 package portal
 

@@ -51,7 +51,7 @@ type testSetup struct {
 	ctrl             *gomock.Controller
 	ctx              context.Context
 	mockExecutor     *mocks.MockExecutor
-	mockCDP          *mocks.MockCDP
+	mockPlayer       *mocks.MockPlayer
 	mockDP1          *mocks.MockDP1
 	mockJSON         *mocks.MockJSON
 	mockStatusPoller *mocks.MockStatusPoller
@@ -65,17 +65,17 @@ func setup(t *testing.T) *testSetup {
 	ctx := context.Background()
 
 	mockExecutor := newRoutableExecutor(ctrl)
-	mockCDP := mocks.NewMockCDP(ctrl)
+	mockPlayer := mocks.NewMockPlayer(ctrl)
 	mockDP1 := mocks.NewMockDP1(ctrl)
 	mockStatusPoller := mocks.NewMockStatusPoller(ctrl)
 	mockJSON := mocks.NewMockJSON(ctrl)
-	handler := commandrouter.New(mockExecutor, mocks.CommandSender{CDP: mockCDP}, mockDP1, mockStatusPoller, nil, nil, nil, nil, mockJSON, logger)
+	handler := commandrouter.New(mockExecutor, mocks.CommandSender{Player: mockPlayer}, mockDP1, mockStatusPoller, nil, nil, nil, nil, mockJSON, logger)
 
 	return &testSetup{
 		ctrl:             ctrl,
 		ctx:              ctx,
 		mockExecutor:     mockExecutor,
-		mockCDP:          mockCDP,
+		mockPlayer:       mockPlayer,
 		mockDP1:          mockDP1,
 		mockJSON:         mockJSON,
 		mockStatusPoller: mockStatusPoller,
@@ -112,15 +112,15 @@ func playerNotOkResponse() map[string]interface{} {
 }
 
 // expectDisplayPlaylistSuccess sets up mock expectations for a successful
-// displayPlaylist via URL: DP1 processing, CDP send returning ok, and ForceRefresh.
+// displayPlaylist via URL: DP1 processing, player send returning ok, and ForceRefresh.
 func expectDisplayPlaylistSuccess(ts *testSetup, playlistURL string, playlist *dp1.Playlist) {
 	ts.mockDP1.EXPECT().
 		ProcessPlaylistURLForCast(ts.ctx, playlistURL, gomock.Any()).
 		Return(playlist, dp1.CastPlan{}, nil).
 		Times(1)
 
-	ts.mockCDP.EXPECT().
-		Send(mocks.METHOD_EVALUATE, gomock.Any()).
+	ts.mockPlayer.EXPECT().
+		Send(gomock.Any()).
 		Return(playerOkResponse(), nil).
 		Times(1)
 
@@ -245,7 +245,7 @@ func TestCommandHandler_Process_StartMintPairingSessionRoutesToMintPairing(t *te
 	args := map[string]any{"source": "controller"}
 	want := map[string]any{"ok": true, "status": "started"}
 	mintSvc := &fakeMintPairingService{startResult: want}
-	ts.handler = commandrouter.New(ts.mockExecutor, mocks.CommandSender{CDP: ts.mockCDP}, ts.mockDP1, ts.mockStatusPoller, mintSvc, nil, nil, nil, ts.mockJSON, ts.logger)
+	ts.handler = commandrouter.New(ts.mockExecutor, mocks.CommandSender{Player: ts.mockPlayer}, ts.mockDP1, ts.mockStatusPoller, mintSvc, nil, nil, nil, ts.mockJSON, ts.logger)
 
 	result, err := ts.handler.Process(ts.ctx, commands.Command{
 		Type:      commands.CMD_START_MINT_PAIRING_SESSION,
@@ -285,7 +285,7 @@ func TestCommandHandler_Process_JoinMintPairingChannelRoutesToMintPairing(t *tes
 	args := map[string]any{"channelId": "ch_1", "pairingToken": "pt_1"}
 	want := map[string]any{"ok": true, "status": "joined"}
 	mintSvc := &fakeMintPairingService{joinResult: want}
-	ts.handler = commandrouter.New(ts.mockExecutor, mocks.CommandSender{CDP: ts.mockCDP}, ts.mockDP1, ts.mockStatusPoller, mintSvc, nil, nil, nil, ts.mockJSON, ts.logger)
+	ts.handler = commandrouter.New(ts.mockExecutor, mocks.CommandSender{Player: ts.mockPlayer}, ts.mockDP1, ts.mockStatusPoller, mintSvc, nil, nil, nil, ts.mockJSON, ts.logger)
 
 	result, err := ts.handler.Process(ts.ctx, commands.Command{
 		Type:      commands.CMD_JOIN_MINT_PAIRING_CHANNEL,
@@ -326,7 +326,7 @@ func TestCommandHandler_Process_CloseMintPairingSessionRoutesToMintPairing(t *te
 	args := map[string]any{"source": "controller"}
 	want := map[string]any{"ok": true, "status": "closed"}
 	mintSvc := &fakeMintPairingService{closeResult: want}
-	ts.handler = commandrouter.New(ts.mockExecutor, mocks.CommandSender{CDP: ts.mockCDP}, ts.mockDP1, ts.mockStatusPoller, mintSvc, nil, nil, nil, ts.mockJSON, ts.logger)
+	ts.handler = commandrouter.New(ts.mockExecutor, mocks.CommandSender{Player: ts.mockPlayer}, ts.mockDP1, ts.mockStatusPoller, mintSvc, nil, nil, nil, ts.mockJSON, ts.logger)
 
 	result, err := ts.handler.Process(ts.ctx, commands.Command{
 		Type:      commands.CMD_CLOSE_MINT_PAIRING_SESSION,
@@ -348,7 +348,7 @@ func TestCommandHandler_Process_MintPairingApprovalRoutesToMintPairing(t *testin
 	args := map[string]any{"approvalRequestID": "mpa_1", "decision": "approve"}
 	want := map[string]any{"ok": true, "status": "accepted"}
 	mintSvc := &fakeMintPairingService{approvalResult: want}
-	ts.handler = commandrouter.New(ts.mockExecutor, mocks.CommandSender{CDP: ts.mockCDP}, ts.mockDP1, ts.mockStatusPoller, mintSvc, nil, nil, nil, ts.mockJSON, ts.logger)
+	ts.handler = commandrouter.New(ts.mockExecutor, mocks.CommandSender{Player: ts.mockPlayer}, ts.mockDP1, ts.mockStatusPoller, mintSvc, nil, nil, nil, ts.mockJSON, ts.logger)
 
 	result, err := ts.handler.Process(ts.ctx, commands.Command{
 		Type:      commands.CMD_MINT_PAIRING_APPROVAL,
@@ -528,7 +528,7 @@ func TestCommandHandler_Process_DisplayPlaylist_SyncsKioskReplayScope(t *testing
 	mockKioskReplay.EXPECT().PlaybackGeneration().Return(uint64(0)).AnyTimes()
 	mockKioskReplay.EXPECT().MarkPlaybackChanged().AnyTimes()
 	mockKioskReplay.EXPECT().SyncPlaylist(ts.ctx, []string{"https://example.com/video.mp4", "https://example.com/app.js"}).Return(1, nil).Times(1)
-	ts.handler = commandrouter.New(ts.mockExecutor, mocks.CommandSender{CDP: ts.mockCDP}, ts.mockDP1, ts.mockStatusPoller, nil, nil, mockKioskReplay, nil, ts.mockJSON, ts.logger)
+	ts.handler = commandrouter.New(ts.mockExecutor, mocks.CommandSender{Player: ts.mockPlayer}, ts.mockDP1, ts.mockStatusPoller, nil, nil, mockKioskReplay, nil, ts.mockJSON, ts.logger)
 
 	command := commands.Command{
 		Type:      commands.CMD_DISPLAY_PLAYLIST,
@@ -544,7 +544,7 @@ func TestCommandHandler_Process_DisplayPlaylist_SyncsKioskReplayScope(t *testing
 // TestCommandHandler_Process_DisplayPlaylist_HoldsPlaybackLockAcrossSyncAndSend
 // is the regression test for the "replay scope and kiosk navigation are
 // not serialized" hazard: the displayPlaylist path must hold the playback
-// coordinator across BOTH the replay-scope sync AND the CDP navigation
+// coordinator across BOTH the replay-scope sync AND the player send
 // send, so a concurrent display command or playlist-refresher pass cannot
 // interleave its own sync+send between them and leave the on-screen
 // playlist and the Fetch interception scope disagreeing (see
@@ -570,11 +570,11 @@ func TestCommandHandler_Process_DisplayPlaylist_HoldsPlaybackLockAcrossSyncAndSe
 	// and before the unlock, so a concurrent resync defers to this
 	// authoritative scope change (see KioskReplay.PlaybackGeneration).
 	mark := mockKioskReplay.EXPECT().MarkPlaybackChanged().Times(1)
-	send := ts.mockCDP.EXPECT().Send(mocks.METHOD_EVALUATE, gomock.Any()).Return(playerOkResponse(), nil).Times(1)
+	send := ts.mockPlayer.EXPECT().Send(gomock.Any()).Return(playerOkResponse(), nil).Times(1)
 	unlock := mockKioskReplay.EXPECT().UnlockPlayback().Times(1)
 	gomock.InOrder(lock, sync, mark, send, unlock)
 
-	ts.handler = commandrouter.New(ts.mockExecutor, mocks.CommandSender{CDP: ts.mockCDP}, ts.mockDP1, ts.mockStatusPoller, nil, nil, mockKioskReplay, nil, ts.mockJSON, ts.logger)
+	ts.handler = commandrouter.New(ts.mockExecutor, mocks.CommandSender{Player: ts.mockPlayer}, ts.mockDP1, ts.mockStatusPoller, nil, nil, mockKioskReplay, nil, ts.mockJSON, ts.logger)
 
 	result, err := ts.handler.Process(ts.ctx, commands.Command{
 		Type:      commands.CMD_DISPLAY_PLAYLIST,
@@ -611,7 +611,7 @@ func TestCommandHandler_Process_DisplayPlaylist_KioskReplaySyncFailureDoesNotBlo
 	// guard. The display itself succeeds here, so the failure-path resync
 	// (the only other MarkPlaybackChanged-adjacent caller) never runs.
 	mockKioskReplay.EXPECT().MarkPlaybackChanged().Times(1)
-	ts.handler = commandrouter.New(ts.mockExecutor, mocks.CommandSender{CDP: ts.mockCDP}, ts.mockDP1, ts.mockStatusPoller, nil, nil, mockKioskReplay, nil, ts.mockJSON, ts.logger)
+	ts.handler = commandrouter.New(ts.mockExecutor, mocks.CommandSender{Player: ts.mockPlayer}, ts.mockDP1, ts.mockStatusPoller, nil, nil, mockKioskReplay, nil, ts.mockJSON, ts.logger)
 
 	command := commands.Command{
 		Type:      commands.CMD_DISPLAY_PLAYLIST,
@@ -624,14 +624,14 @@ func TestCommandHandler_Process_DisplayPlaylist_KioskReplaySyncFailureDoesNotBlo
 	assert.NotNil(t, result)
 }
 
-// TestCommandHandler_Process_DisplayPlaylist_CDPSendFailureRevertsKioskReplayScope
-// is the regression test pinning that SyncPlaylist's pre-CDP-send scope
-// switch to the NEW playlist is reverted when the CDP send itself fails:
+// TestCommandHandler_Process_DisplayPlaylist_PlayerSendFailureRevertsKioskReplayScope
+// is the regression test pinning that SyncPlaylist's pre-send scope
+// switch to the NEW playlist is reverted when the player send itself fails:
 // the kiosk never actually displayed the new playlist, so replay's scope
 // must be re-synced back to whatever the player reports it is still
 // showing, rather than being left pointed at a playlist load that never
 // happened.
-func TestCommandHandler_Process_DisplayPlaylist_CDPSendFailureRevertsKioskReplayScope(t *testing.T) {
+func TestCommandHandler_Process_DisplayPlaylist_PlayerSendFailureRevertsKioskReplayScope(t *testing.T) {
 	ts := setup(t)
 	defer ts.teardown()
 
@@ -647,11 +647,11 @@ func TestCommandHandler_Process_DisplayPlaylist_CDPSendFailureRevertsKioskReplay
 	mockKioskReplay.EXPECT().PlaybackGeneration().Return(uint64(0)).AnyTimes()
 	mockKioskReplay.EXPECT().MarkPlaybackChanged().AnyTimes()
 	mockKioskReplay.EXPECT().SyncPlaylist(ts.ctx, []string{"https://example.com/item-new"}).Return(1, nil).Times(1)
-	ts.handler = commandrouter.New(ts.mockExecutor, mocks.CommandSender{CDP: ts.mockCDP}, ts.mockDP1, ts.mockStatusPoller, nil, nil, mockKioskReplay, nil, ts.mockJSON, ts.logger)
+	ts.handler = commandrouter.New(ts.mockExecutor, mocks.CommandSender{Player: ts.mockPlayer}, ts.mockDP1, ts.mockStatusPoller, nil, nil, mockKioskReplay, nil, ts.mockJSON, ts.logger)
 
-	ts.mockCDP.EXPECT().
-		Send(mocks.METHOD_EVALUATE, gomock.Any()).
-		Return(nil, errors.New("cdp send failed")).
+	ts.mockPlayer.EXPECT().
+		Send(gomock.Any()).
+		Return(nil, errors.New("player send failed")).
 		Times(1)
 
 	oldURL := "https://example.com/old.json"
@@ -675,8 +675,8 @@ func TestCommandHandler_Process_DisplayPlaylist_CDPSendFailureRevertsKioskReplay
 }
 
 // TestCommandHandler_Process_DisplayPlaylist_PlayerRejectionRevertsKioskReplayScope
-// mirrors the CDP-send-failure regression above for the other failure
-// shape: the CDP send itself succeeds, but the player replies ok:false
+// mirrors the player-send-failure regression above for the other failure
+// shape: the player send itself succeeds, but the player replies ok:false
 // (rejecting the command), which must revert scope the same way.
 func TestCommandHandler_Process_DisplayPlaylist_PlayerRejectionRevertsKioskReplayScope(t *testing.T) {
 	ts := setup(t)
@@ -694,10 +694,10 @@ func TestCommandHandler_Process_DisplayPlaylist_PlayerRejectionRevertsKioskRepla
 	mockKioskReplay.EXPECT().PlaybackGeneration().Return(uint64(0)).AnyTimes()
 	mockKioskReplay.EXPECT().MarkPlaybackChanged().AnyTimes()
 	mockKioskReplay.EXPECT().SyncPlaylist(ts.ctx, []string{"https://example.com/item-new"}).Return(1, nil).Times(1)
-	ts.handler = commandrouter.New(ts.mockExecutor, mocks.CommandSender{CDP: ts.mockCDP}, ts.mockDP1, ts.mockStatusPoller, nil, nil, mockKioskReplay, nil, ts.mockJSON, ts.logger)
+	ts.handler = commandrouter.New(ts.mockExecutor, mocks.CommandSender{Player: ts.mockPlayer}, ts.mockDP1, ts.mockStatusPoller, nil, nil, mockKioskReplay, nil, ts.mockJSON, ts.logger)
 
-	ts.mockCDP.EXPECT().
-		Send(mocks.METHOD_EVALUATE, gomock.Any()).
+	ts.mockPlayer.EXPECT().
+		Send(gomock.Any()).
 		Return(playerNotOkResponse(), nil).
 		Times(1)
 	ts.mockStatusPoller.EXPECT().ForceRefresh().Times(1)
@@ -739,7 +739,7 @@ func TestCommandHandler_Process_DisplayPlaylist_FallsBackToCachedPlaylistWhenOff
 	}}
 
 	mockOfflineCache := mocks.NewMockOfflineCacheService(ts.ctrl)
-	ts.handler = commandrouter.New(ts.mockExecutor, mocks.CommandSender{CDP: ts.mockCDP}, ts.mockDP1, ts.mockStatusPoller, nil, mockOfflineCache, nil, nil, ts.mockJSON, ts.logger)
+	ts.handler = commandrouter.New(ts.mockExecutor, mocks.CommandSender{Player: ts.mockPlayer}, ts.mockDP1, ts.mockStatusPoller, nil, mockOfflineCache, nil, nil, ts.mockJSON, ts.logger)
 
 	ts.mockDP1.EXPECT().
 		ProcessPlaylistURLForCast(ts.ctx, playlistURL, gomock.Any()).
@@ -757,8 +757,8 @@ func TestCommandHandler_Process_DisplayPlaylist_FallsBackToCachedPlaylistWhenOff
 		}).
 		Times(1)
 
-	ts.mockCDP.EXPECT().
-		Send(mocks.METHOD_EVALUATE, gomock.Any()).
+	ts.mockPlayer.EXPECT().
+		Send(gomock.Any()).
 		Return(playerOkResponse(), nil).
 		Times(1)
 
@@ -827,7 +827,7 @@ func TestCommandHandler_Process_DisplayPlaylist_WithPlaylistObject(t *testing.T)
 			},
 		},
 	}
-	cdpResult := playerOkResponse()
+	playerResult := playerOkResponse()
 
 	command := commands.Command{
 		Type: commands.CMD_DISPLAY_PLAYLIST,
@@ -862,9 +862,9 @@ func TestCommandHandler_Process_DisplayPlaylist_WithPlaylistObject(t *testing.T)
 		DoAndReturn(passthroughCastPlan).
 		Times(1)
 
-	ts.mockCDP.EXPECT().
-		Send(mocks.METHOD_EVALUATE, gomock.Any()).
-		Return(cdpResult, nil).
+	ts.mockPlayer.EXPECT().
+		Send(gomock.Any()).
+		Return(playerResult, nil).
 		Times(1)
 
 	ts.mockStatusPoller.EXPECT().
@@ -874,7 +874,7 @@ func TestCommandHandler_Process_DisplayPlaylist_WithPlaylistObject(t *testing.T)
 	result, err := ts.handler.Process(ts.ctx, command)
 
 	assert.NoError(t, err)
-	assert.Equal(t, cdpResult, result)
+	assert.Equal(t, playerResult, result)
 }
 
 // inlineManifestJSON is a §3.6 inline Ref Manifest, shaped after the spec's own
@@ -910,7 +910,7 @@ func TestCommandHandler_Process_DisplayPlaylist_PreservesInlineManifest(t *testi
 
 	logger := zaptest.NewLogger(t, zaptest.Level(zap.FatalLevel))
 	ctx := context.Background()
-	mockCDP := mocks.NewMockCDP(ctrl)
+	mockPlayer := mocks.NewMockPlayer(ctrl)
 	mockStatusPoller := mocks.NewMockStatusPoller(ctrl)
 	mockDP1 := mocks.NewMockDP1(ctrl)
 	// Static dp1_call again (see WithPlaylistObject above); echo the
@@ -922,7 +922,7 @@ func TestCommandHandler_Process_DisplayPlaylist_PreservesInlineManifest(t *testi
 		DoAndReturn(passthroughCastPlan).
 		Times(1)
 	handler := commandrouter.New(
-		newRoutableExecutor(ctrl), mocks.CommandSender{CDP: mockCDP}, mockDP1, mockStatusPoller,
+		newRoutableExecutor(ctrl), mocks.CommandSender{Player: mockPlayer}, mockDP1, mockStatusPoller,
 		nil, nil, nil, nil, wrapper.NewJSON(), logger)
 
 	var playlistMap map[string]interface{}
@@ -940,11 +940,11 @@ func TestCommandHandler_Process_DisplayPlaylist_PreservesInlineManifest(t *testi
 		}]
 	}`), &playlistMap))
 
-	var expression string
-	mockCDP.EXPECT().
-		Send(mocks.METHOD_EVALUATE, gomock.Any()).
-		DoAndReturn(func(_ string, params map[string]interface{}) (interface{}, error) {
-			expression, _ = params["expression"].(string)
+	var sentJSON string
+	mockPlayer.EXPECT().
+		Send(gomock.Any()).
+		DoAndReturn(func(payload string) (interface{}, error) {
+			sentJSON = payload
 			return playerOkResponse(), nil
 		}).
 		Times(1)
@@ -956,7 +956,7 @@ func TestCommandHandler_Process_DisplayPlaylist_PreservesInlineManifest(t *testi
 	})
 	require.NoError(t, err)
 
-	item := firstCastItem(t, expression)
+	item := firstCastItem(t, sentJSON)
 	inline, ok := item["inlineManifest"]
 	require.True(t, ok, "inlineManifest was dropped before reaching the player")
 	inlineBytes, err := json.Marshal(inline)
@@ -979,7 +979,7 @@ func TestCommandHandler_Process_PlayRecentlyPlayed_ReentersDisplayPlaylist(t *te
 	defer ctrl.Finish()
 
 	ctx := context.Background()
-	mockCDP := mocks.NewMockCDP(ctrl)
+	mockPlayer := mocks.NewMockPlayer(ctrl)
 	mockStatusPoller := mocks.NewMockStatusPoller(ctrl)
 	mockDP1 := mocks.NewMockDP1(ctrl)
 	// Re-entering displayPlaylist with the retained item goes through the
@@ -990,15 +990,15 @@ func TestCommandHandler_Process_PlayRecentlyPlayed_ReentersDisplayPlaylist(t *te
 		DoAndReturn(passthroughCastPlan).
 		AnyTimes()
 	handler := commandrouter.New(
-		newRoutableExecutor(ctrl), mocks.CommandSender{CDP: mockCDP}, mockDP1, mockStatusPoller,
+		newRoutableExecutor(ctrl), mocks.CommandSender{Player: mockPlayer}, mockDP1, mockStatusPoller,
 		nil, nil, nil, nil, wrapper.NewJSON(), zaptest.NewLogger(t, zaptest.Level(zap.FatalLevel)))
 
 	var displayExpression string
 	setHistoryRecord(t, handler, "rp-42", map[string]any{"id": "retained-work", "source": "https://example.test/retained", "license": "open"}, "curated")
-	mockCDP.EXPECT().
-		Send(mocks.METHOD_EVALUATE, gomock.Any()).
-		DoAndReturn(func(_ string, params map[string]interface{}) (interface{}, error) {
-			displayExpression = params["expression"].(string)
+	mockPlayer.EXPECT().
+		Send(gomock.Any()).
+		DoAndReturn(func(payload string) (interface{}, error) {
+			displayExpression = payload
 			return playerOkResponse(), nil
 		}).Times(1)
 	mockStatusPoller.EXPECT().ForceRefresh().Times(1)
@@ -1021,7 +1021,7 @@ func TestCommandHandler_Process_PlayRecentlyPlayed_LongItemTitleStillReplays(t *
 	defer ctrl.Finish()
 
 	ctx := context.Background()
-	mockCDP := mocks.NewMockCDP(ctrl)
+	mockPlayer := mocks.NewMockPlayer(ctrl)
 	mockStatusPoller := mocks.NewMockStatusPoller(ctrl)
 	mockDP1 := mocks.NewMockDP1(ctrl)
 	// Re-entering displayPlaylist with the retained item goes through the
@@ -1032,7 +1032,7 @@ func TestCommandHandler_Process_PlayRecentlyPlayed_LongItemTitleStillReplays(t *
 		DoAndReturn(passthroughCastPlan).
 		AnyTimes()
 	handler := commandrouter.New(
-		newRoutableExecutor(ctrl), mocks.CommandSender{CDP: mockCDP}, mockDP1, mockStatusPoller,
+		newRoutableExecutor(ctrl), mocks.CommandSender{Player: mockPlayer}, mockDP1, mockStatusPoller,
 		nil, nil, nil, nil, wrapper.NewJSON(), zaptest.NewLogger(t, zaptest.Level(zap.FatalLevel)))
 
 	var displayExpression string
@@ -1040,10 +1040,10 @@ func TestCommandHandler_Process_PlayRecentlyPlayed_LongItemTitleStillReplays(t *
 		"id": "retained-work", "source": "https://example.test/retained", "license": "open",
 		"title": strings.Repeat("é", 300),
 	}, "curated")
-	mockCDP.EXPECT().
-		Send(mocks.METHOD_EVALUATE, gomock.Any()).
-		DoAndReturn(func(_ string, params map[string]interface{}) (interface{}, error) {
-			displayExpression = params["expression"].(string)
+	mockPlayer.EXPECT().
+		Send(gomock.Any()).
+		DoAndReturn(func(payload string) (interface{}, error) {
+			displayExpression = payload
 			return playerOkResponse(), nil
 		}).Times(1)
 	mockStatusPoller.EXPECT().ForceRefresh().Times(1)
@@ -1061,14 +1061,10 @@ func TestCommandHandler_Process_PlayRecentlyPlayed_LongItemTitleStillReplays(t *
 	assert.Contains(t, displayExpression, `"title":"`+strings.Repeat("é", 200)+`"`)
 }
 
-// firstCastItem digs the first playlist item out of the CDP expression the
-// handler sent, which has the shape window.handleCDPRequest(<command JSON>).
-func firstCastItem(t *testing.T, expression string) map[string]interface{} {
+// firstCastItem digs the first playlist item out of the command JSON the
+// handler sent the player.
+func firstCastItem(t *testing.T, sentJSON string) map[string]interface{} {
 	t.Helper()
-
-	const prefix = "window.handleCDPRequest("
-	require.True(t, strings.HasPrefix(expression, prefix), "unexpected CDP expression: %s", expression)
-	require.True(t, strings.HasSuffix(expression, ")"), "unexpected CDP expression: %s", expression)
 
 	var payload struct {
 		Request struct {
@@ -1077,7 +1073,7 @@ func firstCastItem(t *testing.T, expression string) map[string]interface{} {
 			} `json:"dp1_call"`
 		} `json:"request"`
 	}
-	require.NoError(t, json.Unmarshal([]byte(strings.TrimSuffix(strings.TrimPrefix(expression, prefix), ")")), &payload))
+	require.NoError(t, json.Unmarshal([]byte(sentJSON), &payload))
 	require.Len(t, payload.Request.DP1Call.Items, 1)
 	return payload.Request.DP1Call.Items[0]
 }
@@ -1122,7 +1118,7 @@ func TestCommandHandler_Process_DisplayPlaylist_WithDynamicQueries(t *testing.T)
 			},
 		},
 	}
-	cdpResult := playerOkResponse()
+	playerResult := playerOkResponse()
 
 	command := commands.Command{
 		Type: commands.CMD_DISPLAY_PLAYLIST,
@@ -1152,9 +1148,9 @@ func TestCommandHandler_Process_DisplayPlaylist_WithDynamicQueries(t *testing.T)
 		Return(processedPlaylist, dp1.CastPlan{}, nil).
 		Times(1)
 
-	ts.mockCDP.EXPECT().
-		Send(mocks.METHOD_EVALUATE, gomock.Any()).
-		Return(cdpResult, nil).
+	ts.mockPlayer.EXPECT().
+		Send(gomock.Any()).
+		Return(playerResult, nil).
 		Times(1)
 
 	ts.mockStatusPoller.EXPECT().
@@ -1164,7 +1160,7 @@ func TestCommandHandler_Process_DisplayPlaylist_WithDynamicQueries(t *testing.T)
 	result, err := ts.handler.Process(ts.ctx, command)
 
 	assert.NoError(t, err)
-	assert.Equal(t, cdpResult, result)
+	assert.Equal(t, playerResult, result)
 }
 
 // TestCommandHandler_Process_DisplayPlaylist_WithSpecDynamicQuery ensures dp1_call with only
@@ -1215,7 +1211,7 @@ func TestCommandHandler_Process_DisplayPlaylist_WithSpecDynamicQuery(t *testing.
 			},
 		},
 	}
-	cdpResult := playerOkResponse()
+	playerResult := playerOkResponse()
 
 	command := commands.Command{
 		Type: commands.CMD_DISPLAY_PLAYLIST,
@@ -1245,9 +1241,9 @@ func TestCommandHandler_Process_DisplayPlaylist_WithSpecDynamicQuery(t *testing.
 		Return(processedPlaylist, dp1.CastPlan{}, nil).
 		Times(1)
 
-	ts.mockCDP.EXPECT().
-		Send(mocks.METHOD_EVALUATE, gomock.Any()).
-		Return(cdpResult, nil).
+	ts.mockPlayer.EXPECT().
+		Send(gomock.Any()).
+		Return(playerResult, nil).
 		Times(1)
 
 	ts.mockStatusPoller.EXPECT().
@@ -1257,7 +1253,7 @@ func TestCommandHandler_Process_DisplayPlaylist_WithSpecDynamicQuery(t *testing.
 	result, err := ts.handler.Process(ts.ctx, command)
 
 	assert.NoError(t, err)
-	assert.Equal(t, cdpResult, result)
+	assert.Equal(t, playerResult, result)
 }
 
 func TestCommandHandler_Process_DisplayPlaylist_Errors(t *testing.T) {
@@ -1339,16 +1335,16 @@ func TestCommandHandler_Process_NonControldCommand(t *testing.T) {
 
 	cmd := commands.Type("someCustomCommand")
 	args := map[string]interface{}{"key": "value"}
-	cdpResult := map[string]interface{}{"result": "success"}
+	playerResult := map[string]interface{}{"result": "success"}
 
 	payload := commands.Command{
 		Type:      cmd,
 		Arguments: args,
 	}
 
-	ts.mockCDP.EXPECT().
-		Send(mocks.METHOD_EVALUATE, gomock.Any()).
-		Return(cdpResult, nil).
+	ts.mockPlayer.EXPECT().
+		Send(gomock.Any()).
+		Return(playerResult, nil).
 		Times(1)
 
 	ts.mockStatusPoller.EXPECT().
@@ -1358,22 +1354,22 @@ func TestCommandHandler_Process_NonControldCommand(t *testing.T) {
 	result, err := ts.handler.Process(ts.ctx, payload)
 
 	assert.NoError(t, err)
-	assert.Equal(t, cdpResult, result)
+	assert.Equal(t, playerResult, result)
 }
 
-// TestCommandHandler_SendCDPRequest_GenerationStable_ReturnsReply pins the
+// TestCommandHandler_SendPlayerCommand_GenerationStable_ReturnsReply pins the
 // baseline: SetSessionGeneration wired but the generation does not move
 // across the send, so the reply passes through exactly as before the
 // re-check existed.
-func TestCommandHandler_SendCDPRequest_GenerationStable_ReturnsReply(t *testing.T) {
+func TestCommandHandler_SendPlayerCommand_GenerationStable_ReturnsReply(t *testing.T) {
 	ts := setup(t)
 	defer ts.teardown()
 	commandrouter.SetSessionGeneration(ts.handler, func() uint64 { return 3 }, ts.logger)
 
-	cdpResult := map[string]interface{}{"result": "success"}
-	ts.mockCDP.EXPECT().
-		Send(mocks.METHOD_EVALUATE, gomock.Any()).
-		Return(cdpResult, nil).
+	playerResult := map[string]interface{}{"result": "success"}
+	ts.mockPlayer.EXPECT().
+		Send(gomock.Any()).
+		Return(playerResult, nil).
 		Times(1)
 	ts.mockStatusPoller.EXPECT().ForceRefresh().Times(1)
 
@@ -1383,7 +1379,7 @@ func TestCommandHandler_SendCDPRequest_GenerationStable_ReturnsReply(t *testing.
 	})
 
 	assert.NoError(t, err)
-	assert.Equal(t, cdpResult, result)
+	assert.Equal(t, playerResult, result)
 }
 
 // TestSetSessionGeneration_GatedHandlerIsNoOp guards the documented caveat:
@@ -1442,7 +1438,7 @@ func TestCommandHandler_Metrics_DisplayPlaylist_ControldError(t *testing.T) {
 	assert.Equal(t, beforeFailures+1, status.PlaybackStartFailures(), "failure should be recorded for controld-side error")
 }
 
-func TestCommandHandler_Metrics_DisplayPlaylist_CDPFailure(t *testing.T) {
+func TestCommandHandler_Metrics_DisplayPlaylist_PlayerFailure(t *testing.T) {
 	ts := setup(t)
 	defer ts.teardown()
 
@@ -1461,9 +1457,9 @@ func TestCommandHandler_Metrics_DisplayPlaylist_CDPFailure(t *testing.T) {
 		Return(mockPlaylist, dp1.CastPlan{}, nil).
 		Times(1)
 
-	ts.mockCDP.EXPECT().
-		Send(mocks.METHOD_EVALUATE, gomock.Any()).
-		Return(nil, errors.New("CDP write error")).
+	ts.mockPlayer.EXPECT().
+		Send(gomock.Any()).
+		Return(nil, errors.New("player send error")).
 		Times(1)
 
 	_, err := ts.handler.Process(ts.ctx, commands.Command{
@@ -1495,8 +1491,8 @@ func TestCommandHandler_Metrics_PlayerResponseNotOk(t *testing.T) {
 		Return(mockPlaylist, dp1.CastPlan{}, nil).
 		Times(1)
 
-	ts.mockCDP.EXPECT().
-		Send(mocks.METHOD_EVALUATE, gomock.Any()).
+	ts.mockPlayer.EXPECT().
+		Send(gomock.Any()).
 		Return(playerNotOkResponse(), nil).
 		Times(1)
 
@@ -1533,8 +1529,8 @@ func TestCommandHandler_Metrics_PlayerResponseMissingMessage(t *testing.T) {
 		Return(mockPlaylist, dp1.CastPlan{}, nil).
 		Times(1)
 
-	ts.mockCDP.EXPECT().
-		Send(mocks.METHOD_EVALUATE, gomock.Any()).
+	ts.mockPlayer.EXPECT().
+		Send(gomock.Any()).
 		Return(map[string]interface{}{"unexpected": "shape"}, nil).
 		Times(1)
 
@@ -1556,14 +1552,14 @@ func TestCommandHandler_Metrics_DisplayDefaultPlaylist_NoMetrics(t *testing.T) {
 	ts := setup(t)
 	defer ts.teardown()
 
-	cdpResult := map[string]interface{}{"result": "success"}
+	playerResult := map[string]interface{}{"result": "success"}
 
 	beforeAttempts := status.PlaybackStartTotal()
 	beforeFailures := status.PlaybackStartFailures()
 
-	ts.mockCDP.EXPECT().
-		Send(mocks.METHOD_EVALUATE, gomock.Any()).
-		Return(cdpResult, nil).
+	ts.mockPlayer.EXPECT().
+		Send(gomock.Any()).
+		Return(playerResult, nil).
 		Times(1)
 
 	ts.mockStatusPoller.EXPECT().
@@ -1617,7 +1613,7 @@ func stagedResetHandler(t *testing.T) (commandrouter.Handler, *gomock.Controller
 	// answer a nil collaborator with their own {ok:false, code:disabled|...}
 	// map and a NIL error, so requiring an error below proves the guard fired
 	// rather than the nil-guard.
-	return commandrouter.New(ex, mocks.CommandSender{CDP: mocks.NewMockCDP(ctrl)}, mocks.NewMockDP1(ctrl),
+	return commandrouter.New(ex, mocks.CommandSender{Player: mocks.NewMockPlayer(ctrl)}, mocks.NewMockDP1(ctrl),
 		mocks.NewMockStatusPoller(ctrl), nil, nil, nil, nil,
 		mocks.NewMockJSON(ctrl), logger), ctrl
 }
@@ -1664,7 +1660,7 @@ func TestCommandHandler_Process_StagedFactoryReset_ServesReadOnly(t *testing.T) 
 
 	ex := mocks.NewMockExecutor(ctrl)
 	ex.EXPECT().ResetStaged().Return(true).AnyTimes()
-	h := commandrouter.New(ex, mocks.CommandSender{CDP: mocks.NewMockCDP(ctrl)}, mocks.NewMockDP1(ctrl),
+	h := commandrouter.New(ex, mocks.CommandSender{Player: mocks.NewMockPlayer(ctrl)}, mocks.NewMockDP1(ctrl),
 		mocks.NewMockStatusPoller(ctrl), nil, nil, nil, nil, mocks.NewMockJSON(ctrl), logger)
 
 	for _, cmd := range []commands.Type{
@@ -1681,13 +1677,13 @@ func TestCommandHandler_Process_StagedFactoryReset_ServesReadOnly(t *testing.T) 
 }
 
 // setMediaHealth replaces the player's skip map; only the daemon's hint
-// pusher may send it. From a controller it is refused before CDP is touched.
+// pusher may send it. From a controller it is refused before the player is touched.
 func TestCommandHandler_Process_SetMediaHealthIsInternal(t *testing.T) {
 	ctrl := gomock.NewController(t)
 	defer ctrl.Finish()
-	mockCDP := mocks.NewMockCDP(ctrl) // no EXPECT: any Send fails the test
+	mockPlayer := mocks.NewMockPlayer(ctrl) // no EXPECT: any Send fails the test
 	handler := commandrouter.New(
-		newRoutableExecutor(ctrl), mocks.CommandSender{CDP: mockCDP}, mocks.NewMockDP1(ctrl), mocks.NewMockStatusPoller(ctrl),
+		newRoutableExecutor(ctrl), mocks.CommandSender{Player: mockPlayer}, mocks.NewMockDP1(ctrl), mocks.NewMockStatusPoller(ctrl),
 		nil, nil, nil, nil, wrapper.NewJSON(), zaptest.NewLogger(t, zaptest.Level(zap.FatalLevel)))
 	result, err := handler.Process(context.Background(), commands.Command{
 		Type: commands.CMD_SET_MEDIA_HEALTH,
@@ -1711,7 +1707,7 @@ func TestCommandHandler_Process_GetMintPairingSession(t *testing.T) {
 			want := map[string]any{"ok": true, "status": "none", "active": false}
 			mintSvc := &fakeMintPairingService{getResult: want}
 			if enabled {
-				ts.handler = commandrouter.New(ts.mockExecutor, mocks.CommandSender{CDP: ts.mockCDP}, ts.mockDP1, ts.mockStatusPoller, mintSvc, nil, nil, nil, ts.mockJSON, ts.logger)
+				ts.handler = commandrouter.New(ts.mockExecutor, mocks.CommandSender{Player: ts.mockPlayer}, ts.mockDP1, ts.mockStatusPoller, mintSvc, nil, nil, nil, ts.mockJSON, ts.logger)
 			}
 			result, err := ts.handler.Process(ts.ctx, commands.Command{Type: commands.CMD_GET_MINT_PAIRING_SESSION})
 			require.NoError(t, err)

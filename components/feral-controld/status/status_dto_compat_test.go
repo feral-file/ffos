@@ -15,7 +15,7 @@ import (
 
 // These literal old-player replies pin the controller DTO compatibility of
 // notification filtering. The fake source decodes fixtures only; production
-// status reads native snapshots and has no CDP transport.
+// status reads native snapshots and has no browser transport.
 func decodeFFPlayerFixture(t *testing.T, raw string) map[string]interface{} {
 	t.Helper()
 	var decoded map[string]interface{}

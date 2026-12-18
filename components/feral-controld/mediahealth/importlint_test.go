@@ -13,7 +13,7 @@ import (
 // it must never dial on its own (offlinecache owns the guarded client). The
 // one allowed daemon dependency is dp1-go's item type.
 func TestImportBoundary(t *testing.T) {
-	banned := []string{"/relayer", "/hub", "/mediator", "/commandrouter", "/offlinecache", "/uarewrite", "/status", "/cdp", "/devicectl"}
+	banned := []string{"/relayer", "/hub", "/mediator", "/commandrouter", "/offlinecache", "/uarewrite", "/status", "/playerlink", "/playercontrol", "/devicectl"}
 	files, err := filepath.Glob("*.go")
 	if err != nil {
 		t.Fatal(err)

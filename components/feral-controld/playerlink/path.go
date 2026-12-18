@@ -7,7 +7,7 @@ import (
 )
 
 // SocketPath may be overridden for an isolated development installation. There
-// is deliberately no CDP fallback: the image must install matching components.
+// is deliberately no fallback transport: the image must install matching components.
 func SocketPath() string {
 	if path := os.Getenv("FF_PLAYER_SOCKET"); path != "" {
 		return path

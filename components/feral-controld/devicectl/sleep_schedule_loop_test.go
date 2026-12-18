@@ -68,17 +68,17 @@ func TestApplySleepTransitionIfChanged_SkipsUnchangedHealthyState(t *testing.T) 
 	ctrl := gomock.NewController(t)
 	defer ctrl.Finish()
 
-	mockCDP := mocks.NewMockCDP(ctrl)
-	// The IfChanged path only re-drives the player while CDP is connected.
-	mockCDP.EXPECT().Initialized().Return(true).AnyTimes()
+	mockPlayer := mocks.NewMockPlayer(ctrl)
+	// The IfChanged path only re-drives the player while the player is ready.
+	mockPlayer.EXPECT().Ready().Return(true).AnyTimes()
 	// Exactly one player round-trip despite three IfChanged calls for the same state.
-	mockCDP.EXPECT().
-		Send(mocks.METHOD_EVALUATE, gomock.Any()).
+	mockPlayer.EXPECT().
+		Send(gomock.Any()).
 		Return(map[string]any{"message": map[string]any{"ok": true}}, nil).
 		Times(1)
 
 	e := &executor{
-		player:   mocks.CommandSender{CDP: mockCDP},
+		player:   mocks.CommandSender{Player: mockPlayer},
 		panelDDC: &tinyDelayPanelDDC{},
 		logger:   zaptest.NewLogger(t),
 	}
@@ -96,22 +96,22 @@ func TestApplySleepTransitionIfChanged_RetriesAfterFailure(t *testing.T) {
 	ctrl := gomock.NewController(t)
 	defer ctrl.Finish()
 
-	mockCDP := mocks.NewMockCDP(ctrl)
-	// The IfChanged path only re-drives the player while CDP is connected.
-	mockCDP.EXPECT().Initialized().Return(true).AnyTimes()
+	mockPlayer := mocks.NewMockPlayer(ctrl)
+	// The IfChanged path only re-drives the player while the player is ready.
+	mockPlayer.EXPECT().Ready().Return(true).AnyTimes()
 	gomock.InOrder(
 		// First tick: player not ready -> failure.
-		mockCDP.EXPECT().
-			Send(mocks.METHOD_EVALUATE, gomock.Any()).
-			Return(nil, errors.New("handleCDPRequest is not defined")),
+		mockPlayer.EXPECT().
+			Send(gomock.Any()).
+			Return(nil, errors.New("player not ready")),
 		// Second tick: retried and succeeds.
-		mockCDP.EXPECT().
-			Send(mocks.METHOD_EVALUATE, gomock.Any()).
+		mockPlayer.EXPECT().
+			Send(gomock.Any()).
 			Return(map[string]any{"message": map[string]any{"ok": true}}, nil),
 	)
 
 	e := &executor{
-		player:   mocks.CommandSender{CDP: mockCDP},
+		player:   mocks.CommandSender{Player: mockPlayer},
 		panelDDC: &tinyDelayPanelDDC{},
 		logger:   zaptest.NewLogger(t),
 	}
@@ -133,19 +133,19 @@ func TestApplySleepTransitionIfChanged_RetriesPanelWithoutRedrivingPlayer(t *tes
 	ctrl := gomock.NewController(t)
 	defer ctrl.Finish()
 
-	mockCDP := mocks.NewMockCDP(ctrl)
-	// The IfChanged path only re-drives the player while CDP is connected.
-	mockCDP.EXPECT().Initialized().Return(true).AnyTimes()
+	mockPlayer := mocks.NewMockPlayer(ctrl)
+	// The IfChanged path only re-drives the player while the player is ready.
+	mockPlayer.EXPECT().Ready().Return(true).AnyTimes()
 	// The player is driven exactly once: the initial full transition. Panel retries
 	// must not trigger any further player round-trip.
-	mockCDP.EXPECT().
-		Send(mocks.METHOD_EVALUATE, gomock.Any()).
+	mockPlayer.EXPECT().
+		Send(gomock.Any()).
 		Return(map[string]any{"message": map[string]any{"ok": true}}, nil).
 		Times(1)
 
 	panel := &flakyPanelDDC{failN: 1}
 	e := &executor{
-		player:   mocks.CommandSender{CDP: mockCDP},
+		player:   mocks.CommandSender{Player: mockPlayer},
 		panelDDC: panel,
 		logger:   zaptest.NewLogger(t),
 	}
@@ -173,17 +173,17 @@ func TestApplySleepTransition_ConcurrentManualAndLoopIsRaceFree(t *testing.T) {
 	ctrl := gomock.NewController(t)
 	defer ctrl.Finish()
 
-	mockCDP := mocks.NewMockCDP(ctrl)
-	// The IfChanged path only re-drives the player while CDP is connected.
-	mockCDP.EXPECT().Initialized().Return(true).AnyTimes()
-	mockCDP.EXPECT().
-		Send(mocks.METHOD_EVALUATE, gomock.Any()).
+	mockPlayer := mocks.NewMockPlayer(ctrl)
+	// The IfChanged path only re-drives the player while the player is ready.
+	mockPlayer.EXPECT().Ready().Return(true).AnyTimes()
+	mockPlayer.EXPECT().
+		Send(gomock.Any()).
 		AnyTimes().
 		Return(map[string]any{"message": map[string]any{"ok": true}}, nil)
 
 	panel := &flakyPanelDDC{delay: 200 * time.Microsecond}
 	e := &executor{
-		player:   mocks.CommandSender{CDP: mockCDP},
+		player:   mocks.CommandSender{Player: mockPlayer},
 		panelDDC: panel,
 		logger:   zaptest.NewLogger(t),
 	}
@@ -329,19 +329,19 @@ func TestApplySleepTransitionIfChanged_ManualSupersedesStalePanelRetry(t *testin
 	ctrl := gomock.NewController(t)
 	defer ctrl.Finish()
 
-	mockCDP := mocks.NewMockCDP(ctrl)
-	// The IfChanged path only re-drives the player while CDP is connected.
-	mockCDP.EXPECT().Initialized().Return(true).AnyTimes()
+	mockPlayer := mocks.NewMockPlayer(ctrl)
+	// The IfChanged path only re-drives the player while the player is ready.
+	mockPlayer.EXPECT().Ready().Return(true).AnyTimes()
 	// Exactly two player round-trips: the initial sleep and the manual wake. The
 	// panel-only retry must not re-drive the player.
-	mockCDP.EXPECT().
-		Send(mocks.METHOD_EVALUATE, gomock.Any()).
+	mockPlayer.EXPECT().
+		Send(gomock.Any()).
 		Return(map[string]any{"message": map[string]any{"ok": true}}, nil).
 		Times(2)
 
 	panel := &scriptedPanelDDC{entered: make(chan struct{}), release: make(chan error)}
 	e := &executor{
-		player:   mocks.CommandSender{CDP: mockCDP},
+		player:   mocks.CommandSender{Player: mockPlayer},
 		panelDDC: panel,
 		logger:   zaptest.NewLogger(t),
 	}
@@ -459,17 +459,17 @@ func TestApplySleepTransitionIfChanged_PanelRetryIsBounded(t *testing.T) {
 	ctrl := gomock.NewController(t)
 	defer ctrl.Finish()
 
-	mockCDP := mocks.NewMockCDP(ctrl)
-	// The IfChanged path only re-drives the player while CDP is connected.
-	mockCDP.EXPECT().Initialized().Return(true).AnyTimes()
-	mockCDP.EXPECT().
-		Send(mocks.METHOD_EVALUATE, gomock.Any()).
+	mockPlayer := mocks.NewMockPlayer(ctrl)
+	// The IfChanged path only re-drives the player while the player is ready.
+	mockPlayer.EXPECT().Ready().Return(true).AnyTimes()
+	mockPlayer.EXPECT().
+		Send(gomock.Any()).
 		Return(map[string]any{"message": map[string]any{"ok": true}}, nil).
 		Times(1)
 
 	panel := &blockingFailPanelDDC{entered: make(chan struct{}), release: make(chan struct{})}
 	e := &executor{
-		player:   mocks.CommandSender{CDP: mockCDP},
+		player:   mocks.CommandSender{Player: mockPlayer},
 		panelDDC: panel,
 		logger:   zaptest.NewLogger(t),
 	}
@@ -528,39 +528,39 @@ func TestSleepScheduleTickWait(t *testing.T) {
 	require.LessOrEqual(t, got, 10*time.Second)
 }
 
-// TestApplySleepTransitionIfChanged_DefersQuietlyWhileCDPDown pins the headless
-// log-flood fix: while CDP is not connected (headless boot with no monitor, or
+// TestApplySleepTransitionIfChanged_DefersQuietlyWhilePlayerNotReady pins the headless
+// log-flood fix: while the player is not ready (headless boot with no monitor, or
 // a kiosk restart in progress) the loop's entry point must not attempt the
-// player send at all — previously every capped tick failed with "CDP connection
-// is not initialized" at Error level, forever. Once CDP connects, the very next
+// player send at all — previously every capped tick failed at Error level,
+// forever. Once the player becomes ready, the very next
 // tick drives the pending transition.
-func TestApplySleepTransitionIfChanged_DefersQuietlyWhileCDPDown(t *testing.T) {
+func TestApplySleepTransitionIfChanged_DefersQuietlyWhilePlayerNotReady(t *testing.T) {
 	ctrl := gomock.NewController(t)
 	defer ctrl.Finish()
 
-	mockCDP := mocks.NewMockCDP(ctrl)
+	mockPlayer := mocks.NewMockPlayer(ctrl)
 	connected := false
-	mockCDP.EXPECT().Initialized().DoAndReturn(func() bool { return connected }).AnyTimes()
-	// Exactly one player round-trip: the tick after CDP comes up. The two
-	// CDP-down ticks must not send.
-	mockCDP.EXPECT().
-		Send(mocks.METHOD_EVALUATE, gomock.Any()).
+	mockPlayer.EXPECT().Ready().DoAndReturn(func() bool { return connected }).AnyTimes()
+	// Exactly one player round-trip: the tick after the player becomes ready. The two
+	// player-down ticks must not send.
+	mockPlayer.EXPECT().
+		Send(gomock.Any()).
 		Return(map[string]any{"message": map[string]any{"ok": true}}, nil).
 		Times(1)
 
 	e := &executor{
-		player:   mocks.CommandSender{CDP: mockCDP},
+		player:   mocks.CommandSender{Player: mockPlayer},
 		panelDDC: &tinyDelayPanelDDC{},
 		logger:   zaptest.NewLogger(t),
 	}
 
 	ctx := context.Background()
-	// CDP down: deferred without error, and the tracker must not record the
+	// player not ready: deferred without error, and the tracker must not record the
 	// state as applied.
 	require.NoError(t, e.applySleepTransitionIfChanged(ctx, sleepschedule.StateSleeping, "tick-1"))
 	require.NoError(t, e.applySleepTransitionIfChanged(ctx, sleepschedule.StateSleeping, "tick-2"))
 
-	// CDP connects: the next tick performs the full transition.
+	// the player becomes ready: the next tick performs the full transition.
 	connected = true
 	require.NoError(t, e.applySleepTransitionIfChanged(ctx, sleepschedule.StateSleeping, "tick-3"))
 
@@ -577,17 +577,17 @@ func TestApplySleepTransitionIfChanged_PanelRetryRearmsOnDisplayChange(t *testin
 	ctrl := gomock.NewController(t)
 	defer ctrl.Finish()
 
-	mockCDP := mocks.NewMockCDP(ctrl)
-	// The IfChanged path only re-drives the player while CDP is connected.
-	mockCDP.EXPECT().Initialized().Return(true).AnyTimes()
-	mockCDP.EXPECT().
-		Send(mocks.METHOD_EVALUATE, gomock.Any()).
+	mockPlayer := mocks.NewMockPlayer(ctrl)
+	// The IfChanged path only re-drives the player while the player is ready.
+	mockPlayer.EXPECT().Ready().Return(true).AnyTimes()
+	mockPlayer.EXPECT().
+		Send(gomock.Any()).
 		Return(map[string]any{"message": map[string]any{"ok": true}}, nil).
 		Times(1)
 
 	panel := &blockingFailPanelDDC{entered: make(chan struct{}), release: make(chan struct{})}
 	e := &executor{
-		player:   mocks.CommandSender{CDP: mockCDP},
+		player:   mocks.CommandSender{Player: mockPlayer},
 		panelDDC: panel,
 		logger:   zaptest.NewLogger(t),
 	}
@@ -667,19 +667,19 @@ func TestApplySleepTransitionIfChanged_PanelSuccessRearmsOnDisplayChange(t *test
 	ctrl := gomock.NewController(t)
 	defer ctrl.Finish()
 
-	mockCDP := mocks.NewMockCDP(ctrl)
-	// The IfChanged path only re-drives the player while CDP is connected.
-	mockCDP.EXPECT().Initialized().Return(true).AnyTimes()
+	mockPlayer := mocks.NewMockPlayer(ctrl)
+	// The IfChanged path only re-drives the player while the player is ready.
+	mockPlayer.EXPECT().Ready().Return(true).AnyTimes()
 	// Exactly one player round-trip: the panel-only re-drive after the display
 	// change must not touch the player.
-	mockCDP.EXPECT().
-		Send(mocks.METHOD_EVALUATE, gomock.Any()).
+	mockPlayer.EXPECT().
+		Send(gomock.Any()).
 		Return(map[string]any{"message": map[string]any{"ok": true}}, nil).
 		Times(1)
 
 	panel := &scriptedPanelDDC{entered: make(chan struct{}), release: make(chan error)}
 	e := &executor{
-		player:   mocks.CommandSender{CDP: mockCDP},
+		player:   mocks.CommandSender{Player: mockPlayer},
 		panelDDC: panel,
 		logger:   zaptest.NewLogger(t),
 	}

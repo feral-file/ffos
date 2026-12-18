@@ -71,8 +71,8 @@ type PlayerStatus struct {
 	// feral-controld's shared overlay.Controller currently has on the
 	// player screen — mint pairing's pairing code / "request received" /
 	// "creating token", or setupui's narration (the claim QR among other
-	// states) — is a CDP evaluation painted over this same player page, not
-	// a navigation, so nothing else on this reply (Command, Playlist,
+	// states) — is an overlay the player draws over the work on screen, not
+	// a change of work, so nothing else on this reply (Command, Playlist,
 	// RenderStatus, displayURL on the sibling DeviceStatusResponse, ...)
 	// ever reflects it; this is the one field that does. One field, not one
 	// per owner: the controller's whole contract is that exactly one
@@ -461,7 +461,7 @@ func (s *poller) Start(ctx context.Context) {
 	}
 }
 
-// pollRound has no dependency on a browser document, page URL or CDP target.
+// pollRound has no dependency on a browser document, page URL or browser target.
 func (s *poller) pollRound(ctx context.Context) {
 	s.pollPlayerStatus(ctx)
 	s.pollDeviceStatus(ctx)
@@ -564,7 +564,7 @@ func (s *poller) pollPlayerStatus(ctx context.Context) {
 		return
 	}
 
-	// Handle nil playerStatus (CDP returned nil result when player is not playing in case showing QR code)
+	// A nil playerStatus means the player reported nothing to describe.
 	if s.playbackObserver != nil {
 		s.playbackObserver(playerStatus)
 		observed = true
@@ -670,9 +670,9 @@ func (s *poller) annotateSignatureStatus(playerStatus *PlayerStatus) {
 // (issue #381). Same drop-then-set contract as annotateSignatureStatus: the
 // reply was decoded straight into PlayerStatus, so a player (or a spoofed
 // reply) could have supplied this field too — it is controld-owned, and
-// whatever overlay is current is the one thing on this page the player's
-// own checkStatus reply never describes (a CDP evaluation painted over the
-// page, not a navigation it would report).
+// whatever overlay is current is the one thing on screen the player's
+// own status never describes (an overlay drawn over the work, not a change
+// of work it would report).
 func (s *poller) annotateOverlay(playerStatus *PlayerStatus) {
 	playerStatus.Overlay = nil
 	if s.overlaySource == nil {

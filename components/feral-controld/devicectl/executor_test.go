@@ -33,7 +33,7 @@ type testSetup struct {
 	ctrl             *gomock.Controller
 	ctx              context.Context
 	executor         devicectl.Executor
-	mockCDP          *mocks.MockCDP
+	mockPlayer       *mocks.MockPlayer
 	mockStatus       *mocks.MockStatusPoller
 	mockJSON         *mocks.MockJSON
 	mockClock        *mocks.MockClock
@@ -52,7 +52,7 @@ func setup(t *testing.T) *testSetup {
 	ctx := context.Background()
 
 	// Create mocks
-	mockCDP := mocks.NewMockCDP(ctrl)
+	mockPlayer := mocks.NewMockPlayer(ctrl)
 	mockStatus := mocks.NewMockStatusPoller(ctrl)
 	mockJSON := mocks.NewMockJSON(ctrl)
 	mockClock := mocks.NewMockClock(ctrl)
@@ -71,7 +71,7 @@ func setup(t *testing.T) *testSetup {
 	panelDDC := ddc.New(mockExec, mockClock, logger)
 
 	// Create executor with mocks
-	executor := devicectl.New(mocks.CommandSender{CDP: mockCDP},
+	executor := devicectl.New(mocks.CommandSender{Player: mockPlayer},
 		mockDeviceStatus,
 		mockStatus,
 		panelDDC,
@@ -87,7 +87,7 @@ func setup(t *testing.T) *testSetup {
 		ctrl:             ctrl,
 		ctx:              ctx,
 		executor:         executor,
-		mockCDP:          mockCDP,
+		mockPlayer:       mockPlayer,
 		mockStatus:       mockStatus,
 		mockJSON:         mockJSON,
 		mockClock:        mockClock,
@@ -1846,7 +1846,7 @@ func TestExecutor_NewHandler(t *testing.T) {
 	defer ctrl.Finish()
 
 	logger := zaptest.NewLogger(t, zaptest.Level(zap.FatalLevel))
-	mockCDP := mocks.NewMockCDP(ctrl)
+	mockPlayer := mocks.NewMockPlayer(ctrl)
 	mockDeviceStatus := mocks.NewMockDeviceStatus(ctrl)
 	mockStatus := mocks.NewMockStatusPoller(ctrl)
 	mockJSON := mocks.NewMockJSON(ctrl)
@@ -1856,7 +1856,7 @@ func TestExecutor_NewHandler(t *testing.T) {
 	mockMath := mocks.NewMockMath(ctrl)
 	panelDDC := mocks.NewMockPanelDDC(ctrl)
 
-	handler := devicectl.New(mocks.CommandSender{CDP: mockCDP},
+	handler := devicectl.New(mocks.CommandSender{Player: mockPlayer},
 		mockDeviceStatus,
 		mockStatus,
 		panelDDC,

@@ -26,11 +26,11 @@ func TestPrepare_WithoutDisplayAt_PassthroughAndClearsCache(t *testing.T) {
 	defer ctrl.Finish()
 
 	clock := mocks.NewMockClock(ctrl)
-	cdpMock := mocks.NewMockCDP(ctrl)
+	playerMock := mocks.NewMockPlayer(ctrl)
 	now := time.Date(2026, 7, 22, 12, 0, 0, 0, time.UTC)
 	clock.EXPECT().Now().Return(now).AnyTimes()
 
-	sched := playlistschedule.New(context.Background(), mocks.CommandSender{CDP: cdpMock}, clock, func() *time.Location {
+	sched := playlistschedule.New(context.Background(), mocks.CommandSender{Player: playerMock}, clock, func() *time.Location {
 		return time.UTC
 	}, zaptest.NewLogger(t, zaptest.Level(zap.FatalLevel)))
 
@@ -64,7 +64,7 @@ func TestPrepare_DisplayAtWithoutWrapper_FiltersActiveSet(t *testing.T) {
 	defer ctrl.Finish()
 
 	clock := mocks.NewMockClock(ctrl)
-	cdpMock := mocks.NewMockCDP(ctrl)
+	playerMock := mocks.NewMockPlayer(ctrl)
 	now := time.Date(2026, 7, 22, 12, 0, 0, 0, time.UTC)
 	clock.EXPECT().Now().Return(now).AnyTimes()
 	clock.EXPECT().SleepContext(gomock.Any(), gomock.Any()).DoAndReturn(
@@ -74,7 +74,7 @@ func TestPrepare_DisplayAtWithoutWrapper_FiltersActiveSet(t *testing.T) {
 		},
 	).AnyTimes()
 
-	sched := playlistschedule.New(context.Background(), mocks.CommandSender{CDP: cdpMock}, clock, func() *time.Location {
+	sched := playlistschedule.New(context.Background(), mocks.CommandSender{Player: playerMock}, clock, func() *time.Location {
 		return time.UTC
 	}, zaptest.NewLogger(t, zaptest.Level(zap.FatalLevel)))
 
@@ -104,7 +104,7 @@ func TestPrepare_DisplayAt_FiltersActiveSetAndPreservesOrder(t *testing.T) {
 	defer ctrl.Finish()
 
 	clock := mocks.NewMockClock(ctrl)
-	cdpMock := mocks.NewMockCDP(ctrl)
+	playerMock := mocks.NewMockPlayer(ctrl)
 	loc := time.FixedZone("UTC-4", -4*3600)
 	now := time.Date(2026, 7, 22, 14, 0, 0, 0, loc)
 	clock.EXPECT().Now().Return(now).AnyTimes()
@@ -115,7 +115,7 @@ func TestPrepare_DisplayAt_FiltersActiveSetAndPreservesOrder(t *testing.T) {
 		},
 	).AnyTimes()
 
-	sched := playlistschedule.New(context.Background(), mocks.CommandSender{CDP: cdpMock}, clock, func() *time.Location {
+	sched := playlistschedule.New(context.Background(), mocks.CommandSender{Player: playerMock}, clock, func() *time.Location {
 		return loc
 	}, zaptest.NewLogger(t, zaptest.Level(zap.FatalLevel)))
 
@@ -142,7 +142,7 @@ func TestPrepare_DisplayAt_PersistsSourceAndClearDeletes(t *testing.T) {
 	defer ctrl.Finish()
 
 	clock := mocks.NewMockClock(ctrl)
-	cdpMock := mocks.NewMockCDP(ctrl)
+	playerMock := mocks.NewMockPlayer(ctrl)
 	store := &memoryStore{}
 	now := time.Date(2026, 7, 22, 12, 0, 0, 0, time.UTC)
 	clock.EXPECT().Now().Return(now).AnyTimes()
@@ -153,7 +153,7 @@ func TestPrepare_DisplayAt_PersistsSourceAndClearDeletes(t *testing.T) {
 		},
 	).AnyTimes()
 
-	sched := playlistschedule.NewWithStore(context.Background(), mocks.CommandSender{CDP: cdpMock}, clock, func() *time.Location {
+	sched := playlistschedule.NewWithStore(context.Background(), mocks.CommandSender{Player: playerMock}, clock, func() *time.Location {
 		return time.UTC
 	}, store, zaptest.NewLogger(t, zaptest.Level(zap.FatalLevel)))
 
@@ -184,7 +184,7 @@ func TestPrepare_NonScheduledClearRequiresCommit(t *testing.T) {
 	defer ctrl.Finish()
 
 	clock := mocks.NewMockClock(ctrl)
-	cdpMock := mocks.NewMockCDP(ctrl)
+	playerMock := mocks.NewMockPlayer(ctrl)
 	store := &memoryStore{}
 	now := time.Date(2026, 7, 22, 12, 0, 0, 0, time.UTC)
 	clock.EXPECT().Now().Return(now).AnyTimes()
@@ -195,7 +195,7 @@ func TestPrepare_NonScheduledClearRequiresCommit(t *testing.T) {
 		},
 	).AnyTimes()
 
-	sched := playlistschedule.NewWithStore(context.Background(), mocks.CommandSender{CDP: cdpMock}, clock, func() *time.Location {
+	sched := playlistschedule.NewWithStore(context.Background(), mocks.CommandSender{Player: playerMock}, clock, func() *time.Location {
 		return time.UTC
 	}, store, zaptest.NewLogger(t, zaptest.Level(zap.FatalLevel)))
 
@@ -226,7 +226,7 @@ func TestClearThenWithPlayerPush_ClearRequiresAcceptedDefault(t *testing.T) {
 	defer ctrl.Finish()
 
 	clock := mocks.NewMockClock(ctrl)
-	cdpMock := mocks.NewMockCDP(ctrl)
+	playerMock := mocks.NewMockPlayer(ctrl)
 	store := &memoryStore{}
 	now := time.Date(2026, 7, 22, 12, 0, 0, 0, time.UTC)
 	clock.EXPECT().Now().Return(now).AnyTimes()
@@ -237,7 +237,7 @@ func TestClearThenWithPlayerPush_ClearRequiresAcceptedDefault(t *testing.T) {
 		},
 	).AnyTimes()
 
-	sched := playlistschedule.NewWithStore(context.Background(), mocks.CommandSender{CDP: cdpMock}, clock, func() *time.Location {
+	sched := playlistschedule.NewWithStore(context.Background(), mocks.CommandSender{Player: playerMock}, clock, func() *time.Location {
 		return time.UTC
 	}, store, zaptest.NewLogger(t, zaptest.Level(zap.FatalLevel)))
 	_ = sched.PrepareWithSource(
@@ -263,7 +263,7 @@ func TestStop_CancelsTimerWithoutClearingPersistedPlaylist(t *testing.T) {
 	defer ctrl.Finish()
 
 	clock := mocks.NewMockClock(ctrl)
-	cdpMock := mocks.NewMockCDP(ctrl)
+	playerMock := mocks.NewMockPlayer(ctrl)
 	store := &memoryStore{}
 	now := time.Date(2026, 7, 22, 12, 0, 0, 0, time.UTC)
 	clock.EXPECT().Now().Return(now).AnyTimes()
@@ -276,7 +276,7 @@ func TestStop_CancelsTimerWithoutClearingPersistedPlaylist(t *testing.T) {
 		},
 	).AnyTimes()
 
-	sched := playlistschedule.NewWithStore(context.Background(), mocks.CommandSender{CDP: cdpMock}, clock, func() *time.Location {
+	sched := playlistschedule.NewWithStore(context.Background(), mocks.CommandSender{Player: playerMock}, clock, func() *time.Location {
 		return time.UTC
 	}, store, zaptest.NewLogger(t, zaptest.Level(zap.FatalLevel)))
 	_ = sched.PrepareWithSource(
@@ -299,9 +299,9 @@ func TestStop_CancelsTimerWithoutClearingPersistedPlaylist(t *testing.T) {
 	assert.False(t, store.cleared)
 
 	// Stop is a latch, not just a timer cancel: a recompute arriving afterwards
-	// (late wake, CDP reconnect callback, refresher resume) must not write to a
+	// (late wake, player restart callback, refresher resume) must not write to a
 	// player controld is walking away from.
-	cdpMock.EXPECT().Send(gomock.Any(), gomock.Any()).Times(0)
+	playerMock.EXPECT().Send(gomock.Any()).Times(0)
 	sched.RecomputeNow(context.Background())
 	sched.ResumePersisted(context.Background())
 }
@@ -311,16 +311,16 @@ func TestStop_CancelsTimerWithoutClearingPersistedPlaylist(t *testing.T) {
 // already released from SleepContext observes no context afterwards, so only
 // the stopped flag can keep it from reaching the player.
 //
-// Stop is latched from inside the CDP Initialized() call, i.e. after recompute
+// Stop is latched from inside the player Ready() call, i.e. after recompute
 // has passed its own stopped check and is already inside push. That makes the
 // sequencing deterministic and exercises specifically the gate immediately
-// before the CDP send.
+// before the player send.
 func TestStop_DropsPushFromAlreadyFiredTimer(t *testing.T) {
 	ctrl := gomock.NewController(t)
 	defer ctrl.Finish()
 
 	clock := mocks.NewMockClock(ctrl)
-	cdpMock := mocks.NewMockCDP(ctrl)
+	playerMock := mocks.NewMockPlayer(ctrl)
 	loc := time.UTC
 	t0 := time.Date(2026, 7, 22, 12, 0, 0, 0, loc)
 	t1 := time.Date(2026, 7, 23, 0, 0, 0, 0, loc)
@@ -333,7 +333,7 @@ func TestStop_DropsPushFromAlreadyFiredTimer(t *testing.T) {
 		return current
 	}).AnyTimes()
 
-	sched := playlistschedule.New(context.Background(), mocks.CommandSender{CDP: cdpMock}, clock, func() *time.Location {
+	sched := playlistschedule.New(context.Background(), mocks.CommandSender{Player: playerMock}, clock, func() *time.Location {
 		return loc
 	}, zaptest.NewLogger(t, zaptest.Level(zap.FatalLevel)))
 
@@ -358,7 +358,7 @@ func TestStop_DropsPushFromAlreadyFiredTimer(t *testing.T) {
 
 	stopLatched := make(chan struct{})
 	var stopOnce sync.Once
-	cdpMock.EXPECT().Initialized().DoAndReturn(func() bool {
+	playerMock.EXPECT().Ready().DoAndReturn(func() bool {
 		stopOnce.Do(func() {
 			sched.Stop()
 			close(stopLatched)
@@ -366,7 +366,7 @@ func TestStop_DropsPushFromAlreadyFiredTimer(t *testing.T) {
 		return true
 	}).AnyTimes()
 	// Nothing may reach the player once Stop has latched.
-	cdpMock.EXPECT().Send(gomock.Any(), gomock.Any()).Times(0)
+	playerMock.EXPECT().Send(gomock.Any()).Times(0)
 
 	_ = sched.Prepare(displayAtPlaylist(
 		item("day22", "2026-07-22T00:00:00Z"),
@@ -399,15 +399,15 @@ func TestNewWithStore_RestoredSourceDoesNotRecomputeUntilRefresh(t *testing.T) {
 	defer ctrl.Finish()
 
 	clock := mocks.NewMockClock(ctrl)
-	cdpMock := mocks.NewMockCDP(ctrl)
+	playerMock := mocks.NewMockPlayer(ctrl)
 	store := &memoryStore{
 		saved: playlistschedule.Source{PlaylistURL: "https://example.com/daily.json"},
 	}
 	now := time.Date(2026, 7, 23, 1, 0, 0, 0, time.UTC)
 	clock.EXPECT().Now().Return(now).AnyTimes()
-	cdpMock.EXPECT().Send(gomock.Any(), gomock.Any()).Times(0)
+	playerMock.EXPECT().Send(gomock.Any()).Times(0)
 
-	sched := playlistschedule.NewWithStore(context.Background(), mocks.CommandSender{CDP: cdpMock}, clock, func() *time.Location {
+	sched := playlistschedule.NewWithStore(context.Background(), mocks.CommandSender{Player: playerMock}, clock, func() *time.Location {
 		return time.UTC
 	}, store, zaptest.NewLogger(t, zaptest.Level(zap.FatalLevel)))
 	require.False(t, sched.HasCache())
@@ -422,7 +422,7 @@ func TestRestore_RestoredPendingSourceOnlyKeepsDurableSource(t *testing.T) {
 	defer ctrl.Finish()
 
 	clock := mocks.NewMockClock(ctrl)
-	cdpMock := mocks.NewMockCDP(ctrl)
+	playerMock := mocks.NewMockPlayer(ctrl)
 	playlistURL := "https://example.com/daily.json"
 	store := &memoryStore{
 		saved: playlistschedule.Source{PlaylistURL: playlistURL},
@@ -436,7 +436,7 @@ func TestRestore_RestoredPendingSourceOnlyKeepsDurableSource(t *testing.T) {
 		},
 	).AnyTimes()
 
-	sched := playlistschedule.NewWithStore(context.Background(), mocks.CommandSender{CDP: cdpMock}, clock, func() *time.Location {
+	sched := playlistschedule.NewWithStore(context.Background(), mocks.CommandSender{Player: playerMock}, clock, func() *time.Location {
 		return time.UTC
 	}, store, zaptest.NewLogger(t, zaptest.Level(zap.FatalLevel)))
 	snapshot := sched.Snapshot()
@@ -470,7 +470,7 @@ func TestRestore_ReArmsPushRetryWhenRestoredActiveSetWasNeverPushed(t *testing.T
 	defer ctrl.Finish()
 
 	clock := mocks.NewMockClock(ctrl)
-	cdpMock := mocks.NewMockCDP(ctrl)
+	playerMock := mocks.NewMockPlayer(ctrl)
 	loc := time.UTC
 	t0 := time.Date(2026, 7, 22, 12, 0, 0, 0, loc)
 	t1 := time.Date(2026, 7, 23, 1, 0, 0, 0, loc)
@@ -498,18 +498,17 @@ func TestRestore_ReArmsPushRetryWhenRestoredActiveSetWasNeverPushed(t *testing.T
 	gomock.InOrder(first, second)
 
 	pushed := make(chan struct{}, 1)
-	cdpMock.EXPECT().Initialized().Return(true).AnyTimes()
-	cdpMock.EXPECT().Send(mocks.METHOD_EVALUATE, gomock.Any()).DoAndReturn(
-		func(_ string, params map[string]interface{}) (interface{}, error) {
-			expr := params["expression"].(string)
-			assert.Contains(t, expr, "tomorrow")
-			assert.NotContains(t, expr, "today")
+	playerMock.EXPECT().Ready().Return(true).AnyTimes()
+	playerMock.EXPECT().Send(gomock.Any()).DoAndReturn(
+		func(payload string) (interface{}, error) {
+			assert.Contains(t, payload, "tomorrow")
+			assert.NotContains(t, payload, "today")
 			pushed <- struct{}{}
 			return map[string]interface{}{"ok": true}, nil
 		},
 	).Times(1)
 
-	sched := playlistschedule.New(context.Background(), mocks.CommandSender{CDP: cdpMock}, clock, func() *time.Location {
+	sched := playlistschedule.New(context.Background(), mocks.CommandSender{Player: playerMock}, clock, func() *time.Location {
 		return loc
 	}, zaptest.NewLogger(t, zaptest.Level(zap.FatalLevel)))
 
@@ -522,7 +521,7 @@ func TestRestore_ReArmsPushRetryWhenRestoredActiveSetWasNeverPushed(t *testing.T
 	<-timerArmed
 	snapshot := sched.Snapshot()
 
-	// The "tomorrow" boundary crosses before a competing request's CDP send
+	// The "tomorrow" boundary crosses before a competing request's player send
 	// returns.
 	mu.Lock()
 	now = t1
@@ -531,7 +530,7 @@ func TestRestore_ReArmsPushRetryWhenRestoredActiveSetWasNeverPushed(t *testing.T
 	// S2: a competing display request supersedes S1, canceling S1's timer.
 	_ = sched.Prepare(displayAtPlaylist(item("other", "2026-07-22T00:00:00Z")))
 
-	// S2's own CDP send fails; the caller (handler/refresher) rolls back to
+	// S2's own player send fails; the caller (handler/refresher) rolls back to
 	// S1's pre-race snapshot, whose lastActive is still "today" even though
 	// "tomorrow" is now the correct active set.
 	sched.Restore(snapshot)
@@ -548,7 +547,7 @@ func TestPrepare_TimezoneLessDisplayAtUsesDeviceLocal(t *testing.T) {
 	defer ctrl.Finish()
 
 	clock := mocks.NewMockClock(ctrl)
-	cdpMock := mocks.NewMockCDP(ctrl)
+	playerMock := mocks.NewMockPlayer(ctrl)
 	// Device is still on Jul 21 locally while UTC has already crossed into Jul 22.
 	loc := time.FixedZone("UTC-4", -4*3600)
 	now := time.Date(2026, 7, 21, 22, 0, 0, 0, loc) // == 2026-07-22T02:00:00Z
@@ -560,7 +559,7 @@ func TestPrepare_TimezoneLessDisplayAtUsesDeviceLocal(t *testing.T) {
 		},
 	).AnyTimes()
 
-	sched := playlistschedule.New(context.Background(), mocks.CommandSender{CDP: cdpMock}, clock, func() *time.Location {
+	sched := playlistschedule.New(context.Background(), mocks.CommandSender{Player: playerMock}, clock, func() *time.Location {
 		return loc
 	}, zaptest.NewLogger(t, zaptest.Level(zap.FatalLevel)))
 
@@ -578,7 +577,7 @@ func TestPrepare_AbsoluteTimezoneDisplayAt(t *testing.T) {
 	defer ctrl.Finish()
 
 	clock := mocks.NewMockClock(ctrl)
-	cdpMock := mocks.NewMockCDP(ctrl)
+	playerMock := mocks.NewMockPlayer(ctrl)
 	loc := time.FixedZone("UTC+7", 7*3600)
 	now := time.Date(2026, 7, 22, 8, 0, 0, 0, loc) // 01:00Z
 	clock.EXPECT().Now().Return(now).AnyTimes()
@@ -589,7 +588,7 @@ func TestPrepare_AbsoluteTimezoneDisplayAt(t *testing.T) {
 		},
 	).AnyTimes()
 
-	sched := playlistschedule.New(context.Background(), mocks.CommandSender{CDP: cdpMock}, clock, func() *time.Location {
+	sched := playlistschedule.New(context.Background(), mocks.CommandSender{Player: playerMock}, clock, func() *time.Location {
 		return loc
 	}, zaptest.NewLogger(t, zaptest.Level(zap.FatalLevel)))
 
@@ -607,7 +606,7 @@ func TestTimerFires_RecomputesAndPushesActiveSet(t *testing.T) {
 	defer ctrl.Finish()
 
 	clock := mocks.NewMockClock(ctrl)
-	cdpMock := mocks.NewMockCDP(ctrl)
+	playerMock := mocks.NewMockPlayer(ctrl)
 	loc := time.UTC
 	t0 := time.Date(2026, 7, 22, 12, 0, 0, 0, loc)
 	t1 := time.Date(2026, 7, 23, 0, 0, 0, 0, loc)
@@ -640,20 +639,19 @@ func TestTimerFires_RecomputesAndPushesActiveSet(t *testing.T) {
 	).AnyTimes()
 
 	pushed := make(chan struct{}, 1)
-	cdpMock.EXPECT().Initialized().Return(true).AnyTimes()
-	cdpMock.EXPECT().Send(mocks.METHOD_EVALUATE, gomock.Any()).DoAndReturn(
-		func(_ string, params map[string]interface{}) (interface{}, error) {
-			expr, _ := params["expression"].(string)
-			assert.Contains(t, expr, `"action":"now_display"`)
-			assert.Contains(t, expr, `"contentContext":"personal"`)
-			assert.NotContains(t, expr, `"refresh":true`)
-			assert.Contains(t, expr, "day23")
+	playerMock.EXPECT().Ready().Return(true).AnyTimes()
+	playerMock.EXPECT().Send(gomock.Any()).DoAndReturn(
+		func(payload string) (interface{}, error) {
+			assert.Contains(t, payload, `"action":"now_display"`)
+			assert.Contains(t, payload, `"contentContext":"personal"`)
+			assert.NotContains(t, payload, `"refresh":true`)
+			assert.Contains(t, payload, "day23")
 			pushed <- struct{}{}
 			return map[string]interface{}{"ok": true}, nil
 		},
 	).Times(1)
 
-	sched := playlistschedule.New(context.Background(), mocks.CommandSender{CDP: cdpMock}, clock, func() *time.Location {
+	sched := playlistschedule.New(context.Background(), mocks.CommandSender{Player: playerMock}, clock, func() *time.Location {
 		return loc
 	}, zaptest.NewLogger(t, zaptest.Level(zap.FatalLevel)))
 
@@ -682,7 +680,7 @@ func TestRecomputeNow_WakePathForceCastsNowDisplay(t *testing.T) {
 	defer ctrl.Finish()
 
 	clock := mocks.NewMockClock(ctrl)
-	cdpMock := mocks.NewMockCDP(ctrl)
+	playerMock := mocks.NewMockPlayer(ctrl)
 	loc := time.UTC
 	now := time.Date(2026, 7, 22, 12, 0, 0, 0, loc)
 	clock.EXPECT().Now().Return(now).AnyTimes()
@@ -693,20 +691,19 @@ func TestRecomputeNow_WakePathForceCastsNowDisplay(t *testing.T) {
 		},
 	).AnyTimes()
 
-	cdpMock.EXPECT().Initialized().Return(true).Times(1)
-	cdpMock.EXPECT().Send(mocks.METHOD_EVALUATE, gomock.Any()).DoAndReturn(
-		func(_ string, params map[string]interface{}) (interface{}, error) {
-			expr, _ := params["expression"].(string)
+	playerMock.EXPECT().Ready().Return(true).Times(1)
+	playerMock.EXPECT().Send(gomock.Any()).DoAndReturn(
+		func(payload string) (interface{}, error) {
 			// displayAt cutover must force-display: now_display without refresh so
 			// the player does not defer until the current artwork duration ends.
-			assert.Contains(t, expr, `"action":"now_display"`)
-			assert.NotContains(t, expr, `"refresh":true`)
-			assert.Contains(t, expr, "day22")
+			assert.Contains(t, payload, `"action":"now_display"`)
+			assert.NotContains(t, payload, `"refresh":true`)
+			assert.Contains(t, payload, "day22")
 			return map[string]interface{}{"ok": true}, nil
 		},
 	).Times(1)
 
-	sched := playlistschedule.New(context.Background(), mocks.CommandSender{CDP: cdpMock}, clock, func() *time.Location {
+	sched := playlistschedule.New(context.Background(), mocks.CommandSender{Player: playerMock}, clock, func() *time.Location {
 		return loc
 	}, zaptest.NewLogger(t, zaptest.Level(zap.FatalLevel)))
 
@@ -722,7 +719,7 @@ func TestPrepare_DateOnlyDisplayAt_IsRejected(t *testing.T) {
 	defer ctrl.Finish()
 
 	clock := mocks.NewMockClock(ctrl)
-	cdpMock := mocks.NewMockCDP(ctrl)
+	playerMock := mocks.NewMockPlayer(ctrl)
 	loc := time.UTC
 	now := time.Date(2026, 7, 22, 12, 0, 0, 0, loc)
 	clock.EXPECT().Now().Return(now).AnyTimes()
@@ -733,7 +730,7 @@ func TestPrepare_DateOnlyDisplayAt_IsRejected(t *testing.T) {
 		},
 	).AnyTimes()
 
-	sched := playlistschedule.New(context.Background(), mocks.CommandSender{CDP: cdpMock}, clock, func() *time.Location {
+	sched := playlistschedule.New(context.Background(), mocks.CommandSender{Player: playerMock}, clock, func() *time.Location {
 		return loc
 	}, zaptest.NewLogger(t, zaptest.Level(zap.FatalLevel)))
 
@@ -753,12 +750,12 @@ func TestPrepare_InvalidPresentDisplayAt_IsRejected(t *testing.T) {
 	defer ctrl.Finish()
 
 	clock := mocks.NewMockClock(ctrl)
-	cdpMock := mocks.NewMockCDP(ctrl)
+	playerMock := mocks.NewMockPlayer(ctrl)
 	loc := time.UTC
 	now := time.Date(2026, 7, 22, 12, 0, 0, 0, loc)
 	clock.EXPECT().Now().Return(now).AnyTimes()
 
-	sched := playlistschedule.New(context.Background(), mocks.CommandSender{CDP: cdpMock}, clock, func() *time.Location {
+	sched := playlistschedule.New(context.Background(), mocks.CommandSender{Player: playerMock}, clock, func() *time.Location {
 		return loc
 	}, zaptest.NewLogger(t, zaptest.Level(zap.FatalLevel)))
 
@@ -780,7 +777,7 @@ func TestPrepare_AllFuture_ReturnsOnlyEvergreen(t *testing.T) {
 	defer ctrl.Finish()
 
 	clock := mocks.NewMockClock(ctrl)
-	cdpMock := mocks.NewMockCDP(ctrl)
+	playerMock := mocks.NewMockPlayer(ctrl)
 	now := time.Date(2026, 7, 20, 12, 0, 0, 0, time.UTC)
 	clock.EXPECT().Now().Return(now).AnyTimes()
 	clock.EXPECT().SleepContext(gomock.Any(), gomock.Any()).DoAndReturn(
@@ -790,7 +787,7 @@ func TestPrepare_AllFuture_ReturnsOnlyEvergreen(t *testing.T) {
 		},
 	).AnyTimes()
 
-	sched := playlistschedule.New(context.Background(), mocks.CommandSender{CDP: cdpMock}, clock, func() *time.Location {
+	sched := playlistschedule.New(context.Background(), mocks.CommandSender{Player: playerMock}, clock, func() *time.Location {
 		return time.UTC
 	}, zaptest.NewLogger(t, zaptest.Level(zap.FatalLevel)))
 
@@ -873,7 +870,7 @@ func TestRecomputeNow_PushesNewerCacheWhenPrepareWinsPushLockRace(t *testing.T) 
 	defer ctrl.Finish()
 
 	clock := mocks.NewMockClock(ctrl)
-	cdpMock := mocks.NewMockCDP(ctrl)
+	playerMock := mocks.NewMockPlayer(ctrl)
 	loc := time.UTC
 	now := time.Date(2026, 7, 22, 12, 0, 0, 0, loc)
 	clock.EXPECT().Now().Return(now).AnyTimes()
@@ -884,19 +881,18 @@ func TestRecomputeNow_PushesNewerCacheWhenPrepareWinsPushLockRace(t *testing.T) 
 		},
 	).AnyTimes()
 
-	cdpMock.EXPECT().Initialized().Return(true).AnyTimes()
+	playerMock.EXPECT().Ready().Return(true).AnyTimes()
 	// After the display request releases pushMu, recompute must push the *new* cache, not
 	// the superseded "old" snapshot.
-	cdpMock.EXPECT().Send(mocks.METHOD_EVALUATE, gomock.Any()).DoAndReturn(
-		func(_ string, params map[string]interface{}) (interface{}, error) {
-			expr := params["expression"].(string)
-			assert.Contains(t, expr, `"id":"new"`)
-			assert.NotContains(t, expr, `"id":"old"`)
+	playerMock.EXPECT().Send(gomock.Any()).DoAndReturn(
+		func(payload string) (interface{}, error) {
+			assert.Contains(t, payload, `"id":"new"`)
+			assert.NotContains(t, payload, `"id":"old"`)
 			return map[string]interface{}{"ok": true}, nil
 		},
 	).Times(1)
 
-	sched := playlistschedule.New(context.Background(), mocks.CommandSender{CDP: cdpMock}, clock, func() *time.Location {
+	sched := playlistschedule.New(context.Background(), mocks.CommandSender{Player: playerMock}, clock, func() *time.Location {
 		return loc
 	}, zaptest.NewLogger(t, zaptest.Level(zap.FatalLevel)))
 
@@ -936,7 +932,7 @@ func TestRecomputeNow_SnapshotsSourceWithActiveSet(t *testing.T) {
 	defer ctrl.Finish()
 
 	clock := mocks.NewMockClock(ctrl)
-	cdpMock := mocks.NewMockCDP(ctrl)
+	playerMock := mocks.NewMockPlayer(ctrl)
 	loc := time.UTC
 	now := time.Date(2026, 7, 22, 12, 0, 0, 0, loc)
 	oldURL := "https://example.com/old.json"
@@ -949,7 +945,7 @@ func TestRecomputeNow_SnapshotsSourceWithActiveSet(t *testing.T) {
 		},
 	).AnyTimes()
 
-	sched := playlistschedule.New(context.Background(), mocks.CommandSender{CDP: cdpMock}, clock, func() *time.Location {
+	sched := playlistschedule.New(context.Background(), mocks.CommandSender{Player: playerMock}, clock, func() *time.Location {
 		return loc
 	}, zaptest.NewLogger(t, zaptest.Level(zap.FatalLevel)))
 	_ = sched.PrepareWithSource(
@@ -958,7 +954,7 @@ func TestRecomputeNow_SnapshotsSourceWithActiveSet(t *testing.T) {
 	)
 
 	var mutateOnce sync.Once
-	cdpMock.EXPECT().Initialized().DoAndReturn(func() bool {
+	playerMock.EXPECT().Ready().DoAndReturn(func() bool {
 		mutateOnce.Do(func() {
 			_ = sched.PrepareWithSource(
 				displayAtPlaylist(item("new", "2026-07-22T00:00:00Z")),
@@ -969,18 +965,17 @@ func TestRecomputeNow_SnapshotsSourceWithActiveSet(t *testing.T) {
 	}).AnyTimes()
 
 	var sends int
-	cdpMock.EXPECT().Send(mocks.METHOD_EVALUATE, gomock.Any()).DoAndReturn(
-		func(_ string, params map[string]interface{}) (interface{}, error) {
+	playerMock.EXPECT().Send(gomock.Any()).DoAndReturn(
+		func(payload string) (interface{}, error) {
 			sends++
-			expr := params["expression"].(string)
 			if sends == 1 {
-				assert.Contains(t, expr, `"id":"old"`)
-				assert.Contains(t, expr, `"playlistUrl":"`+oldURL+`"`)
-				assert.NotContains(t, expr, newURL)
+				assert.Contains(t, payload, `"id":"old"`)
+				assert.Contains(t, payload, `"playlistUrl":"`+oldURL+`"`)
+				assert.NotContains(t, payload, newURL)
 				return map[string]interface{}{"ok": true}, nil
 			}
-			assert.Contains(t, expr, `"id":"new"`)
-			assert.Contains(t, expr, `"playlistUrl":"`+newURL+`"`)
+			assert.Contains(t, payload, `"id":"new"`)
+			assert.Contains(t, payload, `"playlistUrl":"`+newURL+`"`)
 			return map[string]interface{}{"ok": true}, nil
 		},
 	).Times(2)
@@ -998,7 +993,7 @@ func TestRecompute_RetriesAfterFailedFinalBoundaryPush(t *testing.T) {
 	defer ctrl.Finish()
 
 	clock := mocks.NewMockClock(ctrl)
-	cdpMock := mocks.NewMockCDP(ctrl)
+	playerMock := mocks.NewMockPlayer(ctrl)
 	loc := time.UTC
 	now := time.Date(2026, 7, 22, 12, 0, 0, 0, loc)
 	clock.EXPECT().Now().Return(now).AnyTimes()
@@ -1011,10 +1006,10 @@ func TestRecompute_RetriesAfterFailedFinalBoundaryPush(t *testing.T) {
 		},
 	).Times(1)
 
-	cdpMock.EXPECT().Initialized().Return(true).AnyTimes()
+	playerMock.EXPECT().Ready().Return(true).AnyTimes()
 	var sends int32
-	cdpMock.EXPECT().Send(mocks.METHOD_EVALUATE, gomock.Any()).DoAndReturn(
-		func(_ string, _ map[string]interface{}) (interface{}, error) {
+	playerMock.EXPECT().Send(gomock.Any()).DoAndReturn(
+		func(_ string) (interface{}, error) {
 			if atomic.AddInt32(&sends, 1) == 1 {
 				return map[string]interface{}{"ok": false}, nil
 			}
@@ -1022,7 +1017,7 @@ func TestRecompute_RetriesAfterFailedFinalBoundaryPush(t *testing.T) {
 		},
 	).Times(2)
 
-	sched := playlistschedule.New(context.Background(), mocks.CommandSender{CDP: cdpMock}, clock, func() *time.Location {
+	sched := playlistschedule.New(context.Background(), mocks.CommandSender{Player: playerMock}, clock, func() *time.Location {
 		return loc
 	}, zaptest.NewLogger(t, zaptest.Level(zap.FatalLevel)))
 
@@ -1052,7 +1047,7 @@ func TestClear_CancelsPendingPushRetry(t *testing.T) {
 	defer ctrl.Finish()
 
 	clock := mocks.NewMockClock(ctrl)
-	cdpMock := mocks.NewMockCDP(ctrl)
+	playerMock := mocks.NewMockPlayer(ctrl)
 	loc := time.UTC
 	now := time.Date(2026, 7, 22, 12, 0, 0, 0, loc)
 	clock.EXPECT().Now().Return(now).AnyTimes()
@@ -1066,12 +1061,12 @@ func TestClear_CancelsPendingPushRetry(t *testing.T) {
 		},
 	).Times(1)
 
-	cdpMock.EXPECT().Initialized().Return(true).Times(1)
-	cdpMock.EXPECT().Send(mocks.METHOD_EVALUATE, gomock.Any()).Return(
+	playerMock.EXPECT().Ready().Return(true).Times(1)
+	playerMock.EXPECT().Send(gomock.Any()).Return(
 		map[string]interface{}{"ok": false}, nil,
 	).Times(1)
 
-	sched := playlistschedule.New(context.Background(), mocks.CommandSender{CDP: cdpMock}, clock, func() *time.Location {
+	sched := playlistschedule.New(context.Background(), mocks.CommandSender{Player: playerMock}, clock, func() *time.Location {
 		return loc
 	}, zaptest.NewLogger(t, zaptest.Level(zap.FatalLevel)))
 
@@ -1098,7 +1093,7 @@ func TestPrepare_ResetsPushRetryStateForNewSchedule(t *testing.T) {
 	defer ctrl.Finish()
 
 	clock := mocks.NewMockClock(ctrl)
-	cdpMock := mocks.NewMockCDP(ctrl)
+	playerMock := mocks.NewMockPlayer(ctrl)
 	loc := time.UTC
 	now := time.Date(2026, 7, 22, 12, 0, 0, 0, loc)
 	clock.EXPECT().Now().Return(now).AnyTimes()
@@ -1112,12 +1107,12 @@ func TestPrepare_ResetsPushRetryStateForNewSchedule(t *testing.T) {
 		},
 	).Times(2)
 
-	cdpMock.EXPECT().Initialized().Return(true).AnyTimes()
-	cdpMock.EXPECT().Send(mocks.METHOD_EVALUATE, gomock.Any()).Return(
+	playerMock.EXPECT().Ready().Return(true).AnyTimes()
+	playerMock.EXPECT().Send(gomock.Any()).Return(
 		map[string]interface{}{"ok": false}, nil,
 	).Times(2)
 
-	sched := playlistschedule.New(context.Background(), mocks.CommandSender{CDP: cdpMock}, clock, func() *time.Location {
+	sched := playlistschedule.New(context.Background(), mocks.CommandSender{Player: playerMock}, clock, func() *time.Location {
 		return loc
 	}, zaptest.NewLogger(t, zaptest.Level(zap.FatalLevel)))
 
@@ -1152,7 +1147,7 @@ func TestPrepare_AllFutureNoEvergreen_EmptyActiveSet(t *testing.T) {
 	defer ctrl.Finish()
 
 	clock := mocks.NewMockClock(ctrl)
-	cdpMock := mocks.NewMockCDP(ctrl)
+	playerMock := mocks.NewMockPlayer(ctrl)
 	now := time.Date(2026, 7, 20, 12, 0, 0, 0, time.UTC)
 	clock.EXPECT().Now().Return(now).AnyTimes()
 	clock.EXPECT().SleepContext(gomock.Any(), gomock.Any()).DoAndReturn(
@@ -1162,7 +1157,7 @@ func TestPrepare_AllFutureNoEvergreen_EmptyActiveSet(t *testing.T) {
 		},
 	).AnyTimes()
 
-	sched := playlistschedule.New(context.Background(), mocks.CommandSender{CDP: cdpMock}, clock, func() *time.Location {
+	sched := playlistschedule.New(context.Background(), mocks.CommandSender{Player: playerMock}, clock, func() *time.Location {
 		return time.UTC
 	}, zaptest.NewLogger(t, zaptest.Level(zap.FatalLevel)))
 
@@ -1179,7 +1174,7 @@ func TestClear_StopsTimerAndDropsCache(t *testing.T) {
 	defer ctrl.Finish()
 
 	clock := mocks.NewMockClock(ctrl)
-	cdpMock := mocks.NewMockCDP(ctrl)
+	playerMock := mocks.NewMockPlayer(ctrl)
 	now := time.Date(2026, 7, 22, 12, 0, 0, 0, time.UTC)
 	clock.EXPECT().Now().Return(now).AnyTimes()
 	clock.EXPECT().SleepContext(gomock.Any(), gomock.Any()).DoAndReturn(
@@ -1189,7 +1184,7 @@ func TestClear_StopsTimerAndDropsCache(t *testing.T) {
 		},
 	).AnyTimes()
 
-	sched := playlistschedule.New(context.Background(), mocks.CommandSender{CDP: cdpMock}, clock, func() *time.Location {
+	sched := playlistschedule.New(context.Background(), mocks.CommandSender{Player: playerMock}, clock, func() *time.Location {
 		return time.UTC
 	}, zaptest.NewLogger(t, zaptest.Level(zap.FatalLevel)))
 
@@ -1202,7 +1197,7 @@ func TestClear_StopsTimerAndDropsCache(t *testing.T) {
 	sched.Clear()
 	assert.False(t, sched.HasCache())
 
-	cdpMock.EXPECT().Send(gomock.Any(), gomock.Any()).Times(0)
+	playerMock.EXPECT().Send(gomock.Any()).Times(0)
 	sched.RecomputeNow(context.Background())
 }
 
@@ -1211,7 +1206,7 @@ func TestClearThenWithPlayerPush_BlocksInFlightRecomputeFromOverwriting(t *testi
 	defer ctrl.Finish()
 
 	clock := mocks.NewMockClock(ctrl)
-	cdpMock := mocks.NewMockCDP(ctrl)
+	playerMock := mocks.NewMockPlayer(ctrl)
 	loc := time.UTC
 	now := time.Date(2026, 7, 22, 12, 0, 0, 0, loc)
 	clock.EXPECT().Now().Return(now).AnyTimes()
@@ -1228,18 +1223,17 @@ func TestClearThenWithPlayerPush_BlocksInFlightRecomputeFromOverwriting(t *testi
 	var enteredOnce sync.Once
 	var pushedIDs []string
 
-	cdpMock.EXPECT().Initialized().Return(true).AnyTimes()
-	cdpMock.EXPECT().Send(mocks.METHOD_EVALUATE, gomock.Any()).DoAndReturn(
-		func(_ string, params map[string]interface{}) (interface{}, error) {
-			expr := params["expression"].(string)
+	playerMock.EXPECT().Ready().Return(true).AnyTimes()
+	playerMock.EXPECT().Send(gomock.Any()).DoAndReturn(
+		func(payload string) (interface{}, error) {
 			mu.Lock()
 			defer mu.Unlock()
 			switch {
-			case strings.Contains(expr, `"id":"old"`):
+			case strings.Contains(payload, `"id":"old"`):
 				pushedIDs = append(pushedIDs, "old")
 				enteredOnce.Do(func() { close(enteredSend) })
 				<-releaseSend
-			case strings.Contains(expr, `"id":"replacement"`):
+			case strings.Contains(payload, `"id":"replacement"`):
 				pushedIDs = append(pushedIDs, "replacement")
 			default:
 				pushedIDs = append(pushedIDs, "other")
@@ -1248,7 +1242,7 @@ func TestClearThenWithPlayerPush_BlocksInFlightRecomputeFromOverwriting(t *testi
 		},
 	).AnyTimes()
 
-	sched := playlistschedule.New(context.Background(), mocks.CommandSender{CDP: cdpMock}, clock, func() *time.Location {
+	sched := playlistschedule.New(context.Background(), mocks.CommandSender{Player: playerMock}, clock, func() *time.Location {
 		return loc
 	}, zaptest.NewLogger(t, zaptest.Level(zap.FatalLevel)))
 
@@ -1266,10 +1260,8 @@ func TestClearThenWithPlayerPush_BlocksInFlightRecomputeFromOverwriting(t *testi
 	replacementDone := make(chan struct{})
 	go func() {
 		sched.ClearThenWithPlayerPush(func() bool {
-			// Simulate a scheduler-owned replacement CDP send under the same lock.
-			_, _ = cdpMock.Send(mocks.METHOD_EVALUATE, map[string]interface{}{
-				"expression": `window.handleCDPRequest({"command":"displayPlaylist","request":{"dp1_call":{"items":[{"id":"replacement"}]}}})`,
-			})
+			// Simulate a scheduler-owned replacement player send under the same lock.
+			_, _ = playerMock.Send(`{"command":"displayPlaylist","request":{"dp1_call":{"items":[{"id":"replacement"}]}}}`)
 			return true
 		})
 		close(replacementDone)
@@ -1305,7 +1297,7 @@ func TestPush_OmitsContentContextWhenTheRestoredSourceHasNone(t *testing.T) {
 	defer ctrl.Finish()
 
 	clock := mocks.NewMockClock(ctrl)
-	cdpMock := mocks.NewMockCDP(ctrl)
+	playerMock := mocks.NewMockPlayer(ctrl)
 	loc := time.UTC
 	now := time.Date(2026, 7, 22, 12, 0, 0, 0, loc)
 	clock.EXPECT().Now().Return(now).AnyTimes()
@@ -1316,16 +1308,15 @@ func TestPush_OmitsContentContextWhenTheRestoredSourceHasNone(t *testing.T) {
 		},
 	).AnyTimes()
 
-	cdpMock.EXPECT().Initialized().Return(true).Times(1)
-	cdpMock.EXPECT().Send(mocks.METHOD_EVALUATE, gomock.Any()).DoAndReturn(
-		func(_ string, params map[string]interface{}) (interface{}, error) {
-			expr, _ := params["expression"].(string)
-			assert.NotContains(t, expr, "contentContext")
+	playerMock.EXPECT().Ready().Return(true).Times(1)
+	playerMock.EXPECT().Send(gomock.Any()).DoAndReturn(
+		func(payload string) (interface{}, error) {
+			assert.NotContains(t, payload, "contentContext")
 			return map[string]interface{}{"ok": true}, nil
 		},
 	).Times(1)
 
-	sched := playlistschedule.New(context.Background(), mocks.CommandSender{CDP: cdpMock}, clock, func() *time.Location {
+	sched := playlistschedule.New(context.Background(), mocks.CommandSender{Player: playerMock}, clock, func() *time.Location {
 		return loc
 	}, zaptest.NewLogger(t, zaptest.Level(zap.FatalLevel)))
 
@@ -1346,7 +1337,7 @@ func TestPush_ReappliesTheContentPolicyProjectionAtCutover(t *testing.T) {
 	defer ctrl.Finish()
 
 	clock := mocks.NewMockClock(ctrl)
-	cdpMock := mocks.NewMockCDP(ctrl)
+	playerMock := mocks.NewMockPlayer(ctrl)
 	loc := time.UTC
 	now := time.Date(2026, 7, 22, 12, 0, 0, 0, loc)
 	clock.EXPECT().Now().Return(now).AnyTimes()
@@ -1357,17 +1348,16 @@ func TestPush_ReappliesTheContentPolicyProjectionAtCutover(t *testing.T) {
 		},
 	).AnyTimes()
 
-	cdpMock.EXPECT().Initialized().Return(true).Times(1)
-	cdpMock.EXPECT().Send(mocks.METHOD_EVALUATE, gomock.Any()).DoAndReturn(
-		func(_ string, params map[string]interface{}) (interface{}, error) {
-			expr, _ := params["expression"].(string)
-			assert.NotContains(t, expr, "day22", "the projection's removal must reach the player")
-			assert.Contains(t, expr, "kept")
+	playerMock.EXPECT().Ready().Return(true).Times(1)
+	playerMock.EXPECT().Send(gomock.Any()).DoAndReturn(
+		func(payload string) (interface{}, error) {
+			assert.NotContains(t, payload, "day22", "the projection's removal must reach the player")
+			assert.Contains(t, payload, "kept")
 			return map[string]interface{}{"ok": true}, nil
 		},
 	).Times(1)
 
-	sched := playlistschedule.New(context.Background(), mocks.CommandSender{CDP: cdpMock}, clock, func() *time.Location {
+	sched := playlistschedule.New(context.Background(), mocks.CommandSender{Player: playerMock}, clock, func() *time.Location {
 		return loc
 	}, zaptest.NewLogger(t, zaptest.Level(zap.FatalLevel)))
 
@@ -1394,7 +1384,7 @@ func TestPush_RetiresACutoverTheContentPolicyEmpties(t *testing.T) {
 	defer ctrl.Finish()
 
 	clock := mocks.NewMockClock(ctrl)
-	cdpMock := mocks.NewMockCDP(ctrl)
+	playerMock := mocks.NewMockPlayer(ctrl)
 	loc := time.UTC
 	now := time.Date(2026, 7, 22, 12, 0, 0, 0, loc)
 	clock.EXPECT().Now().Return(now).AnyTimes()
@@ -1405,22 +1395,21 @@ func TestPush_RetiresACutoverTheContentPolicyEmpties(t *testing.T) {
 		},
 	).AnyTimes()
 
-	cdpMock.EXPECT().Initialized().Return(true).Times(1)
-	cdpMock.EXPECT().Send(mocks.METHOD_EVALUATE, gomock.Any()).DoAndReturn(
-		func(_ string, params map[string]interface{}) (interface{}, error) {
-			expr, _ := params["expression"].(string)
-			assert.Contains(t, expr, "retireBlockedCurrent",
+	playerMock.EXPECT().Ready().Return(true).Times(1)
+	playerMock.EXPECT().Send(gomock.Any()).DoAndReturn(
+		func(payload string) (interface{}, error) {
+			assert.Contains(t, payload, "retireBlockedCurrent",
 				"a fully blocked cohort must retire the current frame, not vanish")
-			assert.NotContains(t, expr, "day22", "no blocked item may be sent")
+			assert.NotContains(t, payload, "day22", "no blocked item may be sent")
 			// ff-player reads retireBlockedCurrent only on the path
 			// request.refresh selects; without it an empty list is refused
 			// and the blocked work stays up.
-			assert.Contains(t, expr, `"refresh":true`)
+			assert.Contains(t, payload, `"refresh":true`)
 			return map[string]interface{}{"ok": true}, nil
 		},
 	).Times(1)
 
-	sched := playlistschedule.New(context.Background(), mocks.CommandSender{CDP: cdpMock}, clock, func() *time.Location {
+	sched := playlistschedule.New(context.Background(), mocks.CommandSender{Player: playerMock}, clock, func() *time.Location {
 		return loc
 	}, zaptest.NewLogger(t, zaptest.Level(zap.FatalLevel)))
 
@@ -1441,7 +1430,7 @@ func TestRecompute_PushesWhenOnlyTheProjectionChanged(t *testing.T) {
 	defer ctrl.Finish()
 
 	clock := mocks.NewMockClock(ctrl)
-	cdpMock := mocks.NewMockCDP(ctrl)
+	playerMock := mocks.NewMockPlayer(ctrl)
 	loc := time.UTC
 	now := time.Date(2026, 7, 22, 12, 0, 0, 0, loc)
 	clock.EXPECT().Now().Return(now).AnyTimes()
@@ -1453,15 +1442,15 @@ func TestRecompute_PushesWhenOnlyTheProjectionChanged(t *testing.T) {
 	).AnyTimes()
 
 	sends := 0
-	cdpMock.EXPECT().Initialized().Return(true).AnyTimes()
-	cdpMock.EXPECT().Send(mocks.METHOD_EVALUATE, gomock.Any()).DoAndReturn(
-		func(_ string, _ map[string]interface{}) (interface{}, error) {
+	playerMock.EXPECT().Ready().Return(true).AnyTimes()
+	playerMock.EXPECT().Send(gomock.Any()).DoAndReturn(
+		func(_ string) (interface{}, error) {
 			sends++
 			return map[string]interface{}{"ok": true}, nil
 		},
 	).AnyTimes()
 
-	sched := playlistschedule.New(context.Background(), mocks.CommandSender{CDP: cdpMock}, clock, func() *time.Location {
+	sched := playlistschedule.New(context.Background(), mocks.CommandSender{Player: playerMock}, clock, func() *time.Location {
 		return loc
 	}, zaptest.NewLogger(t, zaptest.Level(zap.FatalLevel)))
 
@@ -1510,7 +1499,7 @@ func TestRecompute_PushesWhenOnlyTheProjectionChanged(t *testing.T) {
 func TestInlineDynamicSource_RoundTripPreservesVerdict(t *testing.T) {
 	ctrl := gomock.NewController(t)
 	defer ctrl.Finish()
-	sched := playlistschedule.New(context.Background(), mocks.CommandSender{CDP: mocks.NewMockCDP(ctrl)}, mocks.NewMockClock(ctrl),
+	sched := playlistschedule.New(context.Background(), mocks.CommandSender{Player: mocks.NewMockPlayer(ctrl)}, mocks.NewMockClock(ctrl),
 		func() *time.Location { return time.UTC }, zaptest.NewLogger(t, zaptest.Level(zap.FatalLevel)))
 	defer sched.Stop()
 
@@ -1544,7 +1533,7 @@ func TestRestore_DoesNotArmARetryWhenOnlyTheProjectionHidItems(t *testing.T) {
 	defer ctrl.Finish()
 
 	clock := mocks.NewMockClock(ctrl)
-	cdpMock := mocks.NewMockCDP(ctrl)
+	playerMock := mocks.NewMockPlayer(ctrl)
 	loc := time.UTC
 	now := time.Date(2026, 7, 22, 12, 0, 0, 0, loc)
 	clock.EXPECT().Now().Return(now).AnyTimes()
@@ -1560,15 +1549,15 @@ func TestRestore_DoesNotArmARetryWhenOnlyTheProjectionHidItems(t *testing.T) {
 	).AnyTimes()
 
 	sent := make(chan struct{}, 16)
-	cdpMock.EXPECT().Initialized().Return(true).AnyTimes()
-	cdpMock.EXPECT().Send(mocks.METHOD_EVALUATE, gomock.Any()).DoAndReturn(
-		func(_ string, _ map[string]interface{}) (interface{}, error) {
+	playerMock.EXPECT().Ready().Return(true).AnyTimes()
+	playerMock.EXPECT().Send(gomock.Any()).DoAndReturn(
+		func(_ string) (interface{}, error) {
 			sent <- struct{}{}
 			return map[string]interface{}{"ok": true}, nil
 		},
 	).AnyTimes()
 
-	sched := playlistschedule.New(context.Background(), mocks.CommandSender{CDP: cdpMock}, clock, func() *time.Location {
+	sched := playlistschedule.New(context.Background(), mocks.CommandSender{Player: playerMock}, clock, func() *time.Location {
 		return loc
 	}, zaptest.NewLogger(t, zaptest.Level(zap.FatalLevel)))
 	t.Cleanup(sched.Stop)

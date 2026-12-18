@@ -405,7 +405,7 @@ func TestDefaultGateConfig_ClassifiesOfflineCacheCommands(t *testing.T) {
 // TestDefaultGateConfig_ClassifiesHistoryAndPolicyCommands pins that all four
 // commands behind the app's History and Content screens are classified rather
 // than inheriting the generous Default. Both content-policy commands hold the
-// policy-store lock across a CDP round trip, and setContentPolicy also does a
+// policy-store lock across a player round trip, and setContentPolicy also does a
 // persisted .state write, so Default (10/s, burst 20, no dedupe) would let one
 // unauthenticated LAN caller park the global concurrency budget on them.
 func TestDefaultGateConfig_ClassifiesHistoryAndPolicyCommands(t *testing.T) {

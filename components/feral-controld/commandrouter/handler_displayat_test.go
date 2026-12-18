@@ -28,7 +28,7 @@ func TestCommandHandler_Process_DisplayPlaylist_FiltersDisplayAt(t *testing.T) {
 	logger := zaptest.NewLogger(t, zaptest.Level(zap.FatalLevel))
 	ctx := context.Background()
 	mockExecutor := newRoutableExecutor(ctrl)
-	mockCDP := mocks.NewMockCDP(ctrl)
+	mockPlayer := mocks.NewMockPlayer(ctrl)
 	mockDP1 := mocks.NewMockDP1(ctrl)
 	mockStatusPoller := mocks.NewMockStatusPoller(ctrl)
 	mockJSON := mocks.NewMockJSON(ctrl)
@@ -44,10 +44,10 @@ func TestCommandHandler_Process_DisplayPlaylist_FiltersDisplayAt(t *testing.T) {
 		},
 	).AnyTimes()
 
-	sched := playlistschedule.New(ctx, mocks.CommandSender{CDP: mockCDP}, mockClock, func() *time.Location {
+	sched := playlistschedule.New(ctx, mocks.CommandSender{Player: mockPlayer}, mockClock, func() *time.Location {
 		return loc
 	}, logger)
-	handler := commandrouter.New(mockExecutor, mocks.CommandSender{CDP: mockCDP}, mockDP1, mockStatusPoller, nil, nil, nil, sched, mockJSON, logger)
+	handler := commandrouter.New(mockExecutor, mocks.CommandSender{Player: mockPlayer}, mockDP1, mockStatusPoller, nil, nil, nil, sched, mockJSON, logger)
 
 	playlistURL := "https://example.com/daily.json"
 	full := &dp1.Playlist{
@@ -62,14 +62,8 @@ func TestCommandHandler_Process_DisplayPlaylist_FiltersDisplayAt(t *testing.T) {
 	}
 
 	mockDP1.EXPECT().ProcessPlaylistURLForCast(ctx, playlistURL, gomock.Any()).Return(full, dp1.CastPlan{}, nil)
-	mockCDP.EXPECT().Send(mocks.METHOD_EVALUATE, gomock.Any()).DoAndReturn(
-		func(_ string, params map[string]interface{}) (interface{}, error) {
-			expr, ok := params["expression"].(string)
-			require.True(t, ok)
-			// Extract JSON payload inside window.handleCDPRequest(...)
-			const prefix = "window.handleCDPRequest("
-			require.Contains(t, expr, prefix)
-			payload := expr[len(prefix) : len(expr)-1]
+	mockPlayer.EXPECT().Send(gomock.Any()).DoAndReturn(
+		func(payload string) (interface{}, error) {
 			var cmd commands.Command
 			require.NoError(t, json.Unmarshal([]byte(payload), &cmd))
 			pl, ok := cmd.Arguments["dp1_call"].(map[string]interface{})
@@ -104,7 +98,7 @@ func TestCommandHandler_Process_DisplayPlaylist_DefersFutureOnlySchedule(t *test
 	logger := zaptest.NewLogger(t, zaptest.Level(zap.FatalLevel))
 	ctx := context.Background()
 	mockExecutor := newRoutableExecutor(ctrl)
-	mockCDP := mocks.NewMockCDP(ctrl)
+	mockPlayer := mocks.NewMockPlayer(ctrl)
 	mockDP1 := mocks.NewMockDP1(ctrl)
 	mockStatusPoller := mocks.NewMockStatusPoller(ctrl)
 	mockJSON := mocks.NewMockJSON(ctrl)
@@ -115,14 +109,14 @@ func TestCommandHandler_Process_DisplayPlaylist_DefersFutureOnlySchedule(t *test
 		func(c context.Context, _ time.Duration) error { <-c.Done(); return c.Err() },
 	).AnyTimes()
 
-	sched := playlistschedule.New(ctx, mocks.CommandSender{CDP: mockCDP}, mockClock, func() *time.Location { return time.UTC }, logger)
-	handler := commandrouter.New(mockExecutor, mocks.CommandSender{CDP: mockCDP}, mockDP1, mockStatusPoller, nil, nil, nil, sched, mockJSON, logger)
+	sched := playlistschedule.New(ctx, mocks.CommandSender{Player: mockPlayer}, mockClock, func() *time.Location { return time.UTC }, logger)
+	handler := commandrouter.New(mockExecutor, mocks.CommandSender{Player: mockPlayer}, mockDP1, mockStatusPoller, nil, nil, nil, sched, mockJSON, logger)
 	playlistURL := "https://example.com/future.json"
 	mockDP1.EXPECT().ProcessPlaylistURLForCast(ctx, playlistURL, gomock.Any()).Return(&dp1.Playlist{Playlist: dp1playlist.Playlist{
 		Items: []dp1playlist.PlaylistItem{{ID: "future", Source: "https://example.com/future.html", DisplayAt: strPtr("2026-07-22T00:00:00Z")}},
 	}}, dp1.CastPlan{}, nil)
 	// An empty active set must not be sent to the player.
-	mockCDP.EXPECT().Send(mocks.METHOD_EVALUATE, gomock.Any()).Times(0)
+	mockPlayer.EXPECT().Send(gomock.Any()).Times(0)
 	mockStatusPoller.EXPECT().ForceRefresh().Times(1)
 
 	result, err := handler.Process(ctx, commands.Command{Type: commands.CMD_DISPLAY_PLAYLIST, Arguments: map[string]interface{}{"playlistUrl": playlistURL}})
@@ -149,7 +143,7 @@ func TestCommandHandler_Process_DisplayPlaylist_DeferredCastLeavesReplayScopeUnt
 	logger := zaptest.NewLogger(t, zaptest.Level(zap.FatalLevel))
 	ctx := context.Background()
 	mockExecutor := newRoutableExecutor(ctrl)
-	mockCDP := mocks.NewMockCDP(ctrl)
+	mockPlayer := mocks.NewMockPlayer(ctrl)
 	mockDP1 := mocks.NewMockDP1(ctrl)
 	mockStatusPoller := mocks.NewMockStatusPoller(ctrl)
 	mockJSON := mocks.NewMockJSON(ctrl)
@@ -168,14 +162,14 @@ func TestCommandHandler_Process_DisplayPlaylist_DeferredCastLeavesReplayScopeUnt
 	mockKioskReplay.EXPECT().LockPlayback().Times(1)
 	mockKioskReplay.EXPECT().UnlockPlayback().Times(1)
 
-	sched := playlistschedule.New(ctx, mocks.CommandSender{CDP: mockCDP}, mockClock, func() *time.Location { return time.UTC }, logger)
-	handler := commandrouter.New(mockExecutor, mocks.CommandSender{CDP: mockCDP}, mockDP1, mockStatusPoller, nil, nil, mockKioskReplay, sched, mockJSON, logger)
+	sched := playlistschedule.New(ctx, mocks.CommandSender{Player: mockPlayer}, mockClock, func() *time.Location { return time.UTC }, logger)
+	handler := commandrouter.New(mockExecutor, mocks.CommandSender{Player: mockPlayer}, mockDP1, mockStatusPoller, nil, nil, mockKioskReplay, sched, mockJSON, logger)
 	playlistURL := "https://example.com/future.json"
 	mockDP1.EXPECT().ProcessPlaylistURLForCast(ctx, playlistURL, gomock.Any()).Return(&dp1.Playlist{Playlist: dp1playlist.Playlist{
 		Items: []dp1playlist.PlaylistItem{{ID: "future", Source: "https://example.com/future.html", DisplayAt: strPtr("2026-07-22T00:00:00Z")}},
 	}}, dp1.CastPlan{}, nil)
-	// No CDP write for an empty active set, and no scope change either.
-	mockCDP.EXPECT().Send(mocks.METHOD_EVALUATE, gomock.Any()).Times(0)
+	// No player send for an empty active set, and no scope change either.
+	mockPlayer.EXPECT().Send(gomock.Any()).Times(0)
 	mockStatusPoller.EXPECT().ForceRefresh().Times(1)
 
 	result, err := handler.Process(ctx, commands.Command{Type: commands.CMD_DISPLAY_PLAYLIST, Arguments: map[string]interface{}{"playlistUrl": playlistURL}})
@@ -186,7 +180,7 @@ func TestCommandHandler_Process_DisplayPlaylist_DeferredCastLeavesReplayScopeUnt
 // TestCommandHandler_Process_DisplayPlaylist_ScopesFullPlaylistBeforeActiveSend
 // pins the two halves of the scope-vs-scheduler contract for a display request whose
 // active set is a strict subset:
-//   - ordering: SyncPlaylist runs BEFORE the CDP send (scope must be in
+//   - ordering: SyncPlaylist runs BEFORE the player send (scope must be in
 //     place before the artwork's first requests can arrive), enforced via
 //     gomock.InOrder;
 //   - breadth: scope covers the FULL playlist's item IDs, not just the
@@ -202,7 +196,7 @@ func TestCommandHandler_Process_DisplayPlaylist_ScopesFullPlaylistBeforeActiveSe
 	logger := zaptest.NewLogger(t, zaptest.Level(zap.FatalLevel))
 	ctx := context.Background()
 	mockExecutor := newRoutableExecutor(ctrl)
-	mockCDP := mocks.NewMockCDP(ctrl)
+	mockPlayer := mocks.NewMockPlayer(ctrl)
 	mockDP1 := mocks.NewMockDP1(ctrl)
 	mockStatusPoller := mocks.NewMockStatusPoller(ctrl)
 	mockJSON := mocks.NewMockJSON(ctrl)
@@ -220,8 +214,8 @@ func TestCommandHandler_Process_DisplayPlaylist_ScopesFullPlaylistBeforeActiveSe
 	mockKioskReplay.EXPECT().UnlockPlayback().Times(1)
 	mockKioskReplay.EXPECT().MarkPlaybackChanged().Times(1)
 
-	sched := playlistschedule.New(ctx, mocks.CommandSender{CDP: mockCDP}, mockClock, func() *time.Location { return loc }, logger)
-	handler := commandrouter.New(mockExecutor, mocks.CommandSender{CDP: mockCDP}, mockDP1, mockStatusPoller, nil, nil, mockKioskReplay, sched, mockJSON, logger)
+	sched := playlistschedule.New(ctx, mocks.CommandSender{Player: mockPlayer}, mockClock, func() *time.Location { return loc }, logger)
+	handler := commandrouter.New(mockExecutor, mocks.CommandSender{Player: mockPlayer}, mockDP1, mockStatusPoller, nil, nil, mockKioskReplay, sched, mockJSON, logger)
 
 	playlistURL := "https://example.com/daily.json"
 	full := &dp1.Playlist{
@@ -239,13 +233,8 @@ func TestCommandHandler_Process_DisplayPlaylist_ScopesFullPlaylistBeforeActiveSe
 	syncCall := mockKioskReplay.EXPECT().
 		SyncPlaylist(ctx, []string{"https://example.com/21.html", "https://example.com/22.html", "https://example.com/23.html"}).
 		Return(1, nil).Times(1)
-	sendCall := mockCDP.EXPECT().Send(mocks.METHOD_EVALUATE, gomock.Any()).DoAndReturn(
-		func(_ string, params map[string]interface{}) (interface{}, error) {
-			expr, ok := params["expression"].(string)
-			require.True(t, ok)
-			const prefix = "window.handleCDPRequest("
-			require.Contains(t, expr, prefix)
-			payload := expr[len(prefix) : len(expr)-1]
+	sendCall := mockPlayer.EXPECT().Send(gomock.Any()).DoAndReturn(
+		func(payload string) (interface{}, error) {
 			var cmd commands.Command
 			require.NoError(t, json.Unmarshal([]byte(payload), &cmd))
 			pl, ok := cmd.Arguments["dp1_call"].(map[string]interface{})
@@ -273,7 +262,7 @@ func TestCommandHandler_Process_DisplayPlaylist_PreservesExplicitIntent(t *testi
 	logger := zaptest.NewLogger(t, zaptest.Level(zap.FatalLevel))
 	ctx := context.Background()
 	mockExecutor := newRoutableExecutor(ctrl)
-	mockCDP := mocks.NewMockCDP(ctrl)
+	mockPlayer := mocks.NewMockPlayer(ctrl)
 	mockDP1 := mocks.NewMockDP1(ctrl)
 	mockStatusPoller := mocks.NewMockStatusPoller(ctrl)
 	mockJSON := mocks.NewMockJSON(ctrl)
@@ -288,10 +277,10 @@ func TestCommandHandler_Process_DisplayPlaylist_PreservesExplicitIntent(t *testi
 		},
 	).AnyTimes()
 
-	sched := playlistschedule.New(ctx, mocks.CommandSender{CDP: mockCDP}, mockClock, func() *time.Location {
+	sched := playlistschedule.New(ctx, mocks.CommandSender{Player: mockPlayer}, mockClock, func() *time.Location {
 		return time.UTC
 	}, logger)
-	handler := commandrouter.New(mockExecutor, mocks.CommandSender{CDP: mockCDP}, mockDP1, mockStatusPoller, nil, nil, nil, sched, mockJSON, logger)
+	handler := commandrouter.New(mockExecutor, mocks.CommandSender{Player: mockPlayer}, mockDP1, mockStatusPoller, nil, nil, nil, sched, mockJSON, logger)
 
 	playlistURL := "https://example.com/plain.json"
 	full := &dp1.Playlist{
@@ -303,11 +292,8 @@ func TestCommandHandler_Process_DisplayPlaylist_PreservesExplicitIntent(t *testi
 		},
 	}
 	mockDP1.EXPECT().ProcessPlaylistURLForCast(ctx, playlistURL, gomock.Any()).Return(full, dp1.CastPlan{}, nil)
-	mockCDP.EXPECT().Send(mocks.METHOD_EVALUATE, gomock.Any()).DoAndReturn(
-		func(_ string, params map[string]interface{}) (interface{}, error) {
-			expr := params["expression"].(string)
-			const prefix = "window.handleCDPRequest("
-			payload := expr[len(prefix) : len(expr)-1]
+	mockPlayer.EXPECT().Send(gomock.Any()).DoAndReturn(
+		func(payload string) (interface{}, error) {
 			var cmd commands.Command
 			require.NoError(t, json.Unmarshal([]byte(payload), &cmd))
 			intent, ok := cmd.Arguments["intent"].(map[string]interface{})
@@ -337,7 +323,7 @@ func TestCommandHandler_Process_DisplayPlaylist_DefaultsIntentOnPlainPlaylist(t 
 	logger := zaptest.NewLogger(t, zaptest.Level(zap.FatalLevel))
 	ctx := context.Background()
 	mockExecutor := newRoutableExecutor(ctrl)
-	mockCDP := mocks.NewMockCDP(ctrl)
+	mockPlayer := mocks.NewMockPlayer(ctrl)
 	mockDP1 := mocks.NewMockDP1(ctrl)
 	mockStatusPoller := mocks.NewMockStatusPoller(ctrl)
 	mockJSON := mocks.NewMockJSON(ctrl)
@@ -352,10 +338,10 @@ func TestCommandHandler_Process_DisplayPlaylist_DefaultsIntentOnPlainPlaylist(t 
 		},
 	).AnyTimes()
 
-	sched := playlistschedule.New(ctx, mocks.CommandSender{CDP: mockCDP}, mockClock, func() *time.Location {
+	sched := playlistschedule.New(ctx, mocks.CommandSender{Player: mockPlayer}, mockClock, func() *time.Location {
 		return time.UTC
 	}, logger)
-	handler := commandrouter.New(mockExecutor, mocks.CommandSender{CDP: mockCDP}, mockDP1, mockStatusPoller, nil, nil, nil, sched, mockJSON, logger)
+	handler := commandrouter.New(mockExecutor, mocks.CommandSender{Player: mockPlayer}, mockDP1, mockStatusPoller, nil, nil, nil, sched, mockJSON, logger)
 
 	playlistURL := "https://example.com/plain.json"
 	full := &dp1.Playlist{
@@ -367,11 +353,8 @@ func TestCommandHandler_Process_DisplayPlaylist_DefaultsIntentOnPlainPlaylist(t 
 		},
 	}
 	mockDP1.EXPECT().ProcessPlaylistURLForCast(ctx, playlistURL, gomock.Any()).Return(full, dp1.CastPlan{}, nil)
-	mockCDP.EXPECT().Send(mocks.METHOD_EVALUATE, gomock.Any()).DoAndReturn(
-		func(_ string, params map[string]interface{}) (interface{}, error) {
-			expr := params["expression"].(string)
-			const prefix = "window.handleCDPRequest("
-			payload := expr[len(prefix) : len(expr)-1]
+	mockPlayer.EXPECT().Send(gomock.Any()).DoAndReturn(
+		func(payload string) (interface{}, error) {
 			var cmd commands.Command
 			require.NoError(t, json.Unmarshal([]byte(payload), &cmd))
 			intent, ok := cmd.Arguments["intent"].(map[string]interface{})
@@ -450,7 +433,7 @@ func TestCommandHandler_Process_DisplayPlaylist_UsesWithPlayerPush(t *testing.T)
 	logger := zaptest.NewLogger(t, zaptest.Level(zap.FatalLevel))
 	ctx := context.Background()
 	mockExecutor := newRoutableExecutor(ctrl)
-	mockCDP := mocks.NewMockCDP(ctrl)
+	mockPlayer := mocks.NewMockPlayer(ctrl)
 	mockDP1 := mocks.NewMockDP1(ctrl)
 	mockStatusPoller := mocks.NewMockStatusPoller(ctrl)
 	mockJSON := mocks.NewMockJSON(ctrl)
@@ -465,11 +448,11 @@ func TestCommandHandler_Process_DisplayPlaylist_UsesWithPlayerPush(t *testing.T)
 		},
 	).AnyTimes()
 
-	inner := playlistschedule.New(ctx, mocks.CommandSender{CDP: mockCDP}, mockClock, func() *time.Location {
+	inner := playlistschedule.New(ctx, mocks.CommandSender{Player: mockPlayer}, mockClock, func() *time.Location {
 		return time.UTC
 	}, logger)
 	track := &trackingScheduler{inner: inner}
-	handler := commandrouter.New(mockExecutor, mocks.CommandSender{CDP: mockCDP}, mockDP1, mockStatusPoller, nil, nil, nil, track, mockJSON, logger)
+	handler := commandrouter.New(mockExecutor, mocks.CommandSender{Player: mockPlayer}, mockDP1, mockStatusPoller, nil, nil, nil, track, mockJSON, logger)
 
 	playlistURL := "https://example.com/daily.json"
 	full := &dp1.Playlist{
@@ -481,7 +464,7 @@ func TestCommandHandler_Process_DisplayPlaylist_UsesWithPlayerPush(t *testing.T)
 		},
 	}
 	mockDP1.EXPECT().ProcessPlaylistURLForCast(ctx, playlistURL, gomock.Any()).Return(full, dp1.CastPlan{}, nil)
-	mockCDP.EXPECT().Send(mocks.METHOD_EVALUATE, gomock.Any()).Return(playerOkResponse(), nil)
+	mockPlayer.EXPECT().Send(gomock.Any()).Return(playerOkResponse(), nil)
 	mockStatusPoller.EXPECT().ForceRefresh().Times(1)
 
 	_, err := handler.Process(ctx, commands.Command{
@@ -489,7 +472,7 @@ func TestCommandHandler_Process_DisplayPlaylist_UsesWithPlayerPush(t *testing.T)
 		Arguments: map[string]interface{}{"playlistUrl": playlistURL},
 	})
 	require.NoError(t, err)
-	assert.Equal(t, 1, track.pushCalls, "displayPlaylist must serialize CDP via WithPlayerPush")
+	assert.Equal(t, 1, track.pushCalls, "displayPlaylist must serialize player sends via WithPlayerPush")
 }
 
 func TestCommandHandler_Process_DisplayPlaylist_RecomputePreservesPlaylistURL(t *testing.T) {
@@ -499,7 +482,7 @@ func TestCommandHandler_Process_DisplayPlaylist_RecomputePreservesPlaylistURL(t 
 	logger := zaptest.NewLogger(t, zaptest.Level(zap.FatalLevel))
 	ctx := context.Background()
 	mockExecutor := newRoutableExecutor(ctrl)
-	mockCDP := mocks.NewMockCDP(ctrl)
+	mockPlayer := mocks.NewMockPlayer(ctrl)
 	mockDP1 := mocks.NewMockDP1(ctrl)
 	mockStatusPoller := mocks.NewMockStatusPoller(ctrl)
 	mockJSON := mocks.NewMockJSON(ctrl)
@@ -515,10 +498,10 @@ func TestCommandHandler_Process_DisplayPlaylist_RecomputePreservesPlaylistURL(t 
 		},
 	).AnyTimes()
 
-	sched := playlistschedule.New(ctx, mocks.CommandSender{CDP: mockCDP}, mockClock, func() *time.Location {
+	sched := playlistschedule.New(ctx, mocks.CommandSender{Player: mockPlayer}, mockClock, func() *time.Location {
 		return loc
 	}, logger)
-	handler := commandrouter.New(mockExecutor, mocks.CommandSender{CDP: mockCDP}, mockDP1, mockStatusPoller, nil, nil, nil, sched, mockJSON, logger)
+	handler := commandrouter.New(mockExecutor, mocks.CommandSender{Player: mockPlayer}, mockDP1, mockStatusPoller, nil, nil, nil, sched, mockJSON, logger)
 
 	playlistURL := "https://example.com/daily.json"
 	full := &dp1.Playlist{
@@ -533,14 +516,9 @@ func TestCommandHandler_Process_DisplayPlaylist_RecomputePreservesPlaylistURL(t 
 
 	var payloads []commands.Command
 	mockDP1.EXPECT().ProcessPlaylistURLForCast(ctx, playlistURL, gomock.Any()).Return(full, dp1.CastPlan{}, nil)
-	mockCDP.EXPECT().Initialized().Return(true).AnyTimes()
-	mockCDP.EXPECT().Send(mocks.METHOD_EVALUATE, gomock.Any()).DoAndReturn(
-		func(_ string, params map[string]interface{}) (interface{}, error) {
-			expr, ok := params["expression"].(string)
-			require.True(t, ok)
-			const prefix = "window.handleCDPRequest("
-			require.Contains(t, expr, prefix)
-			payload := expr[len(prefix) : len(expr)-1]
+	mockPlayer.EXPECT().Ready().Return(true).AnyTimes()
+	mockPlayer.EXPECT().Send(gomock.Any()).DoAndReturn(
+		func(payload string) (interface{}, error) {
 			var cmd commands.Command
 			require.NoError(t, json.Unmarshal([]byte(payload), &cmd))
 			payloads = append(payloads, cmd)
@@ -573,7 +551,7 @@ func TestCommandHandler_Process_DisplayDefaultPlaylist_DoesNotClearDisplayAtCach
 	logger := zaptest.NewLogger(t, zaptest.Level(zap.FatalLevel))
 	ctx := context.Background()
 	mockExecutor := newRoutableExecutor(ctrl)
-	mockCDP := mocks.NewMockCDP(ctrl)
+	mockPlayer := mocks.NewMockPlayer(ctrl)
 	mockDP1 := mocks.NewMockDP1(ctrl)
 	mockStatusPoller := mocks.NewMockStatusPoller(ctrl)
 	mockJSON := mocks.NewMockJSON(ctrl)
@@ -588,11 +566,11 @@ func TestCommandHandler_Process_DisplayDefaultPlaylist_DoesNotClearDisplayAtCach
 		},
 	).AnyTimes()
 
-	inner := playlistschedule.New(ctx, mocks.CommandSender{CDP: mockCDP}, mockClock, func() *time.Location {
+	inner := playlistschedule.New(ctx, mocks.CommandSender{Player: mockPlayer}, mockClock, func() *time.Location {
 		return time.UTC
 	}, logger)
 	track := &trackingScheduler{inner: inner}
-	handler := commandrouter.New(mockExecutor, mocks.CommandSender{CDP: mockCDP}, mockDP1, mockStatusPoller, nil, nil, nil, track, mockJSON, logger)
+	handler := commandrouter.New(mockExecutor, mocks.CommandSender{Player: mockPlayer}, mockDP1, mockStatusPoller, nil, nil, nil, track, mockJSON, logger)
 
 	_ = track.Prepare(&dp1.Playlist{
 		Playlist: dp1playlist.Playlist{
@@ -603,7 +581,7 @@ func TestCommandHandler_Process_DisplayDefaultPlaylist_DoesNotClearDisplayAtCach
 	})
 	require.True(t, track.HasCache())
 
-	mockCDP.EXPECT().Send(mocks.METHOD_EVALUATE, gomock.Any()).Return(playerOkResponse(), nil)
+	mockPlayer.EXPECT().Send(gomock.Any()).Return(playerOkResponse(), nil)
 	mockStatusPoller.EXPECT().ForceRefresh().Times(1)
 
 	_, err := handler.Process(ctx, commands.Command{
@@ -614,11 +592,10 @@ func TestCommandHandler_Process_DisplayDefaultPlaylist_DoesNotClearDisplayAtCach
 	assert.Equal(t, 0, track.clearThenFn, "default playlist must not clear scheduler cache without takeover proof")
 	assert.True(t, track.HasCache())
 
-	mockCDP.EXPECT().Initialized().Return(true)
-	mockCDP.EXPECT().Send(mocks.METHOD_EVALUATE, gomock.Any()).DoAndReturn(
-		func(_ string, params map[string]interface{}) (interface{}, error) {
-			expr := params["expression"].(string)
-			assert.Contains(t, expr, `"id":"day22"`)
+	mockPlayer.EXPECT().Ready().Return(true)
+	mockPlayer.EXPECT().Send(gomock.Any()).DoAndReturn(
+		func(payload string) (interface{}, error) {
+			assert.Contains(t, payload, `"id":"day22"`)
 			return playerOkResponse(), nil
 		},
 	)
@@ -632,7 +609,7 @@ func TestCommandHandler_Process_DisplayDefaultPlaylist_PlayerRejectLeavesCache(t
 	logger := zaptest.NewLogger(t, zaptest.Level(zap.FatalLevel))
 	ctx := context.Background()
 	mockExecutor := newRoutableExecutor(ctrl)
-	mockCDP := mocks.NewMockCDP(ctrl)
+	mockPlayer := mocks.NewMockPlayer(ctrl)
 	mockDP1 := mocks.NewMockDP1(ctrl)
 	mockStatusPoller := mocks.NewMockStatusPoller(ctrl)
 	mockJSON := mocks.NewMockJSON(ctrl)
@@ -647,11 +624,11 @@ func TestCommandHandler_Process_DisplayDefaultPlaylist_PlayerRejectLeavesCache(t
 		},
 	).AnyTimes()
 
-	inner := playlistschedule.New(ctx, mocks.CommandSender{CDP: mockCDP}, mockClock, func() *time.Location {
+	inner := playlistschedule.New(ctx, mocks.CommandSender{Player: mockPlayer}, mockClock, func() *time.Location {
 		return time.UTC
 	}, logger)
 	track := &trackingScheduler{inner: inner}
-	handler := commandrouter.New(mockExecutor, mocks.CommandSender{CDP: mockCDP}, mockDP1, mockStatusPoller, nil, nil, nil, track, mockJSON, logger)
+	handler := commandrouter.New(mockExecutor, mocks.CommandSender{Player: mockPlayer}, mockDP1, mockStatusPoller, nil, nil, nil, track, mockJSON, logger)
 
 	_ = track.Prepare(&dp1.Playlist{
 		Playlist: dp1playlist.Playlist{
@@ -662,7 +639,7 @@ func TestCommandHandler_Process_DisplayDefaultPlaylist_PlayerRejectLeavesCache(t
 	})
 	require.True(t, track.HasCache())
 
-	mockCDP.EXPECT().Send(mocks.METHOD_EVALUATE, gomock.Any()).Return(map[string]interface{}{
+	mockPlayer.EXPECT().Send(gomock.Any()).Return(map[string]interface{}{
 		"message": map[string]interface{}{"ok": false},
 	}, nil)
 	mockStatusPoller.EXPECT().ForceRefresh().Times(1)
@@ -675,11 +652,10 @@ func TestCommandHandler_Process_DisplayDefaultPlaylist_PlayerRejectLeavesCache(t
 	assert.Equal(t, 0, track.clearThenFn, "default playlist rejection must not enter clear/restore flow")
 	assert.True(t, track.HasCache(), "default rejection must leave previous displayAt cache intact")
 
-	mockCDP.EXPECT().Initialized().Return(true)
-	mockCDP.EXPECT().Send(mocks.METHOD_EVALUATE, gomock.Any()).DoAndReturn(
-		func(_ string, params map[string]interface{}) (interface{}, error) {
-			expr := params["expression"].(string)
-			assert.Contains(t, expr, `"id":"day22"`)
+	mockPlayer.EXPECT().Ready().Return(true)
+	mockPlayer.EXPECT().Send(gomock.Any()).DoAndReturn(
+		func(payload string) (interface{}, error) {
+			assert.Contains(t, payload, `"id":"day22"`)
 			return playerOkResponse(), nil
 		},
 	)
@@ -693,7 +669,7 @@ func TestCommandHandler_Process_DisplayDefaultPlaylist_WaitsForInFlightRecompute
 	logger := zaptest.NewLogger(t, zaptest.Level(zap.FatalLevel))
 	ctx := context.Background()
 	mockExecutor := newRoutableExecutor(ctrl)
-	mockCDP := mocks.NewMockCDP(ctrl)
+	mockPlayer := mocks.NewMockPlayer(ctrl)
 	mockDP1 := mocks.NewMockDP1(ctrl)
 	mockStatusPoller := mocks.NewMockStatusPoller(ctrl)
 	mockJSON := mocks.NewMockJSON(ctrl)
@@ -712,16 +688,15 @@ func TestCommandHandler_Process_DisplayDefaultPlaylist_WaitsForInFlightRecompute
 	releaseScheduled := make(chan struct{})
 	writes := make(chan string, 2)
 
-	mockCDP.EXPECT().Initialized().Return(true).AnyTimes()
-	mockCDP.EXPECT().Send(mocks.METHOD_EVALUATE, gomock.Any()).DoAndReturn(
-		func(_ string, params map[string]interface{}) (interface{}, error) {
-			expr := params["expression"].(string)
+	mockPlayer.EXPECT().Ready().Return(true).AnyTimes()
+	mockPlayer.EXPECT().Send(gomock.Any()).DoAndReturn(
+		func(payload string) (interface{}, error) {
 			switch {
-			case strings.Contains(expr, `"command":"displayPlaylist"`) && strings.Contains(expr, `"id":"day22"`):
+			case strings.Contains(payload, `"command":"displayPlaylist"`) && strings.Contains(payload, `"id":"day22"`):
 				writes <- "scheduled"
 				close(scheduledEntered)
 				<-releaseScheduled
-			case strings.Contains(expr, `"command":"displayDefaultPlaylist"`):
+			case strings.Contains(payload, `"command":"displayDefaultPlaylist"`):
 				writes <- "default"
 			default:
 				writes <- "other"
@@ -731,10 +706,10 @@ func TestCommandHandler_Process_DisplayDefaultPlaylist_WaitsForInFlightRecompute
 	).AnyTimes()
 	mockStatusPoller.EXPECT().ForceRefresh().Times(1)
 
-	sched := playlistschedule.New(ctx, mocks.CommandSender{CDP: mockCDP}, mockClock, func() *time.Location {
+	sched := playlistschedule.New(ctx, mocks.CommandSender{Player: mockPlayer}, mockClock, func() *time.Location {
 		return time.UTC
 	}, logger)
-	handler := commandrouter.New(mockExecutor, mocks.CommandSender{CDP: mockCDP}, mockDP1, mockStatusPoller, nil, nil, nil, sched, mockJSON, logger)
+	handler := commandrouter.New(mockExecutor, mocks.CommandSender{Player: mockPlayer}, mockDP1, mockStatusPoller, nil, nil, nil, sched, mockJSON, logger)
 
 	_ = sched.Prepare(&dp1.Playlist{
 		Playlist: dp1playlist.Playlist{
@@ -754,7 +729,7 @@ func TestCommandHandler_Process_DisplayDefaultPlaylist_WaitsForInFlightRecompute
 	select {
 	case <-scheduledEntered:
 	case <-time.After(2 * time.Second):
-		t.Fatal("scheduler recompute did not enter CDP send")
+		t.Fatal("scheduler recompute did not enter player send")
 	}
 	require.Equal(t, "scheduled", <-writes)
 
@@ -796,7 +771,7 @@ func TestCommandHandler_Process_DisplayPlaylist_SendFailureRestoresPreviousCache
 	logger := zaptest.NewLogger(t, zaptest.Level(zap.FatalLevel))
 	ctx := context.Background()
 	mockExecutor := newRoutableExecutor(ctrl)
-	mockCDP := mocks.NewMockCDP(ctrl)
+	mockPlayer := mocks.NewMockPlayer(ctrl)
 	mockDP1 := mocks.NewMockDP1(ctrl)
 	mockStatusPoller := mocks.NewMockStatusPoller(ctrl)
 	mockJSON := mocks.NewMockJSON(ctrl)
@@ -811,10 +786,10 @@ func TestCommandHandler_Process_DisplayPlaylist_SendFailureRestoresPreviousCache
 		},
 	).AnyTimes()
 
-	sched := playlistschedule.New(ctx, mocks.CommandSender{CDP: mockCDP}, mockClock, func() *time.Location {
+	sched := playlistschedule.New(ctx, mocks.CommandSender{Player: mockPlayer}, mockClock, func() *time.Location {
 		return time.UTC
 	}, logger)
-	handler := commandrouter.New(mockExecutor, mocks.CommandSender{CDP: mockCDP}, mockDP1, mockStatusPoller, nil, nil, nil, sched, mockJSON, logger)
+	handler := commandrouter.New(mockExecutor, mocks.CommandSender{Player: mockPlayer}, mockDP1, mockStatusPoller, nil, nil, nil, sched, mockJSON, logger)
 
 	oldPlaylist := &dp1.Playlist{Playlist: dp1playlist.Playlist{
 		Title: "Old",
@@ -833,7 +808,7 @@ func TestCommandHandler_Process_DisplayPlaylist_SendFailureRestoresPreviousCache
 		},
 	}}
 	mockDP1.EXPECT().ProcessPlaylistURLForCast(ctx, newURL, gomock.Any()).Return(newPlaylist, dp1.CastPlan{}, nil)
-	mockCDP.EXPECT().Send(mocks.METHOD_EVALUATE, gomock.Any()).Return(nil, assert.AnError)
+	mockPlayer.EXPECT().Send(gomock.Any()).Return(nil, assert.AnError)
 
 	_, err := handler.Process(ctx, commands.Command{
 		Type:      commands.CMD_DISPLAY_PLAYLIST,
@@ -841,12 +816,11 @@ func TestCommandHandler_Process_DisplayPlaylist_SendFailureRestoresPreviousCache
 	})
 	require.Error(t, err)
 
-	mockCDP.EXPECT().Initialized().Return(true)
-	mockCDP.EXPECT().Send(mocks.METHOD_EVALUATE, gomock.Any()).DoAndReturn(
-		func(_ string, params map[string]interface{}) (interface{}, error) {
-			expr := params["expression"].(string)
-			assert.Contains(t, expr, `"id":"old"`)
-			assert.NotContains(t, expr, `"id":"new"`)
+	mockPlayer.EXPECT().Ready().Return(true)
+	mockPlayer.EXPECT().Send(gomock.Any()).DoAndReturn(
+		func(payload string) (interface{}, error) {
+			assert.Contains(t, payload, `"id":"old"`)
+			assert.NotContains(t, payload, `"id":"new"`)
 			return playerOkResponse(), nil
 		},
 	)
@@ -860,7 +834,7 @@ func TestCommandHandler_Process_DisplayPlaylist_PlayerRejectRestoresPreviousCach
 	logger := zaptest.NewLogger(t, zaptest.Level(zap.FatalLevel))
 	ctx := context.Background()
 	mockExecutor := newRoutableExecutor(ctrl)
-	mockCDP := mocks.NewMockCDP(ctrl)
+	mockPlayer := mocks.NewMockPlayer(ctrl)
 	mockDP1 := mocks.NewMockDP1(ctrl)
 	mockStatusPoller := mocks.NewMockStatusPoller(ctrl)
 	mockJSON := mocks.NewMockJSON(ctrl)
@@ -875,10 +849,10 @@ func TestCommandHandler_Process_DisplayPlaylist_PlayerRejectRestoresPreviousCach
 		},
 	).AnyTimes()
 
-	sched := playlistschedule.New(ctx, mocks.CommandSender{CDP: mockCDP}, mockClock, func() *time.Location {
+	sched := playlistschedule.New(ctx, mocks.CommandSender{Player: mockPlayer}, mockClock, func() *time.Location {
 		return time.UTC
 	}, logger)
-	handler := commandrouter.New(mockExecutor, mocks.CommandSender{CDP: mockCDP}, mockDP1, mockStatusPoller, nil, nil, nil, sched, mockJSON, logger)
+	handler := commandrouter.New(mockExecutor, mocks.CommandSender{Player: mockPlayer}, mockDP1, mockStatusPoller, nil, nil, nil, sched, mockJSON, logger)
 
 	oldPlaylist := &dp1.Playlist{Playlist: dp1playlist.Playlist{
 		Title: "Old",
@@ -897,7 +871,7 @@ func TestCommandHandler_Process_DisplayPlaylist_PlayerRejectRestoresPreviousCach
 		},
 	}}
 	mockDP1.EXPECT().ProcessPlaylistURLForCast(ctx, newURL, gomock.Any()).Return(newPlaylist, dp1.CastPlan{}, nil)
-	mockCDP.EXPECT().Send(mocks.METHOD_EVALUATE, gomock.Any()).Return(map[string]interface{}{
+	mockPlayer.EXPECT().Send(gomock.Any()).Return(map[string]interface{}{
 		"message": map[string]interface{}{"ok": false},
 	}, nil)
 	mockStatusPoller.EXPECT().ForceRefresh().Times(1)
@@ -908,12 +882,11 @@ func TestCommandHandler_Process_DisplayPlaylist_PlayerRejectRestoresPreviousCach
 	})
 	require.NoError(t, err)
 
-	mockCDP.EXPECT().Initialized().Return(true)
-	mockCDP.EXPECT().Send(mocks.METHOD_EVALUATE, gomock.Any()).DoAndReturn(
-		func(_ string, params map[string]interface{}) (interface{}, error) {
-			expr := params["expression"].(string)
-			assert.Contains(t, expr, `"id":"old"`)
-			assert.NotContains(t, expr, `"id":"new"`)
+	mockPlayer.EXPECT().Ready().Return(true)
+	mockPlayer.EXPECT().Send(gomock.Any()).DoAndReturn(
+		func(payload string) (interface{}, error) {
+			assert.Contains(t, payload, `"id":"old"`)
+			assert.NotContains(t, payload, `"id":"new"`)
 			return playerOkResponse(), nil
 		},
 	)

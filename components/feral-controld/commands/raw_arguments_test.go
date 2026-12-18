@@ -57,7 +57,7 @@ func TestCommand_RawArgument_AbsentCases(t *testing.T) {
 }
 
 // TestCommand_JSON_RoundTripUnaffected: the retained token never leaks into
-// the outbound encoding (the CDP payload is built from Arguments).
+// the outbound encoding (the player command is built from Arguments).
 func TestCommand_JSON_RoundTripUnaffected(t *testing.T) {
 	var c commands.Command
 	require.NoError(t, json.Unmarshal([]byte(`{"command":"displayPlaylist","request":{"k":"v"}}`), &c))

@@ -7,14 +7,8 @@ import (
 	"github.com/feral-file/ffos-user/components/feral-controld/ffplayerfixtures"
 )
 
-// decodeFixture simulates the ONE step this package's tests don't otherwise
-// exercise: the real cdp client's decode of a Runtime.evaluate result that
-// is itself a JSON string (window.handleCDPRequest's return value is always
-// `JSON.stringify(...)` — see ffplayerfixtures' package doc). Every other
-// package in this module models that decode step identically (see
-// setupui_test.go's fakeCDP doc: "a JSON-string expression comes back as
-// its unmarshaled map"); this is the same simulation, not a dependency on
-// the cdp package itself.
+// decodeFixture parses one literal ff-player reply (a JSON string, see
+// ffplayerfixtures' package doc) into the map the classifiers read.
 func decodeFixture(t *testing.T, raw string) map[string]interface{} {
 	t.Helper()
 	var decoded map[string]interface{}

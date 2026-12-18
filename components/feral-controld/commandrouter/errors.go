@@ -13,7 +13,7 @@ import (
 // ErrPermissionDenied is returned by Process when the envelope principal on
 // ctx lacks the command's tier (feral-file#3551, docs/ff1-control-v1.md
 // §7.1). The authority already refused such a request before execution; this
-// is the second check, placed before the CDP fallthrough so a router bug can
+// is the second check, placed before the player fallthrough so a router bug can
 // never forward an owner-tier or internal command for a controller.
 var ErrPermissionDenied = errors.New("permission denied for this controller")
 

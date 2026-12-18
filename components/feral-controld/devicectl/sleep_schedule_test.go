@@ -23,7 +23,7 @@ func TestSetSleepSchedule_ReenableClearsStaleManualOverride(t *testing.T) {
 
 	mockOS := mocks.NewMockOS(ctrl)
 	mockJSON := wrapper.NewJSON()
-	mockCDP := mocks.NewMockCDP(ctrl)
+	mockPlayer := mocks.NewMockPlayer(ctrl)
 	mockClock := mocks.NewMockClock(ctrl)
 
 	now := time.Date(2026, 5, 13, 14, 0, 0, 0, time.Local)
@@ -62,13 +62,13 @@ func TestSetSleepSchedule_ReenableClearsStaleManualOverride(t *testing.T) {
 		Return(nil).
 		Times(1)
 
-	mockCDP.EXPECT().
-		Send(mocks.METHOD_EVALUATE, gomock.Any()).
+	mockPlayer.EXPECT().
+		Send(gomock.Any()).
 		Return(map[string]any{"message": map[string]any{"ok": true}}, nil).
 		Times(1)
 
 	e := &executor{
-		player: mocks.CommandSender{CDP: mockCDP},
+		player: mocks.CommandSender{Player: mockPlayer},
 		os:     mockOS,
 		json:   mockJSON,
 		clock:  mockClock,
@@ -135,7 +135,7 @@ func TestSetSleepSchedule_SetsDays(t *testing.T) {
 	defer ctrl.Finish()
 
 	mockOS := mocks.NewMockOS(ctrl)
-	mockCDP := mocks.NewMockCDP(ctrl)
+	mockPlayer := mocks.NewMockPlayer(ctrl)
 	mockClock := mocks.NewMockClock(ctrl)
 
 	// 2026-07-15 is a Wednesday: an active day, mid awake window.
@@ -148,13 +148,13 @@ func TestSetSleepSchedule_SetsDays(t *testing.T) {
 		WakeTime:  "07:00",
 	})
 
-	mockCDP.EXPECT().
-		Send(mocks.METHOD_EVALUATE, gomock.Any()).
+	mockPlayer.EXPECT().
+		Send(gomock.Any()).
 		Return(map[string]any{"message": map[string]any{"ok": true}}, nil).
 		Times(1)
 
 	e := &executor{
-		player: mocks.CommandSender{CDP: mockCDP},
+		player: mocks.CommandSender{Player: mockPlayer},
 		os:     mockOS,
 		json:   wrapper.NewJSON(),
 		clock:  mockClock,
@@ -182,7 +182,7 @@ func TestSetSleepSchedule_DaysAbsentPreservesExisting(t *testing.T) {
 	defer ctrl.Finish()
 
 	mockOS := mocks.NewMockOS(ctrl)
-	mockCDP := mocks.NewMockCDP(ctrl)
+	mockPlayer := mocks.NewMockPlayer(ctrl)
 	mockClock := mocks.NewMockClock(ctrl)
 
 	now := time.Date(2026, 7, 15, 14, 0, 0, 0, time.Local)
@@ -195,13 +195,13 @@ func TestSetSleepSchedule_DaysAbsentPreservesExisting(t *testing.T) {
 		Days:      []string{"mon", "tue", "wed", "thu", "fri"},
 	})
 
-	mockCDP.EXPECT().
-		Send(mocks.METHOD_EVALUATE, gomock.Any()).
+	mockPlayer.EXPECT().
+		Send(gomock.Any()).
 		Return(map[string]any{"message": map[string]any{"ok": true}}, nil).
 		Times(1)
 
 	e := &executor{
-		player: mocks.CommandSender{CDP: mockCDP},
+		player: mocks.CommandSender{Player: mockPlayer},
 		os:     mockOS,
 		json:   wrapper.NewJSON(),
 		clock:  mockClock,

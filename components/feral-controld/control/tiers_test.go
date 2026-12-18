@@ -46,7 +46,7 @@ func commandConstants(t *testing.T) map[string]string {
 	return out
 }
 
-// playerCommands is the ff-player CDP surface a controld command can fall
+// playerCommands is the ff-player command surface a controld command can fall
 // through to: CastCommand in src/models/cast_info.model.ts plus the
 // CDPRequestHandler.ts special cases (ping, mintPairingDisplay,
 // setupDisplay, get/setContentPolicy), read at ff-player main @41b266f.

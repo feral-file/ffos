@@ -17,7 +17,7 @@ import (
 const BUFFER_SIZE = 1024
 
 // sendWriteWait bounds how long any single WriteJSON call in Send/SendAll
-// may block. Mirrors relayer.WRITE_WAIT/cdp.go's write-deadline pattern:
+// may block. Mirrors relayer.WRITE_WAIT's write-deadline pattern:
 // without this, a stalled or backpressured local hub client's TCP buffer
 // filling up could block gorilla's WriteJSON indefinitely, and every
 // caller of Send/SendAll runs synchronously on whatever goroutine

@@ -13,7 +13,6 @@ import (
 	"github.com/feral-file/ffos-user/components/feral-controld/commandrouter"
 	"github.com/feral-file/ffos-user/components/feral-controld/commands"
 	"github.com/feral-file/ffos-user/components/feral-controld/dp1"
-	"github.com/feral-file/ffos-user/components/feral-controld/mocks"
 )
 
 func sleepTestPlaylist() *dp1.Playlist {
@@ -42,8 +41,8 @@ func TestCommandHandler_Process_DisplayPlaylist_ControllerCastWakesSleepingPlaye
 		Execute(gomock.Any(), commands.Command{Type: commands.CMD_WAKE_NOW}).
 		Return(map[string]any{"ok": true}, nil).
 		Times(1)
-	send := ts.mockCDP.EXPECT().
-		Send(mocks.METHOD_EVALUATE, gomock.Any()).
+	send := ts.mockPlayer.EXPECT().
+		Send(gomock.Any()).
 		Return(playerOkResponse(), nil).
 		Times(1)
 	gomock.InOrder(wake, send)
@@ -88,8 +87,8 @@ func TestCommandHandler_Process_DisplayPlaylist_ControllerCastWhileAwakeDoesNotW
 		ProcessPlaylistURLForCast(gomock.Any(), playlistURL, gomock.Any()).
 		Return(sleepTestPlaylist(), dp1.CastPlan{}, nil).
 		Times(1)
-	ts.mockCDP.EXPECT().
-		Send(mocks.METHOD_EVALUATE, gomock.Any()).
+	ts.mockPlayer.EXPECT().
+		Send(gomock.Any()).
 		Return(playerOkResponse(), nil).
 		Times(1)
 	ts.mockStatusPoller.EXPECT().ForceRefresh().Times(1)
@@ -131,7 +130,7 @@ func TestCommandHandler_Process_RefreshArtwork_DoesNotWakeSleepingPlayer(t *test
 	defer ts.teardown()
 	commandrouter.SetPlayerAsleepForTest(ts.handler, func() bool { return true })
 
-	ts.mockCDP.EXPECT().Send(gomock.Any(), gomock.Any()).Return(playerOkResponse(), nil).AnyTimes()
+	ts.mockPlayer.EXPECT().Send(gomock.Any()).Return(playerOkResponse(), nil).AnyTimes()
 	ts.mockStatusPoller.EXPECT().ForceRefresh().AnyTimes()
 
 	_, err := ts.handler.Process(commands.FromController(ts.ctx), commands.Command{

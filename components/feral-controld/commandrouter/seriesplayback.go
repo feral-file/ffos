@@ -143,7 +143,7 @@ type displayedSeriesCast struct {
 // correctly CLEARS any series this device was previously tracking — a stale
 // entry must not outlive what is actually on screen.
 //
-// Called eagerly, before this request's own preflight/CDP send, so the entry
+// Called eagerly, before this request's own preflight/player send, so the entry
 // starts unaccepted and Process settles it with settleSeriesCast once the
 // player's answer is known. Acting only on accepted entries is load-bearing,
 // not tidiness: a rejected entry would let a LATER setSeriesPlayback re-display
@@ -231,7 +231,7 @@ func (h *handler) clearSeriesCast() {
 }
 
 // handleSeriesPlayback serves getSeriesPlayback/setSeriesPlayback. Both are
-// controld-owned and never forwarded to window.handleCDPRequest: the player
+// controld-owned and never forwarded to the player: the player
 // has no notion of a series to configure (see commands.CMD_GET_SERIES_PLAYBACK's
 // doc) — unlike content policy, there is no player acknowledgement to await.
 func (h *handler) handleSeriesPlayback(ctx context.Context, command commands.Command) (interface{}, error) {

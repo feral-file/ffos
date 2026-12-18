@@ -224,7 +224,7 @@ func TestApp_Run_Success(t *testing.T) {
 					Return(state.ClaimInfo{TopicID: "test-topic-123", TopicReady: true}).
 					AnyTimes()
 
-				// CDP now connects in the background and never gates startup: run() calls
+				// The player connects in the background and never gates startup: run() calls
 				// Start (fire-and-forget) and Close on shutdown.
 				// Mock Watchdog start and stop
 				ts.mockWatchdog.EXPECT().Start(gomock.Any())
@@ -519,7 +519,7 @@ func TestApp_Run_Success(t *testing.T) {
 					Return(state.ClaimInfo{TopicID: "", TopicReady: false}).
 					AnyTimes()
 
-				// CDP now connects in the background and never gates startup: run() calls
+				// The player connects in the background and never gates startup: run() calls
 				// Start (fire-and-forget) and Close on shutdown.
 				// Mock Watchdog start and stop
 				ts.mockWatchdog.EXPECT().Start(gomock.Any())
@@ -589,7 +589,7 @@ func expectSuccessfulRunWithoutRelayer(ts *testSetup) {
 		Return(state.ClaimInfo{TopicID: "", TopicReady: false}).
 		AnyTimes()
 
-	// CDP now connects in the background and never gates startup: run() calls
+	// The player connects in the background and never gates startup: run() calls
 	// Start (fire-and-forget) and Close on shutdown.
 	// Mock Watchdog start and stop
 	ts.mockWatchdog.EXPECT().Start(gomock.Any())
@@ -688,19 +688,6 @@ func TestApp_Run_StartsAndStopsOfflineCacheWhenEnabled(t *testing.T) {
 	assert.NoError(t, err)
 }
 
-// TestApp_Run_OnConnectAttachesOfflineCacheReplay pins the INLINE half of
-// the reconnect resync: AttachOnReconnect must run straight off the CDP
-// connect callback, because it arms Fetch interception on offlinecache's own
-// socket and needs no page JS.
-//
-// Its companion half — re-applying the item scope, which does need a hydrated
-// page — is deliberately NOT here: it is the "replay-scope-resync"
-// reconciler, covered by TestReplayScopeResyncReconciler. Asserting
-// PlaylistRefresher.ForceRefresh on this callback is what the old version of
-// this test did, and it pinned a resync that could not actually work at this
-// point in the lifecycle (the status fetch it depends on evaluates
-// window.handleCDPRequest against a document that has not hydrated yet).
-
 func TestReplayScopeResyncReconciler(t *testing.T) {
 	ctrl := gomock.NewController(t)
 	defer ctrl.Finish()
@@ -713,8 +700,8 @@ func TestReplayScopeResyncReconciler(t *testing.T) {
 
 // TestStatusForceRefreshReconciler covers the status poller half of what this
 // branch's merge moved OFF the connect callback (it is develop's reconciler
-// now). Deleting the inline call removed the repo's only assertion that a CDP
-// connect force-refreshes status, so without this the regression would be
+// now). Deleting the inline call removed the repo's only assertion that a new
+// player generation force-refreshes status, so without this the regression would be
 // uncovered on both sides of the move.
 //
 // Setup narration instead observes native host snapshots; its reconnect
@@ -844,7 +831,7 @@ func TestApp_Run_Errors(t *testing.T) {
 					Return(state.ClaimInfo{TopicID: "", TopicReady: false}).
 					AnyTimes()
 
-				// CDP connects in the background; run() reaches Start + Close here.
+				// the player becomes ready in the background; run() reaches Start + Close here.
 				// Mock Watchdog start and stop
 				ts.mockWatchdog.EXPECT().Start(gomock.Any())
 				ts.mockWatchdog.EXPECT().Stop()
@@ -909,7 +896,7 @@ func TestApp_Run_Errors(t *testing.T) {
 					Return(state.ClaimInfo{TopicID: "", TopicReady: false}).
 					AnyTimes()
 
-				// CDP connects in the background; run() reaches Start + Close here.
+				// the player becomes ready in the background; run() reaches Start + Close here.
 				// Mock Watchdog start and stop
 				ts.mockWatchdog.EXPECT().Start(gomock.Any())
 				ts.mockWatchdog.EXPECT().Stop()
@@ -1338,8 +1325,8 @@ func TestApp_Run_StartupOrdering(t *testing.T) {
 }
 
 // An explicit "enabled": false is the documented off switch, and it must
-// actually leave the interceptor unbuilt — otherwise the daemon still opens
-// a CDP session and arms Fetch on a device whose operator disabled it.
+// actually leave the gateway User-Agent policy unbuilt on a device whose
+// operator disabled it.
 func TestInitializeAppGatewayUserAgentDisabled(t *testing.T) {
 	logger := zaptest.NewLogger(t)
 	disabled := false
@@ -1451,7 +1438,7 @@ type fakePolicyRefresher struct{ forced int }
 func (f *fakePolicyRefresher) ForceRefresh() { f.forced++ }
 
 // The refresher does not wait for the policy reconciler — it sends as soon as
-// CDP reports initialized — so a restarted player can render a refresh under
+// the player reports ready — so a restarted player can render a refresh under
 // ITS defaults before the owner's policy lands, with nothing re-sending
 // afterwards. After a successful sync the current playlist is re-sent, but ONLY
 // when the policy differs from the defaults the player already has: an

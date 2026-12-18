@@ -229,8 +229,7 @@ type SignatureVerificationConfig struct {
 // All fields besides Enabled are optional; zero/empty values fall back to
 // offlinecache.OptionsFromConfig's built-in defaults, which are safe with
 // zero configuration beyond Enabled=true. The feature defaults OFF: it
-// spawns a second Chromium process and opens a second CDP connection to
-// the kiosk (see offlinecache.KioskReplay's doc on that risk), so it must
+// spawns a second, headless feral-display process for capture, so it must
 // be explicitly opted into per the plan's "Open risks".
 type OfflineCacheConfig struct {
 	// Automatic playback warms fresh media without an explicit download.
@@ -254,8 +253,8 @@ type OfflineCacheConfig struct {
 	HeadlessUserDataDir         string `json:"headlessUserDataDir,omitempty"`
 	HeadlessDebugPort           int    `json:"headlessDebugPort,omitempty"`
 	HeadlessIdleTeardownSeconds int    `json:"headlessIdleTeardownSeconds,omitempty"`
-	// StaticServerAddr and MissPolicy configured the CDP replay path
-	// (loopback blob server, miss handling), which is deleted. Both are
+	// StaticServerAddr and MissPolicy configured the deleted kiosk replay path
+	// (loopback blob server, miss handling). Both are
 	// still accepted so an existing controld.json keeps parsing, and
 	// ignored.
 	StaticServerAddr string `json:"staticServerAddr,omitempty"`

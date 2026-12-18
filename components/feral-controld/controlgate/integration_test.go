@@ -3,7 +3,7 @@ package controlgate_test
 // End-to-end control protocol test (feral-file#3551 M2/M3): a real hub served
 // over loopback HTTP and a real mediator, both wired to one real control
 // authority through the real controlgate and the real commandrouter storm
-// gate. Only the router's inner handler (a recorder) and the relayer/dbus/cdp
+// gate. Only the router's inner handler (a recorder) and the relayer/dbus/player
 // leaves are fakes. It walks the ceremonies a phone and the CLI perform and
 // asserts the §7.2 policy on both routes in every state.
 

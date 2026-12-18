@@ -167,8 +167,8 @@ echo disconnected > "$drm_root/card1-DP-1/status"
 expect_proceed "connected connector" "Display connected"
 
 # FF1's amdgpu reads "unknown" on empty connectors; failing open here launched
-# cage/Chromium with zero outputs on every headless boot (CDP timeout restart
-# storm, sustained high CPU temperature). "unknown" must hold the wait.
+# cage/Chromium with zero outputs on every headless boot (readiness timeout
+# restart storm, sustained high CPU temperature). "unknown" must hold the wait.
 echo unknown > "$drm_root/card0-HDMI-A-1/status"
 expect_waiting "unknown alongside disconnected waits"
 

@@ -13,7 +13,7 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-func TestShowPairingCode_RejectsMalformedEvaluationResults(t *testing.T) {
+func TestShowPairingCode_RejectsMalformedReplies(t *testing.T) {
 	tests := []struct {
 		name    string
 		result  any
@@ -35,25 +35,15 @@ func TestShowPairingCode_RejectsMalformedEvaluationResults(t *testing.T) {
 			wantErr: "unsupported result type string",
 		},
 		{
-			name:    "malformed wrapped result",
-			result:  map[string]any{"result": "not-an-object"},
-			wantErr: "malformed Runtime.evaluate result",
-		},
-		{
-			name:    "exception details",
-			result:  map[string]any{"exceptionDetails": map[string]any{"text": "boom"}},
-			wantErr: "evaluation raised exception",
-		},
-		{
-			name:    "wrapped application response missing ok",
-			result:  map[string]any{"result": map[string]any{"value": `{"error":"missing ok"}`}},
+			name:    "message missing ok",
+			result:  map[string]any{"message": map[string]any{"error": "missing ok"}},
 			wantErr: "missing ok",
 		},
 	}
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			err := ShowPairingCode(context.Background(), mocks.CommandSender{CDP: &fakeCDP{result: tt.result}}, "PAIR-123")
+			err := ShowPairingCode(context.Background(), mocks.CommandSender{Player: &fakePlayer{result: tt.result}}, "PAIR-123")
 			require.Error(t, err)
 			assert.Contains(t, err.Error(), tt.wantErr)
 		})
@@ -61,7 +51,7 @@ func TestShowPairingCode_RejectsMalformedEvaluationResults(t *testing.T) {
 }
 
 func TestShowPairingCode_RequiresApplicationOK(t *testing.T) {
-	err := ShowPairingCode(context.Background(), mocks.CommandSender{CDP: &fakeCDP{result: map[string]any{"ok": false, "error": "overlay unavailable"}}}, "PAIR-123")
+	err := ShowPairingCode(context.Background(), mocks.CommandSender{Player: &fakePlayer{result: map[string]any{"ok": false, "error": "overlay unavailable"}}}, "PAIR-123")
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "rejected request")
 }
@@ -71,7 +61,7 @@ func TestShowPairingCode_AcceptsMessageWrappedApplicationOK(t *testing.T) {
 		"message": map[string]any{"ok": true},
 	}
 
-	err := ShowPairingCode(context.Background(), mocks.CommandSender{CDP: &fakeCDP{result: result}}, "PAIR-123")
+	err := ShowPairingCode(context.Background(), mocks.CommandSender{Player: &fakePlayer{result: result}}, "PAIR-123")
 
 	require.NoError(t, err)
 }
@@ -79,34 +69,34 @@ func TestShowPairingCode_AcceptsMessageWrappedApplicationOK(t *testing.T) {
 func TestMintPairingDisplayCommands_EmitPlayerContractStates(t *testing.T) {
 	tests := []struct {
 		name      string
-		send      func(*fakeCDP) error
+		send      func(*fakePlayer) error
 		wantState string
 	}{
 		{
 			name: "pairing code",
-			send: func(c *fakeCDP) error {
-				return ShowPairingCode(context.Background(), mocks.CommandSender{CDP: c}, "PAIR-123")
+			send: func(c *fakePlayer) error {
+				return ShowPairingCode(context.Background(), mocks.CommandSender{Player: c}, "PAIR-123")
 			},
 			wantState: "pairing_code",
 		},
 		{
 			name: "request received",
-			send: func(c *fakeCDP) error {
-				return ShowRequestReceived(context.Background(), mocks.CommandSender{CDP: c}, "Chrome")
+			send: func(c *fakePlayer) error {
+				return ShowRequestReceived(context.Background(), mocks.CommandSender{Player: c}, "Chrome")
 			},
 			wantState: "request_received",
 		},
 		{
 			name: "creating token",
-			send: func(c *fakeCDP) error {
-				return ShowCreatingToken(context.Background(), mocks.CommandSender{CDP: c}, "Chrome")
+			send: func(c *fakePlayer) error {
+				return ShowCreatingToken(context.Background(), mocks.CommandSender{Player: c}, "Chrome")
 			},
 			wantState: "creating_token",
 		},
 		{
 			name: "hidden",
-			send: func(c *fakeCDP) error {
-				return ShowDefaultDisplay(context.Background(), mocks.CommandSender{CDP: c})
+			send: func(c *fakePlayer) error {
+				return ShowDefaultDisplay(context.Background(), mocks.CommandSender{Player: c})
 			},
 			wantState: "hidden",
 		},
@@ -114,78 +104,46 @@ func TestMintPairingDisplayCommands_EmitPlayerContractStates(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			cdpClient := &fakeCDP{result: runtimeEvaluateStringResult(`{"ok":true}`)}
+			playerFake := &fakePlayer{result: map[string]any{"message": map[string]any{"ok": true}}}
 
-			require.NoError(t, tt.send(cdpClient))
+			require.NoError(t, tt.send(playerFake))
 
-			request := requireMintPairingDisplayRequest(t, cdpClient.params)
+			request := requireMintPairingDisplayRequest(t, playerFake.payload)
 			assert.Equal(t, tt.wantState, request["state"])
 		})
 	}
 }
 
-type fakeCDP struct {
-	result any
-	err    error
-	params map[string]interface{}
+type fakePlayer struct {
+	result  any
+	err     error
+	payload string
 }
 
-func (f *fakeCDP) Init(context.Context) error { return nil }
+func (f *fakePlayer) Ready() bool { return true }
 
-func (f *fakeCDP) Start(context.Context, func()) {}
-
-func (f *fakeCDP) Send(string, map[string]interface{}) (interface{}, error) {
-	return nil, nil
-}
-
-func (f *fakeCDP) NoLogSend(method string, params map[string]interface{}) (interface{}, error) {
-	if method != mocks.METHOD_EVALUATE {
-		return nil, errors.New("unexpected method")
+func (f *fakePlayer) Send(payload string) (interface{}, error) {
+	if !strings.Contains(payload, `"command":"mintPairingDisplay"`) {
+		return nil, errors.New("unexpected command")
 	}
-	expression, _ := params["expression"].(string)
-	if !strings.Contains(expression, `"command":"mintPairingDisplay"`) {
-		return nil, errors.New("unexpected expression")
-	}
-	if params["returnByValue"] != true {
-		return nil, errors.New("missing returnByValue")
-	}
-	f.params = params
+	f.payload = payload
 	if f.err != nil {
 		return nil, f.err
 	}
 	return f.result, nil
 }
 
-func (f *fakeCDP) PageNavigationURL(context.Context) (string, error) { return "", nil }
-func (f *fakeCDP) Close()                                            {}
-func (f *fakeCDP) Initialized() bool                                 { return true }
+var _ mocks.Player = (*fakePlayer)(nil)
 
-var _ mocks.CDP = (*fakeCDP)(nil)
-
-func runtimeEvaluateStringResult(value string) map[string]any {
-	return map[string]any{
-		"result": map[string]any{
-			"result": map[string]any{
-				"type":  "string",
-				"value": value,
-			},
-		},
-	}
-}
-
-func requireMintPairingDisplayRequest(t *testing.T, params map[string]interface{}) map[string]any {
+func requireMintPairingDisplayRequest(t *testing.T, payload string) map[string]any {
 	t.Helper()
 
-	expression, _ := params["expression"].(string)
-	raw := strings.TrimPrefix(expression, "window.handleCDPRequest(")
-	raw = strings.TrimSuffix(raw, ")")
-
-	var payload struct {
+	var command struct {
 		Command string         `json:"command"`
 		Request map[string]any `json:"request"`
 	}
-	require.NoError(t, json.Unmarshal([]byte(raw), &payload))
-	require.Equal(t, "mintPairingDisplay", payload.Command)
-	require.NotNil(t, payload.Request)
-	return payload.Request
+	require.NoError(t, json.Unmarshal([]byte(payload), &command))
+	require.Equal(t, "mintPairingDisplay", command.Command)
+	require.NotNil(t, command.Request)
+	return command.Request
 }

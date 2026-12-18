@@ -1,7 +1,4 @@
 {
-  "cdp": {
-    "endpoint": "localhost"
-  },
   "relayer": {
     "endpoint": "wss://example.com/ws",
     "apiKey": "YOUR_RELAYER_API_KEY"

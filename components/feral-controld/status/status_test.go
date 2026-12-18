@@ -76,7 +76,7 @@ func (f *fakeWS) SendAll(payload any) error {
 
 func (f *fakeWS) Close() {}
 
-// The poller consumes controller DTOs, not CDP. Literal legacy reply bodies
+// The poller consumes controller DTOs, not browser replies. Literal legacy reply bodies
 // below retain the external notification/annotation regression coverage.
 type fakePlayer struct {
 	calls int

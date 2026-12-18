@@ -67,8 +67,8 @@ func TestRefresher_SoftRefresh_ReconcilesWithoutAttestingOnAcceptance(t *testing
 		Return(createMockPlayerStatus(string(commands.CMD_DISPLAY_PLAYLIST), &playlistURL, nil), nil).
 		AnyTimes()
 	ts.mockDP1.EXPECT().FetchPlaylist(ts.ctx, playlistURL).Return(playlist, json.RawMessage(nil), nil).AnyTimes()
-	ts.mockCDP.EXPECT().Send(mocks.METHOD_EVALUATE, gomock.Any()).DoAndReturn(func(_ string, params map[string]any) (any, error) {
-		assert.Contains(t, params["expression"].(string), `"refresh":true`, "this pass must be a soft refresh")
+	ts.mockPlayer.EXPECT().Send(gomock.Any()).DoAndReturn(func(payload string) (any, error) {
+		assert.Contains(t, payload, `"refresh":true`, "this pass must be a soft refresh")
 		if _, stillAttested := active.Lookup("", playlistURL); stillAttested {
 			t.Error("the slot must be reconciled BEFORE the send goes out")
 		}
@@ -115,7 +115,7 @@ func TestRefresher_SoftRefresh_SameVerdictKeepsAnnotation(t *testing.T) {
 		Return(createMockPlayerStatus(string(commands.CMD_DISPLAY_PLAYLIST), &playlistURL, nil), nil).
 		AnyTimes()
 	ts.mockDP1.EXPECT().FetchPlaylist(ts.ctx, playlistURL).Return(playlist, json.RawMessage(nil), nil).AnyTimes()
-	ts.mockCDP.EXPECT().Send(mocks.METHOD_EVALUATE, gomock.Any()).Return(playerOKResponse(), nil).AnyTimes()
+	ts.mockPlayer.EXPECT().Send(gomock.Any()).Return(playerOKResponse(), nil).AnyTimes()
 
 	ts.refresher.Start()
 	require.Eventually(t, func() bool {
@@ -184,7 +184,7 @@ func futureOnlyRefresher(t *testing.T, ts *testSetup, offlineCache *mocks.MockOf
 	t.Helper()
 	r, active := scheduledRefresher(t, ts, offlineCache)
 	// A future-only schedule is never sent by the refresher itself.
-	ts.mockCDP.EXPECT().Send(mocks.METHOD_EVALUATE, gomock.Any()).Times(0)
+	ts.mockPlayer.EXPECT().Send(gomock.Any()).Times(0)
 	return r, active
 }
 
@@ -198,13 +198,13 @@ func scheduledRefresher(t *testing.T, ts *testSetup, offlineCache *mocks.MockOff
 	ts.mockClock.EXPECT().SleepContext(gomock.Any(), gomock.Any()).DoAndReturn(
 		func(c context.Context, _ time.Duration) error { <-c.Done(); return c.Err() },
 	).AnyTimes()
-	sched := playlistschedule.New(ts.ctx, mocks.CommandSender{CDP: ts.mockCDP}, ts.mockClock, func() *time.Location { return time.UTC }, logger)
+	sched := playlistschedule.New(ts.ctx, mocks.CommandSender{Player: ts.mockPlayer}, ts.mockClock, func() *time.Location { return time.UTC }, logger)
 	t.Cleanup(sched.Stop)
 	var cache offlinecache.Service
 	if offlineCache != nil {
 		cache = offlineCache
 	}
-	r := refresher.New(ts.ctx, ts.mockDP1, ts.mockStatusPoller, mocks.CommandSender{CDP: ts.mockCDP}, nil, cache, wrapper.NewJSON(), sched, ts.mockClock, logger)
+	r := refresher.New(ts.ctx, ts.mockDP1, ts.mockStatusPoller, mocks.CommandSender{Player: ts.mockPlayer}, nil, cache, wrapper.NewJSON(), sched, ts.mockClock, logger)
 	active := &sigverify.Active{}
 	refresher.SetSignatureVerification(r, active, logger)
 	sched.SetPushObserver(func(p playlistschedule.PushPhase) {
@@ -247,7 +247,7 @@ func TestRefresher_ActiveCohortRefresh_RestagesPending(t *testing.T) {
 		Return(createMockPlayerStatus(string(commands.CMD_DISPLAY_PLAYLIST), &playlistURL, nil), nil).
 		AnyTimes()
 	ts.mockDP1.EXPECT().FetchPlaylist(ts.ctx, playlistURL).Return(v2, json.RawMessage(nil), nil).AnyTimes()
-	ts.mockCDP.EXPECT().Send(mocks.METHOD_EVALUATE, gomock.Any()).DoAndReturn(func(string, map[string]any) (any, error) {
+	ts.mockPlayer.EXPECT().Send(gomock.Any()).DoAndReturn(func(string) (any, error) {
 		select {
 		case sent <- struct{}{}:
 		default:
@@ -406,8 +406,8 @@ func TestRefresher_ForceCast_UnpublishedAcrossGenerationBump(t *testing.T) {
 		Return(createMockPlayerStatus(string(commands.CMD_DISPLAY_PLAYLIST), &playlistURL, nil), nil).
 		AnyTimes()
 	ts.mockDP1.EXPECT().FetchPlaylist(ts.ctx, playlistURL).Return(v2, json.RawMessage(nil), nil).AnyTimes()
-	ts.mockCDP.EXPECT().Send(mocks.METHOD_EVALUATE, gomock.Any()).DoAndReturn(func(_ string, params map[string]any) (any, error) {
-		assert.Contains(t, params["expression"].(string), `"now_display"`, "cold-cache reconstruction is a force display")
+	ts.mockPlayer.EXPECT().Send(gomock.Any()).DoAndReturn(func(payload string) (any, error) {
+		assert.Contains(t, payload, `"now_display"`, "cold-cache reconstruction is a force display")
 		gen++ // the page reloads while the send is in flight
 		select {
 		case sent <- struct{}{}:
@@ -455,12 +455,12 @@ func TestRefresher_InlineDynamicUsesRetainedVerifiedSource(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 
-	mockCDP := mocks.NewMockCDP(ctrl)
+	mockPlayer := mocks.NewMockPlayer(ctrl)
 	mockStatusPoller := mocks.NewMockStatusPoller(ctrl)
 	mockDP1 := mocks.NewMockDP1(ctrl)
 	stubPassthroughCastPlan(mockDP1)
 	mockClock := mocks.NewMockClock(ctrl)
-	mockCDP.EXPECT().Initialized().Return(true).AnyTimes()
+	mockPlayer.EXPECT().Ready().Return(true).AnyTimes()
 	mockTicker := mocks.NewMockTicker(ctrl)
 	mockTicker.EXPECT().C().Return(make(chan time.Time, 1)).AnyTimes()
 	mockTicker.EXPECT().Stop().AnyTimes()
@@ -468,7 +468,7 @@ func TestRefresher_InlineDynamicUsesRetainedVerifiedSource(t *testing.T) {
 	mockClock.EXPECT().SleepContext(gomock.Any(), gomock.Any()).Return(nil).AnyTimes()
 
 	sched := &fakePlaylistScheduler{}
-	r := refresher.New(ctx, mockDP1, mockStatusPoller, mocks.CommandSender{CDP: mockCDP}, nil, nil, wrapper.NewJSON(), sched, mockClock, logger)
+	r := refresher.New(ctx, mockDP1, mockStatusPoller, mocks.CommandSender{Player: mockPlayer}, nil, nil, wrapper.NewJSON(), sched, mockClock, logger)
 	active := &sigverify.Active{}
 	refresher.SetSignatureVerification(r, active, logger)
 
@@ -498,10 +498,10 @@ func TestRefresher_InlineDynamicUsesRetainedVerifiedSource(t *testing.T) {
 			return &out, nil
 		}).AnyTimes()
 
-	// The refreshed document reaches CDP.
+	// The refreshed document reaches the player.
 	pushed := make(chan struct{}, 1)
-	mockCDP.EXPECT().Send(mocks.METHOD_EVALUATE, gomock.Any()).
-		DoAndReturn(func(string, map[string]interface{}) (interface{}, error) {
+	mockPlayer.EXPECT().Send(gomock.Any()).
+		DoAndReturn(func(string) (interface{}, error) {
 			select {
 			case pushed <- struct{}{}:
 			default:

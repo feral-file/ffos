@@ -48,8 +48,8 @@ const startupForceCastEscalationThreshold = 3
 // instant the streak's justification goes away — a success, or a
 // NON-rejection response breaking the streak (record is the single place
 // both happen, so the two can never drift apart). Without the symmetric
-// clear, an unrelated later error (e.g. errCDPNotReady while Chromium
-// restarts) would reset the streak counter but leave forceCast latched, and
+// clear, an unrelated later error (e.g. errPlayerNotReady while the
+// player restarts) would reset the streak counter but leave forceCast latched, and
 // the next attempt would force a visible now_display restart long after the
 // rejection streak that justified it ended.
 type startupEscalation struct {
@@ -71,7 +71,7 @@ func (e *startupEscalation) record(err error) {
 			e.forceCast = true
 		}
 	default:
-		// Any other response — including errCDPNotReady — is not a
+		// Any other response — including errPlayerNotReady — is not a
 		// rejection and breaks the streak. The escalation's sole
 		// justification (a live rejection streak) is gone, so forceCast
 		// clears with it: the next attempt gets the normal soft-refresh
@@ -81,13 +81,14 @@ func (e *startupEscalation) record(err error) {
 	}
 }
 
-// errCDPNotReady marks a refresh pass skipped because CDP is not connected. On a
-// headless boot (no monitor) Chromium never starts, so CDP can stay absent for
-// hours; that is an expected state, not a failure, and must not surface as
+// errPlayerNotReady marks a refresh pass skipped because the native player is
+// not ready (no connection, or no valid snapshot yet). The player can stay
+// unavailable for a long time (still starting, restarting, or not installed);
+// that is an expected state, not a failure, and must not surface as
 // Error-level log spam every retry interval.
-var errCDPNotReady = errors.New("CDP not connected")
+var errPlayerNotReady = errors.New("player not ready")
 
-// errPlayerRejectedRefresh marks a transport-successful CDP send that the
+// errPlayerRejectedRefresh marks a transport-successful player send that the
 // player rejected (ok:false). Distinguished from other processPlayingPlaylist
 // errors so the startup loop in background() can recognize a permanently
 // rejected soft refresh (see there) instead of only counting failures
@@ -101,13 +102,10 @@ type Refresher interface {
 	// ForceRefresh triggers an immediate refresh pass instead of waiting
 	// for the next PLAYLIST_REFRESH_INTERVAL tick. Call after any event
 	// that can invalidate offline-cache replay scope without this
-	// background loop noticing right away — currently only a kiosk/CDP
-	// reconnect (see cdp.CDP's onConnect hook in main.go):
-	// Fetch-interception scope does not survive a Chromium restart
-	// (plain restart or OOM-recovery), so a playlist that was already
-	// scoped for offline replay before the restart would otherwise
-	// silently fall back to live network for up to
-	// PLAYLIST_REFRESH_INTERVAL. Safe to call even when a refresh is
+	// background loop noticing right away — for example a new player
+	// instance (main.go's replay-scope-resync reconciler): a playlist that was already scoped for offline replay
+	// before a player restart would otherwise wait up to
+	// PLAYLIST_REFRESH_INTERVAL for its scope to be synced again. Safe to call even when a refresh is
 	// already pending or the loop has not started yet (a no-op in the
 	// latter case, mirroring Stop's nil-cancel guard).
 	ForceRefresh()
@@ -503,7 +501,7 @@ func (r *refresher) background(done <-chan struct{}) {
 			// forceCast stays false despite the "ForceRefresh" name: the two
 			// "force" notions are unrelated. ForceRefresh only means "run a
 			// pass now instead of waiting for the ticker" (replay-scope
-			// resync after a CDP reconnect or a cache change), whereas
+			// resync after a player restart or a cache change), whereas
 			// forceCast escalates a PERMANENTLY rejected soft refresh into a
 			// now_display push — an escalation only the startup loop above has
 			// evidence for.
@@ -549,16 +547,16 @@ func (r *refresher) Stop() {
 	r.logger.Info("Refresher stopped")
 }
 
-// logProcessFailure logs one failed refresh pass. CDP absence is the normal
-// headless/mid-reconnect state, so the periodic retry remains quiet.
+// logProcessFailure logs one failed refresh pass. An unready player is the
+// normal startup/mid-restart state, so the periodic retry remains quiet.
 func (r *refresher) logProcessFailure(err error) {
-	if errors.Is(err, errCDPNotReady) {
+	if errors.Is(err, errPlayerNotReady) {
 		return
 	}
 	r.logger.Error("Failed to process playing playlist", zap.Error(err))
 }
 
-// processPlayingPlaylist processes the playing playlist and sends it to CDP.
+// processPlayingPlaylist processes the playing playlist and re-sends it to the player.
 //
 // forceCast, when true, sends a forced now_display push unconditionally
 // instead of the normal soft refresh — used by background()'s startup loop to
@@ -574,13 +572,11 @@ func (r *refresher) processPlayingPlaylist(forceCast bool) (err error) {
 	// restrictive policy, and a slow playlist origin would become a lock-based
 	// denial path. It is still held from the projection through the player send,
 	// which is the ordering the policy contract needs.
-	// FetchPlayerStatus and the final Send both need a live CDP connection; bail
-	// out before them while it is absent so headless boots do not poll Chromium
-	// that intentionally is not running. The connection can still drop between
-	// this check and the sends, which is why logProcessFailure also matches
-	// cdp.ErrCDPConnectionNotInitialized.
+	// FetchPlayerStatus and the final Send both need a ready native player;
+	// bail out before them while it is not, so the pass is skipped quietly
+	// (see logProcessFailure) instead of failing on every interval.
 	if r.player == nil || !r.player.Ready(r.context) {
-		return errCDPNotReady
+		return errPlayerNotReady
 	}
 
 	var nativeFence *playerlink.Preconditions
@@ -599,7 +595,7 @@ func (r *refresher) processPlayingPlaylist(forceCast bool) (err error) {
 	}
 	// Revert replay's Fetch-interception scope to whatever the player
 	// actually still displays if this pass fails: the SyncPlaylist call
-	// further down commits the NEW playlist's scope before the CDP send
+	// further down commits the NEW playlist's scope before the player send
 	// runs, so a failure there leaves scope pointed at a playlist the kiosk
 	// never actually switched to while it is still genuinely showing the
 	// old one — see resyncKioskReplayScopeToCurrentDisplay's doc.
@@ -607,7 +603,7 @@ func (r *refresher) processPlayingPlaylist(forceCast bool) (err error) {
 	// Keyed on the named return alone, which is enough because a player
 	// rejection (ok:false) is itself turned into an error below rather than
 	// reported as success — see the send closure. An earlier revision also
-	// inspected the raw CDP result here to tell "never attempted a send"
+	// inspected the raw player result here to tell "never attempted a send"
 	// apart from "sent but rejected"; folding the rejection into the error
 	// makes that distinction unnecessary.
 	//
@@ -632,7 +628,7 @@ func (r *refresher) processPlayingPlaylist(forceCast bool) (err error) {
 	legacySchedulerSource := !schedulerSource.IsZero() && schedulerSource.ContentContext == ""
 
 	// staticInline is the "inline playlist with nothing dynamic to
-	// re-resolve" case. It never needs a CDP re-send (the playlist cannot
+	// re-resolve" case. It never needs a player re-send (the playlist cannot
 	// have changed), but it DOES still need the replay-scope sync below: a
 	// background downloadPlaylistItem/downloadPlaylist can finish, or a
 	// cache can be cleared, while this exact static playlist keeps looping
@@ -728,7 +724,7 @@ func (r *refresher) processPlayingPlaylist(forceCast bool) (err error) {
 			}
 			// Static inline player status only contains the filtered active set and
 			// no refreshable source identity, so it cannot rebuild future items.
-			r.logger.Debug("Playlist has no dynamic queries, skipping CDP resend")
+			r.logger.Debug("Playlist has no dynamic queries, skipping player resend")
 			contextUnknown = playerStatus.ContentContext == ""
 			// Defensive, not load-bearing: see resolveDisplayedPlaylist's own
 			// static branch below, which this is the third occurrence of the
@@ -922,7 +918,7 @@ func (r *refresher) processPlayingPlaylist(forceCast bool) (err error) {
 	refreshVerdict := playlist.Verification
 	refreshPlaylistID := playlist.ID
 
-	// Send playlist to CDP
+	// Send the playlist to the player
 	args := map[string]interface{}{
 		"dp1_call":       playlist,
 		"refresh":        true,
@@ -964,8 +960,8 @@ func (r *refresher) processPlayingPlaylist(forceCast bool) (err error) {
 			if len(playlist.Items) == 0 {
 				if retireBlockedCurrent {
 					command.Arguments["dp1_call"] = playlist
-					result, sendCDPErr := r.sendPlayerCommand(command, nativeFence)
-					sendErr = sendCDPErr
+					result, callErr := r.sendPlayerCommand(command, nativeFence)
+					sendErr = callErr
 					if sendErr == nil && !playerresponse.OK(result) {
 						sendErr = errPlayerRejectedRefresh
 					}
@@ -1037,8 +1033,8 @@ func (r *refresher) processPlayingPlaylist(forceCast bool) (err error) {
 			}
 		}
 		generationBefore := r.currentGeneration()
-		result, sendCDPErr := r.sendPlayerCommand(command, nativeFence)
-		sendErr = sendCDPErr
+		result, callErr := r.sendPlayerCommand(command, nativeFence)
+		sendErr = callErr
 		// Transport success with ok:false (or a malformed body) must still
 		// fail the refresh pass: otherwise the startup loop treats the reject
 		// as initial success and drops from 5s retries to the 5m ticker while
@@ -1159,7 +1155,7 @@ func (r *refresher) refreshStaticInline(playlist *dp1.Playlist, rawContext strin
 	}
 
 	if r.player == nil || !r.player.Ready(r.context) {
-		return errCDPNotReady
+		return errPlayerNotReady
 	}
 	command := commands.Command{
 		Type:     commands.CMD_DISPLAY_PLAYLIST,
@@ -1190,9 +1186,9 @@ func (r *refresher) refreshStaticInline(playlist *dp1.Playlist, rawContext strin
 			defer r.kioskReplay.UnlockPlayback()
 			r.syncReplayScopeLocked(&out)
 		}
-		result, sendCDPErr := r.sendPlayerCommand(command, fences...)
-		if sendCDPErr != nil {
-			sendErr = sendCDPErr
+		result, callErr := r.sendPlayerCommand(command, fences...)
+		if callErr != nil {
+			sendErr = callErr
 			return
 		}
 		if !playerresponse.OK(result) {
@@ -1417,7 +1413,7 @@ func playlistForReplayScope(playerStatus *status.PlayerStatus, resolved *dp1.Pla
 
 // syncReplayScopeLocked points offline-cache replay at playlist's items and
 // announces the change. Callers MUST already hold the playback coordinator
-// (KioskReplay.LockPlayback) and keep holding it across whatever CDP send
+// (KioskReplay.LockPlayback) and keep holding it across whatever player send
 // follows, so this pass's scope commit and send cannot interleave with a
 // concurrent displayPlaylist's own pair — see that lock's doc. Kept
 // lock-free itself so the two call sites keep their LockPlayback/defer
@@ -2254,7 +2250,7 @@ func (r *refresher) loadCachedPlaylistForURL(url string, currentlyDisplayed func
 // sendPlayerCommand dispatches resolved refresh intent through the native adapter.
 func (r *refresher) sendPlayerCommand(command commands.Command, fences ...*playerlink.Preconditions) (interface{}, error) {
 	if r.player == nil {
-		return nil, errCDPNotReady
+		return nil, errPlayerNotReady
 	}
 	ctx := r.context
 	if len(fences) > 0 && fences[0] != nil {

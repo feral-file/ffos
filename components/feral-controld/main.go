@@ -150,18 +150,18 @@ type app struct {
 	// can inject an ordering spy.
 	Provisioning provisioningRunner
 	// SetupUI is the on-screen setup-narration surface driven by the provisioning
-	// domain. run() re-pushes its last state (Resync) when CDP (re)connects so a
-	// late-loading player catches up. Nil in the test app.
+	// domain. It re-pushes its last state (Resync) on the first snapshot of
+	// every native player connection, so a restarted player catches up. Nil in
+	// the test app.
 	SetupUI      *setupui.Service
 	nativePlayer *playerlink.Client
 	kioskUA      *kioskUserAgent
-	// Session is the cross-cutting page-generation/readiness/navigation
-	// authority (design doc §2). run() bumps its generation on every CDP
-	// (re)connect (Session.OnConnect); every off-lane producer that used to
-	// run its own ad-hoc CDP-reconnect resync (sleep invalidation, playlist
-	// recompute, status force-refresh, setup narration resync, connectivity
-	// re-seed) is registered as a reconciler on it instead, at composition
-	// time in initializeApp. Nil in the test app.
+	// Session watches the native player and bumps its generation whenever a
+	// new player instance appears; the off-lane producers that must restore
+	// device intent after a player restart (sleep invalidation, content
+	// policy, status force-refresh, pairing, idle default, replay-scope
+	// resync) are registered on it as reconcilers at composition time in
+	// initializeApp. Nil in the test app.
 	Session *playerlink.Reconciler
 }
 
@@ -379,12 +379,12 @@ func (app *app) run(ctx context.Context, conf *config.Config) error {
 	}
 
 	// P2.5 startup ordering: the local recovery + setup surfaces (hub + mDNS, then
-	// the provisioning domain) come up BEFORE the relayer/CDP init below and never
+	// the provisioning domain) come up BEFORE the relayer init below and never
 	// wait on them. The relayer connection is a best-effort, never-fatal step (see
 	// the gate further down); bringing the LAN hub and the SoftAP setup path up
 	// first means a device that cannot reach the relayer at all can still be
 	// recovered over the LAN and can still raise its setup AP. Nothing here depends
-	// on the relayer or CDP being up.
+	// on the relayer or the player being up.
 
 	// Start Hub if enabled. The hub listener stays bound unconditionally (it is
 	// the BLE-replacement LAN recovery channel), while mDNS *discoverability* is
@@ -423,7 +423,7 @@ func (app *app) run(ctx context.Context, conf *config.Config) error {
 
 	// Start the provisioning (setup-AP) domain. controld owns device setup, so the
 	// machine runs its own supervised event loop; its startup cannot be aborted by
-	// a relayer or CDP failure below (both come after this point). app.Provisioning
+	// a relayer failure below (both come after this point). app.Provisioning
 	// is nil in the test app; guard for it.
 	if app.Provisioning != nil {
 		app.Logger.Info("Starting provisioning domain")
@@ -711,37 +711,18 @@ func statusForceRefreshReconciler(poller status.Poller) func(context.Context) {
 // replayScopeResyncReconciler re-applies offline-cache replay's
 // Fetch-interception SCOPE after a page generation change.
 //
-// This is the half of the reconnect resync that cannot run inline on the CDP
-// connect callback next to AttachOnReconnect. AttachOnReconnect resets scope
-// (a new top-level socket starts with Fetch disabled — see replayer.attachRoot)
-// and, only with no internet, re-arms the scope remembered from the last
-// successful sync as a pass-through-on-miss head start
-// (offlinecache/replayscope.go); the scope
-// for what is actually on screen still needs something to call SyncPlaylist.
-// ForceRefresh is that something, but the pass it triggers resolves what is
-// playing via statusPoller.FetchPlayerStatus, which evaluates
-// window.handleCDPRequest in the page. Fired inline at connect time that
-// evaluate hits a document that has not hydrated yet, so the pass returns the
-// status error BEFORE reaching syncReplayScopeLocked and the scope is never
-// restored — leaving replay off until the next periodic pass up to
-// PLAYLIST_REFRESH_INTERVAL later, which is exactly the OOM-restart window
-// the resync exists to close. As a reconciler it runs once the new document
-// has installed its command handler, so the status fetch can actually answer.
+// A restarted player instance starts without the cached-bundle scope controld
+// last synced, so the scope for what is actually on screen needs something to
+// call SyncPlaylist. ForceRefresh is that something: the pass it triggers
+// resolves what is playing via statusPoller.FetchPlayerStatus (a native
+// player snapshot) and re-syncs the scope, instead of leaving it to the next
+// periodic pass up to PLAYLIST_REFRESH_INTERVAL later.
 //
-// Nothing is lost by deferring it: between attach and handler-ready scope is
-// off (or, with no internet, only the remembered scope is armed) either way,
-// so the window is the same regardless of when this runs.
-//
-// Known residual, deliberately accepted: the generation-ready worker gates on
-// StageHandler, which proves window.handleCDPRequest is INSTALLED, not that
-// the player has restored playback. If hydration installs the handler before
-// the player restores its last playlist, FetchPlayerStatus answers with
-// Command != displayPlaylist and the pass returns nil without syncing scope
+// Known residual, deliberately accepted: if the new instance has not restored
+// its last playlist yet, FetchPlayerStatus answers with Command !=
+// displayPlaylist and the pass returns nil without syncing scope
 // (refresher.go's "Player command is not display any playlist" branch),
-// leaving the resync to the periodic ticker. There is no "playback restored"
-// stage to wait on, so this is as tight as the current primitives allow — and
-// still strictly better than firing inline at connect, where the status fetch
-// could not answer at all.
+// leaving the resync to the periodic ticker.
 func replayScopeResyncReconciler(refresher playlist_refresher.Refresher) func(context.Context) {
 	return func(context.Context) {
 		refresher.ForceRefresh()
@@ -798,14 +779,14 @@ func contentPolicyReconciler(handler commandrouter.Handler, store *contentpolicy
 // reached a freshly started player.
 //
 // Needed because the refresher does not wait for this reconciler: it sends as
-// soon as CDP reports initialized, so a restarted player can render a refresh
+// soon as the player reports ready, so a restarted player can render a refresh
 // under ITS defaults before the owner's policy lands, and nothing re-sends
 // afterwards. A persisted showMatureContent:true then visibly fails until the
 // next periodic pass or display.
 //
 // Deliberately conditional on the policy being non-default. An unconditional
 // force here would put a soft artwork refresh on EVERY generation bump — every
-// CDP connect, every recovery navigation, every stamp mismatch — which is
+// new player instance — which is
 // exactly the cost the replay-scope reconciler's guard exists to avoid. A
 // device still on defaults has nothing to correct: the player's own defaults
 // already agree.
@@ -876,7 +857,6 @@ func initializeApp(
 	webSocketDialer := wrapper.NewWebSocketDialer(d)
 
 	// Components
-	// CDP
 	// One kiosk screenshot capturer: the hub's /api/screenshot and the media
 	// health wall capture share its single flight, so they never capture at
 	// once.
@@ -934,7 +914,7 @@ func initializeApp(
 	controlWire.setTransports(relayerEndpoint != "")
 	notifyRelayer, notifyWS := controlWire.notificationHandles(relayer, wsHandler, logger)
 
-	// Native host status does not depend on an artist document or CDP target.
+	// Native host status does not depend on an artist document or a browser target.
 	poller := status.NewPoller(&status.NativePlayer{Source: nativePlayer}, notifyRelayer, notifyWS, deviceStatus, ddcPanel, json, logger)
 
 	// Watchdog
@@ -979,8 +959,8 @@ func initializeApp(
 	dp1 := dp1.New(dp1Client, json, io, logger, debug, sigVerifyEnabled)
 	wireHostLimits(dp1)
 
-	// displayAt scheduler: filters playlists with displayAt items before CDP
-	// and advances them on timer / wake / CDP reconnect. Durable state stores
+	// displayAt scheduler: filters playlists with displayAt items before they
+	// reach the player and advances them on timer / wake. Durable state stores
 	// only the refreshable source identity; after a controld-only restart the
 	// source must be fetched again before scheduled cutovers resume.
 	playlistScheduler := playlistschedule.NewWithStore(context, nativeCommands, clock, nil,
@@ -993,13 +973,11 @@ func initializeApp(
 	// cannot spell out the context.Context parameter type it needs.
 	devicectl.SetOnAwake(executor, onAwakeHook(playlistScheduler, executor, logger), logger)
 
-	// Session is the cross-cutting page-generation/readiness/navigation
-	// authority (design doc §2): page generation (three sources — CDP
-	// connect, a session-executed navigation, a status-poller stamp
-	// mismatch), the per-generation readiness barrier, screen-overlay
-	// coordination, and the navigate-to-entry recovery primitive. Off-lane
-	// producers (setupui, mediator connectivity, mintpairing, commandrouter)
-	// are wired to it below, once their own components exist. The asleep
+	// Session watches the native player (playerlink) and bumps its generation
+	// on every new player instance; the reconcilers registered on it below
+	// restore device intent after a player restart. Off-lane producers
+	// (setupui, mediator connectivity, mintpairing, commandrouter) are wired
+	// to it below, once their own components exist. The asleep
 	// gate is devicectl's four-value sleep tracker (design doc §7): built
 	// AFTER executor so PlayerSleepGate can read its live tracker state.
 	session := &playerlink.Reconciler{Source: nativePlayer, Logger: logger}
@@ -1597,17 +1575,17 @@ func initializeApp(
 	commandrouter.SetOverlaySource(rawCmdHandler, buildOverlaySource, logger)
 	// One narration surface for the whole process: the executor's controld-owned
 	// claim / factory-reset / OTA-failure narration shares this exact instance with
-	// the provisioning domain below, so the single on-connect Resync() wired into
-	// CDP.Start re-pushes every narration state (not just provisioning's) when
-	// Chromium reconnects mid-setup.
+	// the provisioning domain below, so the single Resync() on each new player
+	// connection (setupui.Service.Run) re-pushes every narration state (not
+	// just provisioning's) when the player restarts mid-setup.
 	executor.SetSetupUI(setupNarrator)
 
 	// Wire every off-lane producer to the session (design doc §4), now that
 	// they all exist. Registration ORDER is the reconciler execution order on
-	// every generation-ready: sleep invalidate+poke, content policy, playlist
-	// recompute, status force-refresh, setup-narration resync, offline-cache
-	// replay-scope resync, boot-recovery retry, connectivity — replacing the
-	// five ad-hoc CDP-reconnect spawns run() used to do inline.
+	// every new player instance, after broken-sources (registered above):
+	// sleep invalidate+poke, content policy, media
+	// health cursor, status force-refresh, pairing, idle default, offline-cache
+	// replay-scope resync.
 	session.RegisterReconciler("sleep-invalidate", sleepInvalidateReconciler(executor, logger))
 	// Content policy MUST reconcile before playlist-recompute. A freshly
 	// initialized player starts on default policy, so a recompute that
@@ -1651,8 +1629,8 @@ func initializeApp(
 	// optimization: ForceRefresh signals a full processPlayingPlaylist pass,
 	// which re-resolves the playlist over the network and re-sends
 	// displayPlaylist with refresh:true. Registering it unguarded would add a
-	// soft artwork refresh on EVERY generation bump (CDP connect, every
-	// recovery navigation, every stamp mismatch) to devices running the
+	// soft artwork refresh on EVERY generation bump (every new player
+	// instance) to devices running the
 	// default config with the offline cache off — breaking the
 	// "feature off behaves exactly as before" contract the Bootstrap call
 	// above depends on. With the cache off, the periodic ticker stays the
@@ -1663,11 +1641,6 @@ func initializeApp(
 	if offlineCache != nil {
 		session.RegisterReconciler("replay-scope-resync", replayScopeResyncReconciler(playlistRefresher))
 	}
-	// Boot recovery's generation-bump accelerator (design doc §5.1): a new
-	// generation (CDP reconnect, a recovery navigation, a stamp-mismatch
-	// bump) is a signal the page or player state likely changed, so a
-	// Deferred round re-enters early instead of waiting out its backoff
-	// timer (which stays the PRIMARY trigger either way).
 	// Native setup narration survives artwork navigation. Keep this suppression
 	// while the remaining legacy recovery consumers are migrated; it must not
 	// cause a page navigation to compete with device-owned setup.
@@ -1675,7 +1648,7 @@ func initializeApp(
 	// request-received) is an overlay owner too, for the same reason. It also
 	// parks its own display sends while a recovery navigation is pending,
 	// mirroring setupui's park discipline above.
-	// Host connectivity is independent of CDP/page generations and reconnects
+	// Host connectivity is independent of player generations and reconnects
 	// with the native process. Remaining legacy consumers are migrated separately.
 	sources := &playerlink.ArtworkSources{BundleRoot: offlinecache.OptionsFromConfig(offlineCacheConfig).RootDir}
 	if uaPolicy != nil {
@@ -1685,8 +1658,8 @@ func initializeApp(
 	}
 	nativePlayer.Sources = sources
 	// Generation re-check seams (§4): a moved generation across an
-	// in-flight setSleepMode send or CDP command reply means the ack may not
-	// describe the current document.
+	// in-flight setSleepMode send or player command reply means the ack may
+	// not describe the current player instance.
 	devicectl.SetSessionGeneration(executor, session.Generation, logger)
 	commandrouter.SetSessionGeneration(rawCmdHandler, session.Generation, logger)
 	// Status-poller stamp carrier (§2.1 source 3): every checkStatus
