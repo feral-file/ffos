@@ -1009,19 +1009,20 @@ func (r *refresher) processPlayingPlaylist(forceCast bool) (err error) {
 		// player may show the new document, and the status poller could
 		// match the previous one by URL before the reply is processed. A
 		// force-display clears outright and re-publishes below; a soft refresh
-		// keeps the cast's identity on the host and is bound after the reply
-		// (Active.BeginSoft/FinishSoft); a verdict-less push clears. A failed
-		// send leaves the slot in that state: an omission.
-		var softPrior sigverify.Attestation
-		softAttested := false
+		// withdraws a changed verdict and never re-binds one
+		// (Active.ReconcileSoft); a verdict-less push clears. A failed send
+		// leaves the slot in that state: an omission.
 		if r.activeVerdict != nil {
 			switch {
 			case refreshVerdict == nil || effectiveForceCast:
 				r.activeVerdict.Clear()
 			default:
-				softPrior, softAttested = r.activeVerdict.BeginSoft(refreshVerdict.Status)
+				r.activeVerdict.ReconcileSoft(refreshVerdict.Status)
 			}
 		}
+		// Decided before the send: the host decides at least as late, so a
+		// cohort due here is due there too.
+		futureOnly := playlist != nil && !dp1.AnyDue(playlist.Items, time.Now(), sleepschedule.LocalTimezone())
 		generationBefore := r.currentGeneration()
 		result, callErr := r.sendPlayerCommand(command, nativeFence)
 		sendErr = callErr
@@ -1039,8 +1040,8 @@ func (r *refresher) processPlayingPlaylist(forceCast bool) (err error) {
 		// and cutovers. A force-display (now_display) replaces the artwork at
 		// once, so its verdict is published outright; a verdict-less push
 		// (the cached-copy fallback) CLEARS the slot rather than leaving a
-		// previous verdict standing for the same URL. A SOFT refresh binds
-		// its verdict at the reply's generation (Active.FinishSoft).
+		// previous verdict standing for the same URL. A SOFT refresh was
+		// reconciled before the send and is never bound after it.
 		if sendErr == nil && r.activeVerdict != nil {
 			switch {
 			case refreshVerdict == nil:
@@ -1051,13 +1052,14 @@ func (r *refresher) processPlayingPlaylist(forceCast bool) (err error) {
 				// the bump hook left it (cleared); the new generation's
 				// reconciliation re-pushes and publishes afresh.
 				r.logger.Info("playlist refresh: page generation changed across the send; verdict left unpublished")
+			case effectiveForceCast && futureOnly:
+				// The host keeps the outgoing work on screen and restamps it
+				// at this generation under the same id until a cohort
+				// activates: no fence tells the two documents apart.
+				r.activeVerdict.Clear()
 			case effectiveForceCast:
 				instance, generation, _ := playerresponse.Runtime(result)
 				r.activeVerdict.Set(refreshPlaylistID, schedulerSource.PlaylistURL, refreshVerdict.Status,
-					sigverify.Fence{Instance: instance, Generation: generation})
-			case softAttested:
-				instance, generation, _ := playerresponse.Runtime(result)
-				r.activeVerdict.FinishSoft(softPrior, refreshVerdict.Status,
 					sigverify.Fence{Instance: instance, Generation: generation})
 			}
 		}

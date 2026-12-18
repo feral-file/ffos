@@ -44,13 +44,12 @@ func signedFixture(t *testing.T) []byte {
 	return raw
 }
 
-// TestRefresher_SoftRefresh_BindsTheNewVerdictAtTheReplyGeneration: the host
-// applies a soft refresh (refresh:true, playback.update) under the cast's own
-// id and URL and moves what it shows onto the new generation. A changed
-// verdict is withdrawn before the send, then bound to the cast's identity at
-// the reply's generation; the outgoing occurrence (earlier generation) is not
-// attested.
-func TestRefresher_SoftRefresh_BindsTheNewVerdictAtTheReplyGeneration(t *testing.T) {
+// TestRefresher_SoftRefresh_WithdrawsAChangedVerdict: the host applies a soft
+// refresh (refresh:true, playback.update) under the cast's own id and URL, and
+// a later generation may still show the outgoing document (a deferred update
+// reselected on wake). A changed verdict is withdrawn before the send and not
+// re-bound after the accepted reply, at any generation.
+func TestRefresher_SoftRefresh_WithdrawsAChangedVerdict(t *testing.T) {
 	ts := setup(t)
 	defer ts.teardown()
 	setupBackgroundMocks(ts)
@@ -94,12 +93,10 @@ func TestRefresher_SoftRefresh_BindsTheNewVerdictAtTheReplyGeneration(t *testing
 	time.Sleep(200 * time.Millisecond)
 	ts.refresher.Stop()
 
-	_, found := active.Lookup(castAt, "", playlistURL)
-	assert.False(t, found, "the occurrence from before the refresh is not attested")
-	refreshed := sigverify.Fence{Instance: castAt.Instance, Generation: castAt.Generation + 1}
-	st, found := active.Lookup(refreshed, "", playlistURL)
-	assert.True(t, found, "the refreshed items are attested under the cast's URL")
-	assert.Equal(t, sigverify.StatusValid, st)
+	for _, gen := range []uint64{castAt.Generation, castAt.Generation + 1} {
+		_, found := active.Lookup(sigverify.Fence{Instance: castAt.Instance, Generation: gen}, "", playlistURL)
+		assert.False(t, found, "generation %d", gen)
+	}
 }
 
 // TestRefresher_SoftRefresh_SameVerdictKeepsAnnotation: when the refreshed

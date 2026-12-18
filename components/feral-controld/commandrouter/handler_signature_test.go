@@ -663,3 +663,29 @@ func TestCheckStatus_CarriesTheFencedVerdict(t *testing.T) {
 	require.NotNil(t, got)
 	assert.Equal(t, "valid", *got)
 }
+
+// TestCommandHandler_Process_FutureOnlyCast_AttestsNothing: with no cohort due,
+// the host keeps the outgoing work on screen and restamps it at the reply's
+// generation until the first cohort activates. A re-cast of the same playlist
+// shares the id, so the fence cannot tell them apart: the verdict is omitted.
+func TestCommandHandler_Process_FutureOnlyCast_AttestsNothing(t *testing.T) {
+	ts := setup(t)
+	defer ts.teardown()
+	active := wireVerification(ts)
+
+	raw := []byte(`{"dpVersion":"1.1.0","id":"later-1","title":"t","items":[{"id":"i","source":"https://example.com/a","displayAt":"2999-01-01T00:00:00Z"}]}`)
+	typed := inlineTyped("later-1")
+	future := "2999-01-01T00:00:00Z"
+	typed.Items[0].DisplayAt = &future
+	command := inlineCast(ts, raw, typed)
+	ts.mockPlayer.EXPECT().Send(gomock.Any()).Return(playerOkResponse(), nil).AnyTimes()
+	ts.mockStatusPoller.EXPECT().ForceRefresh().AnyTimes()
+
+	_, err := ts.handler.Process(ts.ctx, command)
+	require.NoError(t, err)
+
+	for gen := castAt.Generation; gen <= castAt.Generation+2; gen++ {
+		_, found := active.Lookup(sigverify.Fence{Instance: castAt.Instance, Generation: gen}, "later-1", "")
+		assert.False(t, found, "generation %d", gen)
+	}
+}

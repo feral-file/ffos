@@ -93,61 +93,21 @@ func (a *Active) Clear() {
 	a.current = slot{}
 }
 
-// Attestation is the slot's content, handed out so a soft refresh can bind
-// the new verdict to the cast's identity once the host has replied.
-type Attestation struct {
-	ID, URL string
-	Status  Status
-	At      Fence
-}
-
-// BeginSoft starts a SOFT refresh (refresh:true, the host's playback.update)
-// of the attested cast and returns that attestation. The native host keeps the
-// cast's document and replaces only its items: the playlist id and URL on
-// screen stay the cast's, not the fetched document's. When the new verdict
-// differs, the slot is cleared until the reply says where the new items
-// landed; from the moment the send lands, an occurrence of the new items
-// would otherwise match the old verdict by the cast's id. ok is false when
-// nothing was attested: a soft refresh cannot establish a first attestation
-// (controld does not know the identity the host keeps).
-func (a *Active) BeginSoft(status Status) (prior Attestation, ok bool) {
+// ReconcileSoft records a SOFT refresh (refresh:true, the host's
+// playback.update) about to be sent with verdict status. The host keeps the
+// cast's playlist id and URL across it, and its generation does not say which
+// document an occurrence shows: a deferred update, or one whose cohorts are
+// all in the future, bumps the generation while the outgoing document stays
+// selected, and any later reselection (wake, reload, policy) presents that
+// document at the new generation under the same id. A changed verdict is
+// therefore withdrawn and never re-bound by a soft refresh; an unchanged one
+// is true of either document and stands. Omission until the next force
+// display is the safe direction.
+func (a *Active) ReconcileSoft(status Status) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	if !a.current.set {
-		return Attestation{}, false
-	}
-	c := a.current
-	prior = Attestation{ID: c.id, URL: c.url, Status: c.status, At: c.at}
-	if c.status != status {
+	if a.current.set && a.current.status != status {
 		a.current = slot{}
-	}
-	return prior, true
-}
-
-// FinishSoft records a soft refresh the host accepted at the reply's fence at.
-// When the host advanced the generation, every occurrence at or after it shows
-// the refreshed items (the host moves a retained occurrence onto the refreshed
-// document at the new generation), so the new verdict is bound there under the
-// cast's identity; an older occurrence (a deferred update's outgoing work)
-// misses. When it did not, prior stands only if the verdict is unchanged.
-// A different instance means the host restarted under the send: nothing is
-// attested.
-func (a *Active) FinishSoft(prior Attestation, status Status, at Fence) {
-	a.mu.Lock()
-	defer a.mu.Unlock()
-	switch {
-	case at.Instance == "" || at.Instance != prior.At.Instance || at.Generation < prior.At.Generation:
-		a.current = slot{}
-	case at.Generation == prior.At.Generation && status == prior.Status:
-		a.current = slot{set: true, id: prior.ID, url: prior.URL, status: prior.Status, at: prior.At}
-	case at.Generation == prior.At.Generation:
-		// No bump says only that this update changed nothing on the host,
-		// not that the attested document is the one in force: a revert can
-		// cancel a deferred update and restamp the outgoing work at the
-		// attested generation. A changed verdict cannot be placed.
-		a.current = slot{}
-	default:
-		a.current = slot{set: true, id: prior.ID, url: prior.URL, status: status, at: at}
 	}
 }
 
