@@ -22,6 +22,8 @@ type fakePlayer struct {
 	playlistRef *playerlink.PlaylistRef
 	waiting     *playerlink.WaitingSource
 	schedule    json.RawMessage
+	// receipt overrides the host's reply body.
+	receipt string
 }
 
 func (f *fakePlayer) Snapshot(context.Context) (playerlink.Snapshot, error) {
@@ -35,6 +37,9 @@ func (f *fakePlayer) Call(_ context.Context, method string, params, result any, 
 		return f.err
 	}
 	data := []byte(`{"outcome":"accepted","generation":8,"revision":10,"occurrence":"new-work"}`)
+	if f.receipt != "" {
+		data = []byte(f.receipt)
+	}
 	return json.Unmarshal(data, result)
 }
 func cast() commands.Command {
@@ -320,4 +325,23 @@ func TestConditionalFallbackRefusedOverSelectedPlaylist(t *testing.T) {
 	_, err := (&Native{Player: f}).Send(context.Background(), cast())
 	require.NoError(t, err)
 	require.Equal(t, 1, f.calls)
+}
+
+// A replace the host turned into a no-op (onlyIfNoPlaylist losing a race with
+// a selection at the same generation) answers "applied" without advancing the
+// generation. It names no cast, so the reply carries no runtime to fence on.
+func TestNoOpReplaceWithholdsRuntime(t *testing.T) {
+	f := &fakePlayer{receipt: `{"outcome":"applied","generation":7,"revision":10}`}
+	cmd := cast()
+	cmd.Arguments["onlyIfNoPlaylist"] = true
+	reply, err := (&Native{Player: f}).Send(context.Background(), cmd)
+	require.NoError(t, err)
+	msg := reply.(map[string]any)["message"].(map[string]any)
+	require.Equal(t, true, msg["ok"])
+	require.NotContains(t, msg, "runtime")
+
+	f = &fakePlayer{}
+	reply, err = (&Native{Player: f}).Send(context.Background(), cast())
+	require.NoError(t, err)
+	require.Contains(t, reply.(map[string]any)["message"], "runtime", "a replace that advanced names its cast")
 }

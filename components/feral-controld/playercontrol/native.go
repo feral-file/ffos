@@ -169,10 +169,15 @@ func (h *Native) Send(ctx context.Context, command commands.Command) (interface{
 	if command.Type == commands.CMD_SET_CONTENT_POLICY {
 		return map[string]any{"message": map[string]any{"ok": true, "active": true, "contentPolicy": command.Arguments["contentPolicy"]}}, nil
 	}
-	return map[string]any{"message": map[string]any{
-		"ok": true, "outcome": receipt.Outcome,
-		"runtime": map[string]any{"instance": state.Instance, "generation": receipt.Generation, "revision": receipt.Revision, "occurrence": receipt.Occurrence},
-	}}, nil
+	reply := map[string]any{"ok": true, "outcome": receipt.Outcome}
+	// Every replace that changes anything starts a new cast, so the host
+	// advances the generation. One that did not was a no-op (onlyIfNoPlaylist
+	// lost a race with a selection under the same generation): it names no
+	// cast, and the runtime is withheld so nothing is attributed to it.
+	if method != "playback.replace" || receipt.Generation != fence.Generation {
+		reply["runtime"] = map[string]any{"instance": state.Instance, "generation": receipt.Generation, "revision": receipt.Revision, "occurrence": receipt.Occurrence}
+	}
+	return map[string]any{"message": reply}, nil
 }
 
 func castOperation(command commands.Command) (string, map[string]any, error) {
