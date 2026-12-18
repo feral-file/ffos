@@ -157,6 +157,8 @@ int main() {
     check(opened.capture->render_item({{"source",url}}).at("mimeType") == "text/html");
     check(opened.metadata.at("streams").contains(origin+"scene.bin"));
     check(read(origin+"lib.js?v=2",empty,false,false).body == bytes);
+    check(read(origin+"lib.js#t=10",empty,false,false).body == bytes);
+    check(read(origin+"lib.js?v=2#t=10",empty,false,false).body == bytes);
     check(read(url,empty,false,false).body == bytes);
     check(!read(origin+"missing.js?v=2",empty,false,false).error.empty());
     url = origin + "not-here-yet";

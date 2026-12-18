@@ -340,6 +340,9 @@ struct Pool {
       filename = named_file_path(url, origin);
       require(!filename.empty(), "bundle", "Resource outside capsule file mount");
     }
+    // A fragment never reaches a server, so the store keeps none: a work cast
+    // as clip.mp4#t=10 is stored as clip.mp4.
+    if (addressed_source(url) && url.find('#') != url.npos) url.resize(url.find('#'));
     // An IPFS path names one file whatever follows the "?", so a page may ask
     // for lib.js?v=2. The exact address still wins: it is the work's entry.
     if (addressed_source(url) && url.find('?') != url.npos &&

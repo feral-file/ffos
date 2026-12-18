@@ -200,6 +200,24 @@ void check_waiting_for_local_copies(const std::filesystem::path& directory) {
     check(p.desired()->stage == "loading" ? look() : false, "The remaining work plays when it arrives");
   }
 
+  // A work controld judged broken is passed over while another waits, as
+  // select() would pass it over.
+  {
+    int64_t now = 20000000;
+    tick(now);
+    p.command("playback.mode", {{"loop", "playlist"}});
+    stored.insert(local("ok-1"));
+    stored.insert(local("bad"));
+    stored.insert(local("ok-2"));
+    p.command("playback.replace", {{"playlist", {{"items", {item("ok-1"), item("slow"), item("bad"), item("ok-2")}}}}});
+    p.command("brokenSources.set", {{"sources", {"https://ipfs.io/ipfs/bad"}}});
+    check(look(), "The first work plays");
+    tick(now += 10000);
+    check(p.desired()->index == 1 && !look(), "The next work waits for its copy");
+    for (const auto end = now + 20000; now < end; now += 1000) { tick(now); if (p.desired()->index == 1) look(); }
+    check(p.desired()->index == 3, "A ready work goes first, and the broken one is passed over");
+  }
+
   auto refused = [&](ff::Json value) {
     auto bad = item("x");
     bad["ffLocalSource"] = std::move(value);

@@ -1486,10 +1486,13 @@ bool Playback::select_ready(bool wrap) {
   if (state_["shuffle"] == false || order.empty()) std::iota(order.begin(), order.end(), 0);
   const auto at = std::find(order.begin(), order.end(), selected_->index);
   const size_t pos = at == order.end() ? 0 : static_cast<size_t>(at - order.begin());
+  // select() below skips its own broken-work pass, so it is applied here, with
+  // its exceptions (repeat one, nothing else playable).
+  const bool pass_broken = passes_broken(items, state_);
   for (size_t n = 1; n < order.size(); ++n) {
     if (!wrap && pos + n >= order.size() && state_["loop"] == "none") return false;
     const int index = order[(pos + n) % order.size()];
-    if (exhausted_items_.contains(index) || !allowed(items[index], state_)) continue;
+    if (exhausted_items_.contains(index) || !allowed(items[index], state_) || (pass_broken && broken(items[index]))) continue;
     const auto loaded = loaded_item(items[index]).at("source").get<std::string>();
     if (virtual_cache_source(loaded) && !local_ready_(loaded)) continue;
     // The work on screen is always ready. Coming back to it would restart it.
