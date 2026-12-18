@@ -11,9 +11,7 @@ service `feral-controld` and the hostname-backed FF1 device ID. The optional
 `logStreaming.sampleRate` configures `feral-controld`, while
 `logStreaming.playerSampleRate` independently configures player sessions.
 Each value is evaluated once per log session, defaults to `1` when absent, and
-uses `0` to disable that service's remote delivery. The browser always hands
-complete player sessions to controld, so fractional values are never
-multiplied by a second client-side sampling decision.
+uses `0` to disable that service's remote delivery.
 
 A log session ends after five seconds without a record or after one minute of
 continuous records, whichever happens first. Every record carries the shared
@@ -27,15 +25,13 @@ URLs, Wi-Fi identifiers, MAC addresses, and command payloads, so they remain in
 the local journal. Message sanitization strips URL credentials/query strings
 and recognizable credential assignments before upload.
 
-The bundled player posts its already-sessionized records to
-`POST http://127.0.0.1:1111/api/logs`. The route accepts only loopback requests
-with Origin `http://127.0.0.1:8080`, validates the narrow browser payload, and
-overwrites `service`, `device_id`, and `environment` before forwarding it to
-Cloudflare. The browser session ID is replaced with a stable opaque digest, so
-browser-controlled context never enters the public stream. Trace and debug
-records remain local; remote player delivery starts at Info. The browser
-therefore owns neither trusted attribution nor public Cloudflare credentials
-and does not depend on public Cloudflare CORS configuration.
+Player records (service `player`) come from controld's `playerlog` follower,
+which reads the kiosk unit's output file (`~/.logs/chromium.log`) and emits one
+record per recognized line. A player record's `message` is a fixed component
+label (`media`, `cef.content`, `compositor`, `artwork.console`, …) and its
+`level` is mapped from the line; the line text never leaves the device, since
+it can hold artwork URLs and artwork console output. The records use the same
+sessions and upload path as controld's own, with their own sampling decision.
 
 ---
 

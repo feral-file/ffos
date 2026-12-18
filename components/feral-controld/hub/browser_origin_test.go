@@ -27,7 +27,6 @@ func TestMiddlewareRejectsBrowserOrigins(t *testing.T) {
 		{"same-device page on /api/cast", "cast", map[string]string{"Origin": "http://127.0.0.1:8080", "Sec-Fetch-Site": "same-site"}, false, http.StatusForbidden},
 		{"page on status", "status", map[string]string{"Origin": "https://example.com"}, false, http.StatusForbidden},
 		{"page on notification upgrade", "notification", map[string]string{"Origin": "https://example.com"}, false, http.StatusForbidden},
-		{"player logs keep their own check", playerLogsRoute, map[string]string{"Origin": "http://127.0.0.1:8080"}, true, http.StatusOK},
 		{"fetch-mode alone is not a browser marker", "cast", map[string]string{"Sec-Fetch-Mode": "cors"}, true, http.StatusOK},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
