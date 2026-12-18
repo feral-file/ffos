@@ -20,103 +20,12 @@
 // ff-player no longer honors.
 package ffplayerfixtures
 
-// --- refreshArtwork refusal replies -----------------------------------------
+// --- checkStatus replies (the stamp transport) ------------------------------
 //
 // Envelope: CDPRequestHandler.ts's handleCommandRequest default case
 // (ff-player src/services/cdp-handler/CDPRequestHandler.ts:157-164) wraps
 // every CanvasService.processMessage() result as
-// `{messageID, message: responseMessage}` and JSON.stringify's the whole
-// thing (line 167) as handleCDPRequest's return value. The refreshArtwork
-// command routes to CanvasService.refreshArtwork() (CanvasService.ts:650-651,
-// method body at :929-978).
-
-const (
-	// RefusalHandlerPending: no playlist handler registered yet.
-	// Source: ff-player src/services/CanvasService.ts:951-955.
-	RefusalHandlerPending = `{"messageID":"1","message":{"ok":false,"error":"No playlist handler registered yet","code":"handler_pending"}}`
-
-	// RefusalNoArtwork: nothing active to refresh.
-	// Source: ff-player src/services/CanvasService.ts:939-943.
-	RefusalNoArtwork = `{"messageID":"1","message":{"ok":false,"error":"No active artwork to refresh","code":"no_artwork"}}`
-
-	// RefusalPreviewUpdateFailed: a registered handler that could not update
-	// the preview URL.
-	// Source: ff-player src/services/CanvasService.ts:970-974.
-	RefusalPreviewUpdateFailed = `{"messageID":"1","message":{"ok":false,"error":"Playlist handler could not update preview URL","code":"preview_update_failed"}}`
-
-	// RefusalOldPlayerBareNotOK models a player build that predates this
-	// contract entirely: a bare {ok:false} with neither `error` nor `code`.
-	// Not copied from a specific ff-player source line — the whole point is
-	// that this shape is what the ABSENCE of the current
-	// error-string/code contract looks like on the wire (the shape
-	// origin/main sent before the cross-repo recovery redesign landed).
-	// playerresponse.Refusal must still recognize this as a genuine,
-	// unclassifiable refusal (code == "", ok == true), never mistake it for
-	// a non-refusal.
-	RefusalOldPlayerBareNotOK = `{"messageID":"1","message":{"ok":false}}`
-)
-
-// --- window.__ffosPlayerStatus payloads -------------------------------------
-//
-// Shape and installation: ff-player
-// src/services/cdp-handler/CDPRequestHandler.ts:57-64 —
-//
-//	(window as any).__ffosPlayerStatus = () =>
-//	  JSON.stringify({
-//	    protocol: 1,
-//	    route: window.location.pathname,
-//	    handlerRegistered: canvasService.onRefreshArtwork !== null,
-//	    hasArtwork: canvasService.hasActiveArtwork(),
-//	    bootHydration: canvasService.bootHydrationState(),
-//	  });
-//
-// bootHydration's five values are enumerated at
-// ff-player src/services/CanvasService.ts:825 (bootHydrationState doc) and
-// its implementation immediately below. One fixture per value, with
-// route/handlerRegistered/hasArtwork combinations representative of when
-// each value actually occurs in practice (not just structurally valid).
-
-const (
-	// PlayerStatusBootHydrationPending: still hydrating; handler/artwork not
-	// yet meaningful.
-	PlayerStatusBootHydrationPending = `{"protocol":1,"route":"/playlist","handlerRegistered":true,"hasArtwork":false,"bootHydration":"pending"}`
-
-	// PlayerStatusBootHydrationOK: hydration completed normally with
-	// something displayed.
-	PlayerStatusBootHydrationOK = `{"protocol":1,"route":"/playlist","handlerRegistered":true,"hasArtwork":true,"bootHydration":"ok"}`
-
-	// PlayerStatusBootHydrationHaltedCleared: a disconnect cleared the display request
-	// mid-boot; the wall is intentionally dark.
-	PlayerStatusBootHydrationHaltedCleared = `{"protocol":1,"route":"/playlist","handlerRegistered":true,"hasArtwork":false,"bootHydration":"halted_cleared"}`
-
-	// PlayerStatusBootHydrationHaltedPreserving: a sleep/error navigation
-	// interrupted hydration; the playlist is preserved and restores on
-	// wake/reboot. route reflects the sleep navigation that halted it.
-	PlayerStatusBootHydrationHaltedPreserving = `{"protocol":1,"route":"/sleep","handlerRegistered":true,"hasArtwork":true,"bootHydration":"halted_preserving"}`
-
-	// PlayerStatusBootHydrationFailed: initCastInfo threw; the page is
-	// wedged. handlerRegistered false is representative (a hydration
-	// failure this early typically means the handler never installed
-	// either), though the classifier does not depend on that combination.
-	PlayerStatusBootHydrationFailed = `{"protocol":1,"route":"/playlist","handlerRegistered":false,"hasArtwork":false,"bootHydration":"failed"}`
-
-	// PlayerStatusRouteError: the daemon-chosen error page owns the wall.
-	// bootHydration is "ok" here deliberately — the error page can be
-	// reached from a fully-hydrated state (ErrorNavigation), not only mid-boot.
-	PlayerStatusRouteError = `{"protocol":1,"route":"/error","handlerRegistered":true,"hasArtwork":true,"bootHydration":"ok"}`
-
-	// PlayerStatusProtocolMismatch models a hypothetical future protocol
-	// version this build of controld does not understand. Every field past
-	// `protocol` and `route` must be treated as undecodable — route ITSELF
-	// must still gate the error-page safety check: controld never
-	// navigates over /error, whatever the protocol says.
-	PlayerStatusProtocolMismatchRouteError = `{"protocol":2,"route":"/error","handlerRegistered":true,"hasArtwork":true,"bootHydration":"ok"}`
-)
-
-// --- checkStatus replies (the stamp transport) ------------------------------
-//
-// Envelope: same {messageID, message: ...} wrapping as the refusal replies
-// above. message shape: ff-player src/services/CanvasService.ts:700-742
+// `{messageID, message: responseMessage}`. message shape: ff-player src/services/CanvasService.ts:700-742
 // (CanvasService.getStatus(), the checkStatus command handler — dispatch at
 // :634-635); the `stamp` field's contract is documented at
 // ff-player src/models/cast_request_reply.model.ts:68-75 and

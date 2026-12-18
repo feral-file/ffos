@@ -57,8 +57,7 @@ type handler struct {
 	logger      *zap.Logger
 
 	// asleep reports whether a display request must wake the player first; see
-	// devicectl.PlayerCastWakeGate (wider than the navigation gate: a failed
-	// wake stays eligible). Read by wakeForControllerCast. nil never wakes
+	// devicectl.PlayerCastWakeGate (a failed wake stays eligible). Read by wakeForControllerCast. nil never wakes
 	// (a build wired without the sleep tracker).
 	asleep func() bool
 
@@ -1751,7 +1750,7 @@ func (h *handler) handleContentPolicy(command commands.Command) (interface{}, er
 	}
 	result, err := h.sendContentPolicy(commands.CMD_GET_CONTENT_POLICY, map[string]interface{}{})
 	if err != nil || !policyAckMatches(result, policy) {
-		return policyFailure(policyFailureCode(result, err)), nil
+		return policyFailure("contentPolicyUnavailable"), nil
 	}
 	return map[string]interface{}{"ok": true, "contentPolicy": policy, "active": true}, nil
 }
@@ -1771,7 +1770,7 @@ func (h *handler) applyContentPolicyLocked(show, strict bool) interface{} {
 	candidate := h.contentPolicy.CandidateLocked(show, strict)
 	result, err := h.sendContentPolicy(commands.CMD_SET_CONTENT_POLICY, map[string]interface{}{"contentPolicy": candidate})
 	if err != nil || !policyAckMatches(result, candidate) {
-		return policyFailure(policyFailureCode(result, err))
+		return policyFailure("contentPolicyUnavailable")
 	}
 	// The player accepted but the write may still fail. The daemon then keeps
 	// its old policy, so the player is the one out of step — and waiting for a
@@ -1867,42 +1866,6 @@ func playlistSources(playlist *dp1.Playlist) []string {
 
 func policyFailure(code string) interface{} {
 	return map[string]interface{}{"ok": false, "error": code}
-}
-
-// policyFailureCode distinguishes a missing legacy policy capability from
-// a temporarily out-of-sync player.
-//
-// sendErr is the transport outcome and is decisive: a send that never reached
-// the player says nothing about its capabilities.
-//
-// A player that predates these commands answers the unknown command with a
-// bare {"ok":false} carrying no error code and no contentPolicy — identical
-// in shape to the legacy history reply — so that shape maps to unsupported.
-// Anything else (a modern failure code, or an ok reply whose policy does not
-// match) stays contentPolicyUnavailable.
-func policyFailureCode(result interface{}, sendErr error) string {
-	if sendErr != nil {
-		return "contentPolicyUnavailable"
-	}
-	m, ok := result.(map[string]interface{})
-	if !ok {
-		return "contentPolicyUnavailable"
-	}
-	if msg, ok := m["message"].(map[string]interface{}); ok {
-		m = msg
-	}
-	if code, _ := m["error"].(string); code == "unsupported" {
-		return code
-	}
-	// Same whole-shape rule as the history reply: only an exactly bare
-	// {"ok":false} is a pre-feature player. Anything carrying its own
-	// explanation — an error, a code such as "busy", a result — is a modern,
-	// possibly retryable failure and must not be reported as a capability the
-	// device lacks.
-	if isBareLegacyFailure(m) {
-		return "unsupported"
-	}
-	return "contentPolicyUnavailable"
 }
 
 func (h *handler) sendContentPolicy(commandType commands.Type, request map[string]interface{}) (interface{}, error) {
@@ -2157,24 +2120,6 @@ func boundedRecentlyPlayedReply(response map[string]interface{}) map[string]inte
 	}
 	bounded["records"] = records
 	return map[string]interface{}{"message": bounded}
-}
-
-// isBareLegacyFailure reports whether an unwrapped reply is EXACTLY {"ok":false}
-// — no error, no code, no result field, nothing. That is the only shape a
-// pre-feature player produces for an unknown command (ff-player's command
-// switch returns a bare {ok:false}), so it is the only shape that may be read
-// as "this device lacks the capability".
-//
-// Deliberately a whole-shape check rather than a deny-list of known
-// explanatory keys: a deny-list silently mislabels the next field someone adds
-// (a "result", a "code") as a missing capability, which tells the app to hide
-// a feature the device actually has.
-func isBareLegacyFailure(message map[string]interface{}) bool {
-	if len(message) != 1 {
-		return false
-	}
-	okValue, hasOK := message["ok"].(bool)
-	return hasOK && !okValue
 }
 
 // ensureDisplayPlaylistIntent sets intent.action=now_display when the display request

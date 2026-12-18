@@ -3,26 +3,23 @@ set -euo pipefail
 
 MAX_DAYS=7
 TODAY=$(date +"%Y-%m-%d")
-LOG_CONFIG_FILE="/home/feralfile/log_paths.conf"
-NEW_LOG_ENTRY="/home/feralfile/.logs/feral-player.log|/home/feralfile/.logs/backup/feral-player"
-
-if [ ! -f "$LOG_CONFIG_FILE" ]; then
-  cat > "$LOG_CONFIG_FILE" <<'EOL'
-# Format: LOG_PATH|ROTATED_LOG_DIR
-/home/feralfile/.logs/chromium.log|/home/feralfile/.logs/backup/chromium
-/home/feralfile/.logs/controld.log|/home/feralfile/.logs/backup/controld
-/home/feralfile/.logs/sys-monitord.log|/home/feralfile/.logs/backup/sys-monitord
-/home/feralfile/.logs/watchdog.log|/home/feralfile/.logs/backup/watchdog
-/home/feralfile/.logs/feral-player.log|/home/feralfile/.logs/backup/feral-player
-/home/feralfile/.logs/log-rotation.log|/home/feralfile/.logs/backup/log-rotation
-/var/log/updaterd.log|/home/feralfile/.logs/backup/updaterd
-/var/log/auto-updaterd.log|/home/feralfile/.logs/backup/auto-updaterd
-EOL
-fi
-
-if ! grep -Fxq "$NEW_LOG_ENTRY" "$LOG_CONFIG_FILE"; then
-  printf '%s\n' "$NEW_LOG_ENTRY" >> "$LOG_CONFIG_FILE"
-fi
+# Every file a unit or script appends to without its own size bound. A log
+# missing here grows until the disk fills, so a new StandardOutput=append:
+# target (users/feralfile/systemd-services, archiso-ff1 units) belongs here.
+# The list lives in this script, not in a file on the device: a device keeps
+# no copy that a later image would have to amend.
+LOGS=(
+  "/home/feralfile/.logs/chromium.log|/home/feralfile/.logs/backup/chromium"
+  "/home/feralfile/.logs/controld.log|/home/feralfile/.logs/backup/controld"
+  "/home/feralfile/.logs/sys-monitord.log|/home/feralfile/.logs/backup/sys-monitord"
+  "/home/feralfile/.logs/watchdog.log|/home/feralfile/.logs/backup/watchdog"
+  "/home/feralfile/.logs/vmagent.log|/home/feralfile/.logs/backup/vmagent"
+  "/home/feralfile/.logs/display-restore.log|/home/feralfile/.logs/backup/display-restore"
+  "/home/feralfile/.logs/log-rotation.log|/home/feralfile/.logs/backup/log-rotation"
+  "/var/log/updaterd.log|/home/feralfile/.logs/backup/updaterd"
+  "/var/log/auto-updaterd.log|/home/feralfile/.logs/backup/auto-updaterd"
+  "/var/log/auto-recovery-updaterd.log|/home/feralfile/.logs/backup/auto-recovery-updaterd"
+)
 
 split_name() {
   local fn="$1"
@@ -69,18 +66,21 @@ cleanup_old_logs() {
 
 main() {
   echo "Log rotation start: $(date)"
-  [ -f /var/log/updaterd.log ] && sudo chown feralfile /var/log/updaterd.log
-  [ -f /var/log/auto-updaterd.log ] && sudo chown feralfile /var/log/auto-updaterd.log
-  while IFS='|' read -r LOG_PATH ROTATION_DIR || [ -n "$LOG_PATH" ]; do
-    LOG_PATH=$(echo "$LOG_PATH" | xargs)
-    ROTATION_DIR=$(echo "${ROTATION_DIR:-}" | xargs)
-
-    [[ -z "$LOG_PATH" || "$LOG_PATH" =~ ^# ]] && continue
-    [[ -z "$ROTATION_DIR" ]] && ROTATION_DIR=$(dirname "$LOG_PATH")
-
+  # Root services write these; this user unit copies and truncates them.
+  local root_log
+  for root_log in /var/log/updaterd.log /var/log/auto-updaterd.log /var/log/auto-recovery-updaterd.log; do
+    if [ -f "$root_log" ]; then sudo chown feralfile "$root_log"; fi
+  done
+  local entry LOG_PATH ROTATION_DIR
+  for entry in "${LOGS[@]}"; do
+    IFS='|' read -r LOG_PATH ROTATION_DIR <<< "$entry"
     rotate_log "$LOG_PATH" "$ROTATION_DIR"
     cleanup_old_logs "$LOG_PATH" "$ROTATION_DIR"
-  done < "$LOG_CONFIG_FILE"
+  done
+  # The retired web player's log is no longer written or listed above, so
+  # nothing else would ever prune what upgraded devices still hold, and
+  # uploadLogs would keep bundling it.
+  rm -rf /home/feralfile/.logs/feral-player.log /home/feralfile/.logs/backup/feral-player
 
   echo "Log rotation done: $(date)"
 }

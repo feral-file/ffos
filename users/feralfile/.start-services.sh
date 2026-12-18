@@ -55,9 +55,8 @@ systemctl --user start system-ready.target || echo "WARN: system-ready.target fa
 # script runs under set -e, so a failed/timed-out blocking start (player,
 # display-restore, …) aborts everything after it — and controld is the only path
 # back into WiFi/SoftAP provisioning and LAN recovery on a device that boots
-# broken, so it must already be started by then. Start it directly rather than
-# relying on chromium-ready.target to pull it in: it reconnects to the
-# player socket on its own, so it must run whether or not a display/Chromium ever comes up
+# broken, so it must already be started by then. Start it directly: it
+# reconnects to the player socket on its own, so it must run whether or not a display/Chromium ever comes up
 # (e.g. a headless boot).
 # --no-block: controld is Type=notify and can exit before READY on a bad boot
 # (e.g. relayer handshake failure on a warm reboot). A blocking start would then

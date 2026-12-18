@@ -841,7 +841,6 @@ func (c *Config) ProvisioningTuning(logger *zap.Logger) ProvisioningTuning {
 	return t
 }
 
-//go:generate mockgen -source=config.go -destination=../mocks/config.go -package=mocks -mock_names=ConfigManager=MockConfigManager
 type ConfigManager interface {
 	Load(*zap.Logger) (*Config, error)
 	Get() *Config

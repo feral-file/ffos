@@ -147,17 +147,9 @@ func registrationKey(z []byte, channelID, minterKey, epk string) ([]byte, []byte
 	return key, []byte(registrationLabel + "|" + channelID + "|" + minterKey + "|" + epk), nil
 }
 
-// SealRegistration is the owner side: encrypt res to the QR's minter key
-// under the ephemeral key epk with iv (12 bytes, never reused for an epk).
-func SealRegistration(q ControllerQR, res RegistrationResult, epk *ecdh.PrivateKey, iv []byte) ([]byte, error) {
-	pt, err := marshalJSON(res)
-	if err != nil {
-		return nil, err
-	}
-	return SealRegistrationBytes(q, pt, epk, iv)
-}
-
-// SealRegistrationBytes is SealRegistration over an exact plaintext.
+// SealRegistrationBytes is the owner side: encrypt the exact plaintext pt to
+// the QR's minter key under the ephemeral key epk with iv (12 bytes, never
+// reused for an epk).
 func SealRegistrationBytes(q ControllerQR, pt []byte, epk *ecdh.PrivateKey, iv []byte) ([]byte, error) {
 	if len(iv) != 12 {
 		return nil, errors.New("control: registration iv must be 12 bytes")

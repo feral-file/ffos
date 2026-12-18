@@ -18,7 +18,7 @@ import (
 // hangingHTTPClient's Do blocks until ctx is done, mimicking a kiosk
 // DevTools /json endpoint that accepts the TCP connection but never
 // completes the response — the scenario defaultDialTimeout's doc
-// describes for main.go's onConnect -> AttachOnReconnect call chain.
+// describes for the headless capture browser.
 type hangingHTTPClient struct{}
 
 func (hangingHTTPClient) NewRequest(method, url string, body go_io.Reader) (*go_http.Request, error) {
@@ -36,12 +36,10 @@ func (hangingHTTPClient) Post(url, contentType string, body go_io.Reader) (*go_h
 var _ wrapper.HTTPClient = hangingHTTPClient{}
 
 // TestDialPageSession_HangingEndpointUnblocksViaInternalCeiling is the
-// regression test for the reconnect-attach hang hazard: main.go's CDP
-// onConnect hook calls AttachOnReconnect (-> DialPageSession)
-// with the daemon's own long-lived lifetime context, so a kiosk DevTools
-// endpoint that never completes the /json discovery request must not
-// wedge this call (and therefore the connect-loop goroutine driving all
-// future reconnects) forever.
+// regression test for the dial hang hazard: a caller may pass a long-lived
+// context, so a DevTools endpoint that never completes the /json discovery
+// request must not wedge DialPageSession (and the worker driving it)
+// forever.
 func TestDialPageSession_HangingEndpointUnblocksViaInternalCeiling(t *testing.T) {
 	start := time.Now()
 	_, err := dialPageSessionWithTimeout(

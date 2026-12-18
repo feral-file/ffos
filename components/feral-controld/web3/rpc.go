@@ -57,11 +57,6 @@ type RPCCaller struct {
 	Client   *http.Client
 }
 
-// NewRPCCaller returns a caller to endpoint with DefaultRequestTimeout.
-func NewRPCCaller(endpoint string) *RPCCaller {
-	return &RPCCaller{Endpoint: endpoint, Client: NewHTTPClient(DefaultRequestTimeout)}
-}
-
 // ChainID returns the endpoint's eth_chainId.
 func (c *RPCCaller) ChainID(ctx context.Context) (uint64, error) {
 	n, err := c.quantity(ctx, "eth_chainId")

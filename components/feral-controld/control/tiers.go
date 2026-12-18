@@ -146,28 +146,23 @@ var commandTiers = map[string]Tier{
 	string(commands.CMD_MOUSE_DRAG_EVENT):           TierController,
 	string(commands.CMD_MOUSE_CLICK_AND_DRAG_EVENT): TierController,
 	string(commands.CMD_ZOOM_GESTURE):               TierController,
-	"cursorUpdate":                                  TierController,
 	// uploadLogs changes nothing on the device; "Send log" must work for a
 	// phone without a grant and for a device nobody owns yet.
 	string(commands.CMD_UPLOAD_LOGS): TierController,
 	// Player CastCommand names a controller may send.
 	"checkStatus":           TierController,
 	"moveToArtwork":         TierController,
-	"updateIndex":           TierController,
 	"setShuffle":            TierController,
 	"setLoop":               TierController,
 	"updateArtFraming":      TierController,
 	"updateDisplaySettings": TierController,
 	"updateDefaultDuration": TierController,
-	"refreshPlaylist":       TierController,
 
 	// --- internal: never from outside ---
 	string(commands.CMD_RESOLVE_RECENTLY_PLAYED): TierInternal,
 	string(commands.CMD_SET_MEDIA_HEALTH):        TierInternal, // refused; see commands
 	CmdEnvelope:                                  TierInternal,
-	"ping":                                       TierInternal, // controld → player liveness probe
 	"mintPairingDisplay":                         TierInternal, // controld → player mint-pairing paint
-	"setupDisplay":                               TierInternal, // controld → player setup narration paint
 }
 
 // TierOf returns cmd's tier. Unknown names are owner-only (§7.1).

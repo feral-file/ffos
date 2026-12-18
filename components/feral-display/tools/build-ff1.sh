@@ -43,7 +43,6 @@ import sys
 manifest, trial_pin = map(Path, sys.argv[1:])
 dependencies = json.loads(manifest.read_text())
 dependencies["cef"] = json.loads(trial_pin.read_text())
-dependencies.pop("chromium")
 dependencies["cefViews"] = {
     "version": dependencies["cef"]["version"].split("+chromium-")[1],
     "observedUserAgent": "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/158.0.0.0 Safari/537.36",
