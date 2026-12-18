@@ -66,7 +66,7 @@ trust and device intent. The former CDP client (`cdp`), its health reporter
 (`cdphealth`), the page session (`playersession`) and the boot page-recovery
 machine are deleted; do not reintroduce them. `mocks.MockCDP` and
 `mocks.CommandSender` remain only as a test fixture for old payload tests.
-Do not start the OOM recovery or kiosk Fetch interception loops. Old
+Do not start the kiosk Fetch interception loop. Old
 CDP-specific incident notes below describe the legacy architecture and
 isolated capture only; do not restore product dependencies.
 `playercontrol` compiles playback plan v1 before socket dispatch. Keep DP-1

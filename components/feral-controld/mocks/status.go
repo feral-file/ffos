@@ -134,15 +134,3 @@ func (mr *MockStatusPollerMockRecorder) Stop() *gomock.Call {
 	mr.mock.ctrl.T.Helper()
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "Stop", reflect.TypeOf((*MockStatusPoller)(nil).Stop))
 }
-
-// SuppressPlayerNotifications mocks base method.
-func (m *MockStatusPoller) SuppressPlayerNotifications(suppress bool) {
-	m.ctrl.T.Helper()
-	m.ctrl.Call(m, "SuppressPlayerNotifications", suppress)
-}
-
-// SuppressPlayerNotifications indicates an expected call of SuppressPlayerNotifications.
-func (mr *MockStatusPollerMockRecorder) SuppressPlayerNotifications(suppress interface{}) *gomock.Call {
-	mr.mock.ctrl.T.Helper()
-	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "SuppressPlayerNotifications", reflect.TypeOf((*MockStatusPoller)(nil).SuppressPlayerNotifications), suppress)
-}

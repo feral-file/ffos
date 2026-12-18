@@ -36,7 +36,7 @@ shellcheck scripts/verify.sh scripts/install-build-packages.sh scripts/agent-iso
 log "Checking OTA feed eligibility"
 bash scripts/test-version-info.sh
 
-log "Checking native player OOM accounting"
+log "Checking native player earlyoom preference"
 bash scripts/test-earlyoom-player.sh
 
 log "Checking owner Tailscale integration"
