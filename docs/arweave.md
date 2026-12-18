@@ -124,6 +124,26 @@ from it. This is not measured against a *live* lying gateway (none was found).
 | D9 | Defaults `turbo-gateway.com`, `arweave.net`; override with `"arweave": {"nodes": […]}`. | Fastest first as measured (§3). |
 | D10 | RSA-PSS salt length is **left to the verifier**. | The first draft pinned 32 (measured on two transactions) and refused a real one, `KCkhmQYX…`, whose salt differs; it is now a fixture. A signature is still only valid under RSASSA-PSS for the owner's key. |
 
+## 2a. Why ANS-104 uses a gateway
+
+A bundled data item is only a member of a bundle. Arweave peers know
+bundles, not items, so `ar://<item id>` carries no bundle id, offset or size
+for a peer to read. Mapping item to bundle is gateway behaviour (GraphQL
+`bundledIn`, the `x-ar-io-root-*` headers), which is why the item path still
+asks the two gateways (D4, D11).
+
+The gateway cannot forge content: the device verifies the item's id, its
+signature and its size itself (§1.1).
+
+Removing the gateway needs the playlist to carry the bundle id plus the
+item's offset and size. That is a contract owned by the playlist spec and is
+not published today (see `ar-no-gateway-report` in the plan folder of
+issue #3599).
+
+This knowingly does not meet "no gateway in FF OS" for ANS-104. The owner
+accepted it on 2026-12-18. Accepted risk: an ANS-104 `ar://` work fails if
+both gateways are down.
+
 ## 3. Measured (2026-12-16, from one Mac on a home network, not an FF1)
 
 ### Endpoints
