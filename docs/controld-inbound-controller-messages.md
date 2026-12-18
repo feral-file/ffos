@@ -899,9 +899,8 @@ non-standardized and are logged as command failures.
 Purpose: display the default playlist. Controld resolves the default
 playlist URL (`display.json`, else the built-in one, `native_default.go`) and
 sends it through the same resolution, admission and verification pipeline as
-an external cast. It does
-not clear controld's cached `displayAt` playlist because a successful player
-response does not prove that default playback replaced the current playlist.
+an external cast. With `onlyIfNoPlaylist` the host's current playback is
+kept and the reply is `ok` without a cast.
 
 Example:
 

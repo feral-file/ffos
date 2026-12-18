@@ -129,8 +129,7 @@ func (a *Active) BeginSoft(status Status) (prior Attestation, ok bool) {
 // the refreshed items (the host moves a retained occurrence onto the refreshed
 // document at the new generation), so the new verdict is bound there under the
 // cast's identity; an older occurrence (a deferred update's outgoing work)
-// misses. When it did not (identical items: the host keeps the document and its
-// signatures), the screen still shows the attested document and prior stands.
+// misses. When it did not, prior stands only if the verdict is unchanged.
 // A different instance means the host restarted under the send: nothing is
 // attested.
 func (a *Active) FinishSoft(prior Attestation, status Status, at Fence) {
@@ -139,8 +138,14 @@ func (a *Active) FinishSoft(prior Attestation, status Status, at Fence) {
 	switch {
 	case at.Instance == "" || at.Instance != prior.At.Instance || at.Generation < prior.At.Generation:
 		a.current = slot{}
-	case at.Generation == prior.At.Generation:
+	case at.Generation == prior.At.Generation && status == prior.Status:
 		a.current = slot{set: true, id: prior.ID, url: prior.URL, status: prior.Status, at: prior.At}
+	case at.Generation == prior.At.Generation:
+		// No bump says only that this update changed nothing on the host,
+		// not that the attested document is the one in force: a revert can
+		// cancel a deferred update and restamp the outgoing work at the
+		// attested generation. A changed verdict cannot be placed.
+		a.current = slot{}
 	default:
 		a.current = slot{set: true, id: prior.ID, url: prior.URL, status: status, at: at}
 	}
@@ -148,7 +153,7 @@ func (a *Active) FinishSoft(prior Attestation, status Status, at Fence) {
 
 // Lookup returns the current status when the occurrence presented at
 // (instance, presented generation) belongs to the recorded cast and id or url
-// identifies the current playlist. Pending is never consulted.
+// identifies the current playlist.
 func (a *Active) Lookup(presented Fence, id, url string) (Status, bool) {
 	a.mu.Lock()
 	defer a.mu.Unlock()

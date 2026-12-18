@@ -1433,8 +1433,15 @@ func (h *handler) Process(ctx context.Context, command commands.Command) (interf
 				return
 			}
 			switch {
+			case isSchedulePlay(command):
+				// The host only stores a schedule_play cast and runs it at a
+				// later boundary, after any number of generation bumps (cohort
+				// boundaries, soft refreshes of what is on screen), so no
+				// fence taken now can tell the stored document from the one
+				// still showing. Omit until the next display.
+				h.activeVerdict.Clear()
 			case castVerdict != nil:
-				h.activeVerdict.Set(castPlaylistID, schedulerSource.PlaylistURL, castVerdict.Status, castFence(command, result))
+				h.activeVerdict.Set(castPlaylistID, schedulerSource.PlaylistURL, castVerdict.Status, castFence(result))
 			default:
 				h.activeVerdict.Clear()
 			}
@@ -2015,19 +2022,18 @@ func (h *handler) wakeForControllerCast(ctx context.Context, commandType command
 }
 
 // castFence is the host cast an accepted displayPlaylist reply names, for the
-// active-verdict slot. A schedule_play cast is only stored by the host: it
-// executes at a later boundary, one generation on, so the document now on
-// screen (still the current generation) is not the verified one. A reply
-// without a runtime yields the zero fence, which never matches.
-func castFence(command commands.Command, result interface{}) sigverify.Fence {
+// active-verdict slot. A reply without a runtime yields the zero fence, which
+// never matches.
+func castFence(result interface{}) sigverify.Fence {
 	instance, generation, ok := playerresponse.Runtime(result)
 	if !ok {
 		return sigverify.Fence{}
 	}
-	if intent, _ := command.Arguments["intent"].(map[string]interface{}); intent != nil {
-		if action, _ := intent["action"].(string); action == "schedule_play" {
-			generation++
-		}
-	}
 	return sigverify.Fence{Instance: instance, Generation: generation}
+}
+
+func isSchedulePlay(command commands.Command) bool {
+	intent, _ := command.Arguments["intent"].(map[string]interface{})
+	action, _ := intent["action"].(string)
+	return action == "schedule_play"
 }
