@@ -139,6 +139,14 @@ func (s *Service) BrokenSources() []string {
 	if s.replayable != nil {
 		sources = slices.DeleteFunc(sources, s.replayable)
 	}
+	// A work the device reads by its address is never played from the URL a
+	// verdict was kept under, so an old gateway verdict must not skip it.
+	if s.localSource != nil {
+		sources = slices.DeleteFunc(sources, func(source string) bool {
+			_, local := s.localSource(source)
+			return local
+		})
+	}
 	return sources
 }
 
