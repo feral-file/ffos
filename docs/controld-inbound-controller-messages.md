@@ -3370,12 +3370,10 @@ policy file could not be read, the device keeps admitting content on safe
 defaults but answers `contentPolicyUnavailable` — it never presents defaults as
 the owner's saved setting.
 
-Error cases: `invalidRequest`, `unsupported` (older player),
-`contentPolicyUnavailable`. A player that predates these commands answers the
-unknown command with a bare `{"ok":false}`; controld classifies that shape as
-`unsupported`, the same way it classifies the legacy history reply. A transport
-failure, or a modern player whose acknowledged policy does not match, stays
-`contentPolicyUnavailable` — the app retries one and not the other.
+Error cases: `invalidRequest`, `contentPolicyUnavailable`. A transport
+failure, or a player whose acknowledged policy does not match, is
+`contentPolicyUnavailable`. The player ships in the same image as controld, so
+there is no older player that lacks these commands.
 
 ### setContentPolicy
 
@@ -3436,7 +3434,7 @@ applies to later reads too: `getContentPolicy` keeps answering
 told the setting is safely saved while its directory entry is unconfirmed. The
 factory reset's deletion is made durable the same way.
 
-Error cases: `invalidRequest`, `unsupported`, `contentPolicyUnavailable`.
+Error cases: `invalidRequest`, `contentPolicyUnavailable`.
 
 ### getSeriesPlayback
 
@@ -3715,8 +3713,7 @@ from player status and that status omits `contentContext` — only a player
 predating this feature does — the origin is treated as **unknown** and that
 refresh is left unprojected, rather than reclassified as `curated`. Guessing
 `curated` would strip the mature items an owner deliberately sent as
-`personal`. Such a player has no policy mirror of its own either
-(`setContentPolicy` answers `unsupported`).
+`personal`.
 
 `retireBlockedCurrent:true` is a narrow daemon-to-player, refresh-only flag. The
 player reads it only beside `refresh:true`, so the daemon sends the two together

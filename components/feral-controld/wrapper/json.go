@@ -45,10 +45,6 @@ type jsonEncoder struct {
 	encoder *go_json.Encoder
 }
 
-func NewJSONEncoder() JSONEncoder {
-	return jsonEncoder{}
-}
-
 func (j jsonEncoder) Encode(v any) error {
 	return j.encoder.Encode(v)
 }
@@ -60,10 +56,6 @@ type JSONDecoder interface {
 
 type jsonDecoder struct {
 	decoder *go_json.Decoder
-}
-
-func NewJSONDecoder() JSONDecoder {
-	return jsonDecoder{}
 }
 
 func (j jsonDecoder) Decode(v any) error {

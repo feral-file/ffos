@@ -17,7 +17,7 @@ const (
 	// (plan branch B1): uploadLogs already walks it recursively, so segments
 	// ride every support bundle with zero uploader change. log-rotation.sh
 	// cannot copy-truncate these files — it rotates only the exact paths
-	// listed in log_paths.conf, and this subdirectory is not one of them
+	// in its LOGS list, and this subdirectory is not one of them
 	// (verified against the script). An image update keeps what was here
 	// when feral-system-update.sh snapshotted the root, before its download:
 	// the new root starts from that snapshot and the image sync excludes

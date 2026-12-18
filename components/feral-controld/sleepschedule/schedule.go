@@ -133,10 +133,6 @@ func ParseClockTime(raw string) (ClockTime, error) {
 	return ClockTime{Hour: hour, Minute: minute}, nil
 }
 
-func (c ClockTime) Format() string {
-	return fmt.Sprintf("%02d:%02d", c.Hour, c.Minute)
-}
-
 // LocalTimezone reads the device's current timezone fresh on every call.
 // This bypasses Go's process-level time.Local cache, which is set once at
 // startup — if feral-controld starts before the timezone is configured,

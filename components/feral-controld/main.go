@@ -979,14 +979,8 @@ func initializeApp(
 	// on every new player instance; the reconcilers registered on it below
 	// restore device intent after a player restart. Off-lane producers
 	// (setupui, mediator connectivity, mintpairing, commandrouter) are wired
-	// to it below, once their own components exist. The asleep
-	// gate is devicectl's four-value sleep tracker (design doc §7): built
-	// AFTER executor so PlayerSleepGate can read its live tracker state.
+	// to it below, once their own components exist.
 	session := &playerlink.Reconciler{Source: nativePlayer, Logger: logger}
-	// Boot recovery's escalation primitive (design doc §5: "Escalations
-	// call session.NavigateHome").
-	// Roots the backoff timer's sleep on the daemon-lifetime ctx
-	// so shutdown cancels a pending sleep instead of leaking the goroutine.
 
 	// Mint Pairing
 	mintPairingOpts := mintpairing.OptionsFromConfig(mintPairingConfig, relayerEndpoint)

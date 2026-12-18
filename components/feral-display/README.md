@@ -62,7 +62,7 @@ LD_LIBRARY_PATH="$PWD/build-media/prefix/lib:$PWD/build-presentation/prefix/lib"
 cmake --install build --prefix "$PWD/build-stage/usr"
 ```
 
-`dependencies.json` pins the public Chromium archive/executable, wlroots,
+`dependencies.json` pins wlroots,
 libmpv/libplacebo/FFmpeg, viewer and build SDK archives. The private wlroots build
 uses only headless/Wayland and GLES composition; it cannot take the physical DRM
 output from Cage. Its ABI does not depend on a future FFOS wlroots package.
@@ -108,11 +108,6 @@ server and an isolated runtime. It kills/stops decoder children intentionally.
 It is not an ordinary controller command or a test to run against a wall that
 is serving an exhibition.
 
-## Comparison CI
-
-The Chromium comparison runs `build-player-chromium.yaml` and retains its own
-archive. The FF1 CEF artifact and device package checks are described below.
-
 Frame-pacing measurements and the exact-engine/seed comparison are documented in
 [the pacing report](docs/PACING.md). `--diagnostic-presentation-timing=/absolute/path.json`
 writes bounded compositor timestamp samples on graceful shutdown. Normal logs
@@ -130,8 +125,7 @@ metadata still apply within each artwork.
 
 The **Build feral-display** workflow produces `feral-display-linux-x86_64`
 with the runtime archive and `SHA256SUMS`. Extracting the archive preserves
-the CEF sandbox helper and the hard-linked engine files. The separate
-Chromium comparison workflow produces `ff-player-chromium-linux-x86_64`.
+the CEF sandbox helper and the hard-linked engine files.
 
 CEF has its own FF1 archive digest. FFmpeg and mpv source digests live in
 `dependencies.json`. The installed `ffos-worker-packages.lock` records the device

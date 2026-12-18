@@ -12,7 +12,6 @@ State: `/home/feralfile/.state/player/state.sqlite`.
 Socket: `/run/user/1000/ff-player/player.sock`.
 `chromium-kiosk.service` now launches Cage and the native host, preserving its
 name for watchdog/sudoers. Controld/watchdog are independent of renderer health.
-`chromium-ready.target` observes the native socket, not CDP.
 
 Run normal FF-CLI from Anh's ff1-cli checkout (enrolled alias `office`):
 
