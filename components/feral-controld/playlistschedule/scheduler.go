@@ -41,8 +41,6 @@ const (
 // never arm a retry, or Stop would spawn the very goroutine it is retiring.
 var errStopped = errors.New("playlist scheduler stopped")
 
-//go:generate mockgen -source=scheduler.go -destination=../mocks/playlistschedule.go -package=mocks -mock_names=Scheduler=MockPlaylistScheduler
-
 // Scheduler caches the full displayAt playlist, exposes the active set for
 // the player, and re-pushes when the next displayAt threshold is crossed.
 type Scheduler interface {

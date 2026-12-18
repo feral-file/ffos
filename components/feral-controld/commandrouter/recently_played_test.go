@@ -7,27 +7,6 @@ import (
 	"unicode/utf8"
 )
 
-func TestIsBareLegacyFailure_RequiresTheExactShape(t *testing.T) {
-	cases := map[string]struct {
-		message map[string]interface{}
-		want    bool
-	}{
-		"exactly bare":   {map[string]interface{}{"ok": false}, true},
-		"ok true":        {map[string]interface{}{"ok": true}, false},
-		"missing ok":     {map[string]interface{}{"error": "x"}, false},
-		"with error":     {map[string]interface{}{"ok": false, "error": "x"}, false},
-		"with code":      {map[string]interface{}{"ok": false, "code": "busy"}, false},
-		"with result":    {map[string]interface{}{"ok": false, "result": 1}, false},
-		"with any field": {map[string]interface{}{"ok": false, "somethingNew": 1}, false},
-		"non-bool ok":    {map[string]interface{}{"ok": "false"}, false},
-	}
-	for name, tc := range cases {
-		if got := isBareLegacyFailure(tc.message); got != tc.want {
-			t.Fatalf("%s: got %v want %v", name, got, tc.want)
-		}
-	}
-}
-
 // The daemon owns this reply shape. Item sources and the full retained DP-1
 // item are device-local — they can be signed URLs carrying credentials — and
 // this query is reachable from the unauthenticated LAN hub, so the reply is

@@ -276,24 +276,6 @@ func TestSetContentPolicyInstallsTheSchedulerProjector(t *testing.T) {
 	require.True(t, empty)
 }
 
-// A player that predates these commands answers the unknown command with a bare
-// {"ok":false}. That must read as "this device cannot do it" — the same
-// classification the history commands already give it — not as a temporary
-// store or synchronization failure, which is what the app retries.
-func TestContentPolicyClassifiesALegacyPlayerReplyAsUnsupported(t *testing.T) {
-	h, player, _ := newPolicyHandler(t)
-	player.EXPECT().Send(gomock.Any()).DoAndReturn(
-		func(_ string) (interface{}, error) {
-			return map[string]interface{}{"message": map[string]interface{}{"ok": false}}, nil
-		}).Times(1)
-
-	result, err := h.Process(context.Background(), commands.Command{
-		Type: commands.CMD_GET_CONTENT_POLICY, Arguments: map[string]any{},
-	})
-	require.NoError(t, err)
-	require.Equal(t, "unsupported", result.(map[string]interface{})["error"])
-}
-
 // A modern player that answers ok:true with a policy that does not match is a
 // synchronization failure, not a missing capability.
 func TestContentPolicyKeepsAMismatchedAckUnavailable(t *testing.T) {

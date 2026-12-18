@@ -100,7 +100,6 @@ deletes the old `@`, that removal is permanent. Device state therefore survives
 | `/etc/NetworkManager/system-connections/*` | Saved Wi-Fi profiles; losing them strands the device offline. |
 | `/var/lib/systemd/random-seed` | Per-device entropy seed. |
 | `/home/feralfile/.cache` | Protected for feral-controld's offline artwork blob store at `offlineCache.rootDir` (itself bounded by `maxDiskBytes`, 80 GB). Expensive to rebuild — every item re-downloads and software artworks re-capture through headless Chromium. The whole XDG cache directory inherits this protection; see below. |
-| `/home/feralfile/.config/chromium` | Kiosk browser profile. |
 | `/home/feralfile/.logs`, `/home/feralfile/.state` | Diagnostics and daemon state, including `failed_recovery_version` and controld's owner-set records: the device name and the DP-1 signature verification mode (`signature-verification.json`, `silent`/`notify`/`strict`). Losing the latter would silently drop an owner's `strict` choice back to the `notify` default on every update. `.state/control`, `control.new` and `control.retired` are carried live, and `.state/media-health` best effort; see below. |
 
 **`.state` is the copy from the start of the OTA, except controld's control state.**
