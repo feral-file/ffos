@@ -16,6 +16,7 @@ import (
 	"github.com/feral-file/ffos-user/components/feral-controld/ff1config"
 	"github.com/feral-file/ffos-user/components/feral-controld/mediahealth"
 	"github.com/feral-file/ffos-user/components/feral-controld/offlinecache"
+	"github.com/feral-file/ffos-user/components/feral-controld/playerlink"
 	"github.com/feral-file/ffos-user/components/feral-controld/screenshot"
 	"github.com/feral-file/ffos-user/components/feral-controld/status"
 	"github.com/feral-file/ffos-user/components/feral-controld/uarewrite"
@@ -257,12 +258,44 @@ func (k kioskWall) CaptureWall(ctx context.Context) (*mediahealth.WallFrame, err
 	if err != nil {
 		return nil, fmt.Errorf("%w: %w", mediahealth.ErrFrameUnavailable, err)
 	}
-	return &mediahealth.WallFrame{Image: frame.Image, Masks: frame.Masks, Clipped: frame.Clipped}, nil
+	return &mediahealth.WallFrame{Image: frame.Image, Masks: frame.Masks, Clipped: frame.Clipped, Occurrence: frame.Occurrence}, nil
+}
+
+// playerLayout adapts the player's presentation.layout to the screenshot
+// package, which does not depend on playerlink.
+type playerLayout struct{ player *playerlink.Client }
+
+func (p playerLayout) PresentationLayout(ctx context.Context) (screenshot.Layout, error) {
+	l, err := p.player.PresentationLayout(ctx)
+	if err != nil {
+		return screenshot.Layout{}, err
+	}
+	rect := func(r playerlink.LayoutRect) screenshot.Rect {
+		return screenshot.Rect{X: r.X, Y: r.Y, Width: r.Width, Height: r.Height}
+	}
+	out := screenshot.Layout{Revision: l.Revision, Age: time.Duration(l.AgeMS) * time.Millisecond,
+		Width: l.Width, Height: l.Height, Clean: l.Clean}
+	if l.Occurrence != nil {
+		out.Occurrence = *l.Occurrence
+	}
+	if l.Artwork != nil {
+		art := rect(*l.Artwork)
+		out.Artwork = &art
+	}
+	for _, m := range l.Masks {
+		out.Masks = append(out.Masks, rect(m))
+	}
+	return out, nil
 }
 
 // observeMediaHealth feeds svc each polled status.
 func observeMediaHealth(svc *mediahealth.Service) func(*status.PlayerStatus) {
 	return func(st *status.PlayerStatus) {
+		presented := ""
+		if st != nil && st.Runtime != nil && st.Runtime.Presented != nil {
+			presented = st.Runtime.Presented.ID
+		}
+		svc.ObservePresented(presented)
 		if st == nil || (st.Command != string(commands.CMD_DISPLAY_PLAYLIST) && st.Command != string(commands.CMD_DISPLAY_DEFAULT_PLAYLIST)) || st.Items == nil || st.Index == nil {
 			svc.ObservePlayback(nil, 0, nil, nil)
 			return

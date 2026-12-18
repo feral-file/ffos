@@ -7,6 +7,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"image"
 	"image/png"
 	"math"
 	"time"
@@ -136,19 +137,26 @@ func fitDimensions(nativeWidth, nativeHeight int, bounds Bounds) (int, int, floa
 }
 
 func validatePNG(data []byte, bounds Bounds) (*Image, error) {
+	validated, _, err := decodeValidPNG(data, bounds)
+	return validated, err
+}
+
+// decodeValidPNG is validatePNG that also returns the decoded image, for a
+// caller that inspects pixels.
+func decodeValidPNG(data []byte, bounds Bounds) (*Image, image.Image, error) {
 	if len(data) > maxScreenshotBytes {
-		return nil, fmt.Errorf("%w: image exceeds %d bytes", ErrInvalidImage, maxScreenshotBytes)
+		return nil, nil, fmt.Errorf("%w: image exceeds %d bytes", ErrInvalidImage, maxScreenshotBytes)
 	}
 
 	config, err := png.DecodeConfig(bytes.NewReader(data))
 	if err != nil {
-		return nil, fmt.Errorf("%w: decode PNG metadata: %w", ErrInvalidImage, err)
+		return nil, nil, fmt.Errorf("%w: decode PNG metadata: %w", ErrInvalidImage, err)
 	}
 	if config.Width <= 0 || config.Height <= 0 {
-		return nil, fmt.Errorf("%w: image has invalid dimensions %dx%d", ErrInvalidImage, config.Width, config.Height)
+		return nil, nil, fmt.Errorf("%w: image has invalid dimensions %dx%d", ErrInvalidImage, config.Width, config.Height)
 	}
 	if config.Width > MaxDimension || config.Height > MaxDimension {
-		return nil, fmt.Errorf(
+		return nil, nil, fmt.Errorf(
 			"%w: image dimensions %dx%d exceed the %d-pixel edge limit",
 			ErrInvalidImage,
 			config.Width,
@@ -157,7 +165,7 @@ func validatePNG(data []byte, bounds Bounds) (*Image, error) {
 		)
 	}
 	if config.Width > maxDecodedPixels/config.Height {
-		return nil, fmt.Errorf(
+		return nil, nil, fmt.Errorf(
 			"%w: image dimensions %dx%d exceed the %d-pixel decode limit",
 			ErrInvalidImage,
 			config.Width,
@@ -166,13 +174,14 @@ func validatePNG(data []byte, bounds Bounds) (*Image, error) {
 		)
 	}
 	if bounds.Width > 0 && config.Width > bounds.Width {
-		return nil, fmt.Errorf("%w: image width %d exceeds requested bound %d", ErrInvalidImage, config.Width, bounds.Width)
+		return nil, nil, fmt.Errorf("%w: image width %d exceeds requested bound %d", ErrInvalidImage, config.Width, bounds.Width)
 	}
 	if bounds.Height > 0 && config.Height > bounds.Height {
-		return nil, fmt.Errorf("%w: image height %d exceeds requested bound %d", ErrInvalidImage, config.Height, bounds.Height)
+		return nil, nil, fmt.Errorf("%w: image height %d exceeds requested bound %d", ErrInvalidImage, config.Height, bounds.Height)
 	}
-	if _, err := png.Decode(bytes.NewReader(data)); err != nil {
-		return nil, fmt.Errorf("%w: fully decode PNG: %w", ErrInvalidImage, err)
+	decoded, err := png.Decode(bytes.NewReader(data))
+	if err != nil {
+		return nil, nil, fmt.Errorf("%w: fully decode PNG: %w", ErrInvalidImage, err)
 	}
 
 	digest := sha256.Sum256(data)
@@ -182,5 +191,5 @@ func validatePNG(data []byte, bounds Bounds) (*Image, error) {
 		Height:     config.Height,
 		SHA256:     hex.EncodeToString(digest[:]),
 		CapturedAt: time.Now().UTC(),
-	}, nil
+	}, decoded, nil
 }

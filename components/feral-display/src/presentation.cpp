@@ -242,12 +242,15 @@ void Presentation::draw_pointer(bool pressed) {
     pointer_size_ = size;
     pointer_hotspot_ = pointer.hotspot;
   }
-  quad(pointer_texture_, {static_cast<int>(pointer_drawn_x_) - pointer_hotspot_,
-                          static_cast<int>(pointer_drawn_y_) - pointer_hotspot_, size, size});
+  const Bounds rect{static_cast<int>(pointer_drawn_x_) - pointer_hotspot_,
+                    static_cast<int>(pointer_drawn_y_) - pointer_hotspot_, size, size};
+  quad(pointer_texture_, rect);
+  pending_layout_.masks.push_back(rect);
 }
 void Presentation::draw_loading(uint64_t ticks) {
   if(ui_key_!="loading")upload_ui(render_loading_label(),"loading");
   const int x=(width_-ui_width_)/2,y=(height_-ui_height_)/2;
+  pending_covered_ = true;
   glClearColor(0,0,0,1);glClear(GL_COLOR_BUFFER_BIT);
   quad(ui_,{x,y,ui_width_,ui_height_});
   // Shipping loader has two identical bars moving consecutively over 3s.
@@ -267,7 +270,11 @@ void Presentation::upload_ui(UIRaster raster, const std::string& key) {
 void Presentation::ui(const std::string& text,const std::string&,bool full) {
   auto key=std::string(full?"message:":"notice:")+text+std::to_string(width_)+":"+std::to_string(height_);
   if(key!=ui_key_)upload_ui(render_message(text,width_,height_,full),key);
-  quad(ui_,{0,full?0:height_-ui_height_,ui_width_,ui_height_});
+  const Bounds rect{0,full?0:height_-ui_height_,ui_width_,ui_height_};
+  quad(ui_,rect);
+  // A full message owns the screen; the bottom band leaves the work visible.
+  if (full) pending_covered_ = true;
+  else pending_layout_.masks.push_back(rect);
 }
 void Presentation::swap(const Surface* artwork) {
   const auto start = std::chrono::steady_clock::now();
@@ -393,20 +400,31 @@ std::optional<FrameSubmission> Presentation::draw(const Surface* artwork, const 
   if (draw_key_ == key || !draw_clock_.due(now)) return std::nullopt;
   draw_key_ = key;
   activate();
+  pending_layout_ = FrameLayout{};
+  pending_layout_.width = width_;
+  pending_layout_.height = height_;
+  pending_layout_.occurrence = occurrence ? occurrence->id : "";
+  pending_covered_ = false;
   glBindFramebuffer(GL_FRAMEBUFFER,0);glViewport(0,0,width_,height_);glClearColor(eased.red,eased.green,eased.blue,1);glClear(GL_COLOR_BUFFER_BIT);
   // Device setup can explicitly own the screen while playback sleeps. In its
   // absence sleep is black, including recent cursor and retained error UI.
   if(playback.state()["sleeping"]==true&&playback.overlay().is_null()){
     glClearColor(0,0,0,1);glClear(GL_COLOR_BUFFER_BIT);
+    pending_layout_.occurrence.clear();
     return FrameSubmission{nullptr};
   }
   glEnable(GL_BLEND); glBlendFunc(GL_ONE, GL_ONE_MINUS_SRC_ALPHA);
-  if (stage && blend.outgoing && blend.outgoing->texture && blend.outgoing_opacity > 0)
+  const bool outgoing_drawn = stage && blend.outgoing && blend.outgoing->texture && blend.outgoing_opacity > 0;
+  if (outgoing_drawn)
     artwork_quad(*blend.outgoing, eased.bounds, blend.outgoing_opacity);
-  if (stage && artwork && artwork->texture && blend.opacity > 0)
+  if (stage && artwork && artwork->texture && blend.opacity > 0) {
     artwork_quad(*artwork, eased.bounds, blend.opacity);
-  if(backdrop&&backdrop->texture&&backdrop_opacity>0)artwork_quad(*backdrop,{0,0,width_,height_},backdrop_opacity);
+    pending_layout_.artwork = eased.bounds;
+  }
+  if(backdrop&&backdrop->texture&&backdrop_opacity>0){artwork_quad(*backdrop,{0,0,width_,height_},backdrop_opacity);pending_covered_=true;}
   auto overlay = playback.overlay();
+  // Any overlay owns the screen for a capture, a narration-only one included.
+  if (!overlay.is_null()) pending_covered_ = true;
   if (!overlay.is_null()) {
     // A narration-only setup state has no panel: paint nothing, dimmer included.
     if (!ff::overlay_panel(overlay).empty()) {
@@ -437,13 +455,21 @@ std::optional<FrameSubmission> Presentation::draw(const Surface* artwork, const 
       if(key!=ui_key_)upload_ui(render_title_card(*card_work,width_,height_),key);
     }
     // Fading out, the card keeps the raster it last showed.
-    if (ui_key_.starts_with("card:")) quad(ui_,{0,0,width_,height_},card_opacity);
+    if (ui_key_.starts_with("card:")) { quad(ui_,{0,0,width_,height_},card_opacity); pending_covered_ = true; }
   }
   if (pointer_visible && overlay.is_null() && !card_visible_) draw_pointer(pointer_pressed);
+  // Clean: the work the device means to show, presented, drawn alone at full
+  // opacity with its stage at rest. A crossfade, an easing margin or any
+  // screen-owning UI makes the frame no evidence of how the work renders.
+  const auto& desired = playback.desired();
+  pending_layout_.clean = pending_layout_.artwork && !pending_covered_ && !outgoing_drawn &&
+                          blend.opacity >= 1 && eased.phase >= 1 && occurrence && desired &&
+                          desired->id == occurrence->id && desired->stage == "presented";
   return FrameSubmission{blend.opacity > 0 ? artwork : nullptr};
 }
 void Presentation::submit(const FrameSubmission& frame) {
   swap(frame.artwork);
+  layout_record_.publish(pending_layout_, LayoutRecord::Clock::now());
 }
 bool Presentation::events(const std::function<void(const Json&)>& input) {
   activate();

@@ -184,6 +184,7 @@
             "playback.refresh",
             "playback.stop",
             "playback.cancel",
+            "presentation.layout",
             "history.resolve",
             "playlist.get",
             "playback.replace",
@@ -275,7 +276,8 @@
                     "policy.get",
                     "history.list",
                     "history.resolve",
-                    "playlist.get"
+                    "playlist.get",
+                    "presentation.layout"
                   ]
                 }
               }
@@ -443,6 +445,20 @@
           "properties": {
             "method": {
               "const": "playback.cancel"
+            },
+            "params": {
+              "type": "object",
+              "properties": {},
+              "required": [],
+              "additionalProperties": false
+            }
+          },
+          "required": []
+        },
+        {
+          "properties": {
+            "method": {
+              "const": "presentation.layout"
             },
             "params": {
               "type": "object",

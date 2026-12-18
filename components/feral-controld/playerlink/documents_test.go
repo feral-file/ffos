@@ -33,6 +33,10 @@ type fakeHost struct {
 	tamper map[string]string
 	// hello adds members to the hello result (maxFrameBytes, limits).
 	hello map[string]any
+	// layout answers presentation.layout; layoutKeyed records whether that
+	// request carried mutation fences (it must not).
+	layout      map[string]any
+	layoutKeyed bool
 
 	mu       sync.Mutex
 	calls    map[string]int
@@ -82,6 +86,15 @@ func (h *fakeHost) serve(t *testing.T, connection net.Conn) {
 			h.stateGet++
 			h.mu.Unlock()
 			reply["result"] = h.snapshots[index]
+		case "presentation.layout":
+			h.mu.Lock()
+			h.layoutKeyed = request.Key != "" || request.Generation != nil || request.Instance != ""
+			h.mu.Unlock()
+			if h.layout == nil {
+				reply["error"] = map[string]any{"code": "unsupported", "message": request.Method}
+				break
+			}
+			reply["result"] = h.layout
 		case "playlist.get":
 			digest, _ := params["digest"].(string)
 			document, ok := h.documents[digest]

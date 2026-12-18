@@ -197,11 +197,12 @@ Json Protocol::receive(Connection& connection, const Json& r, const Admission* a
       if (artwork_permissions_) result["capabilities"].push_back("artworkPermissions.v1");
       if (offline_capsules_) result["capabilities"].push_back("offlineCapsule.v1");
       if (clear_cache_) result["capabilities"].push_back("artworkCache.clear.v1");
+      if (presentation_layout_) result["capabilities"].push_back("presentation.layout.v1");
     } else {
       require(connection.negotiated, "not_negotiated", "Send hello first");
       if (method == "artworkPermissions.get" || method == "artworkPermissions.set")
         require(artwork_permissions_, "unsupported", "This backend cannot enforce artwork permissions");
-      const bool query = method == "state.get" || method == "health.get" || method == "history.list" || method == "history.resolve" || method == "artworkPermissions.get" || method == "policy.get" || method == "state.subscribe" || method == "playlist.get";
+      const bool query = method == "state.get" || method == "health.get" || method == "history.list" || method == "history.resolve" || method == "artworkPermissions.get" || method == "policy.get" || method == "state.subscribe" || method == "playlist.get" || method == "presentation.layout";
       require(r.contains("deadlineMs") && r["deadlineMs"].is_number_integer(), "invalid_params", "deadlineMs is required");
       auto deadline = r["deadlineMs"].get<int64_t>(); auto now = wall_ms();
       require(deadline >= now && deadline <= now + 30000, "deadline_exceeded", "Deadline expired or exceeds 30 seconds");
@@ -239,6 +240,10 @@ Json Protocol::receive(Connection& connection, const Json& r, const Admission* a
         // asks for it. The caller reads a fresh snapshot and uses its digest.
         require(static_cast<bool>(document), "unknown_playlist", "No held playlist has this digest");
         result = {{"digest", digest}, {"playlist", document->json}};
+      } else if (method == "presentation.layout") {
+        fields(p, {});
+        require(static_cast<bool>(presentation_layout_), "unsupported", "This backend does not composite frames");
+        result = presentation_layout_();
       } else if (method == "artworkCache.clear") {
         fields(p, {});
         require(static_cast<bool>(clear_cache_), "unsupported", "This backend cannot clear artwork cache");

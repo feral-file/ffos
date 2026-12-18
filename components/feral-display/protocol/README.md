@@ -201,6 +201,7 @@ replay promise.
 | `state.get`, `health.get` | `{}`; full current state, including host and renderer health |
 | `state.subscribe` | `{}`; complete snapshot stream |
 | `playlist.get` | `{digest}`; version 2 only. The playlist document a snapshot named by reference |
+| `presentation.layout` | `{}`; query. Requires `presentation.layout.v1`. The layout of the last frame the host submitted, in output pixels from the top left: `{revision,ageMs,width,height,occurrence,artwork,clean,masks}`. `artwork` is the stage rectangle of the drawn work or null; `clean` is true only when the presented work was drawn alone at full opacity with its stage at rest (no crossfade, loading cover, title card, panel, full-screen message or setup backdrop); `masks` are the pointer and the bottom notice band drawn over it. `revision` advances only when the layout changes and `ageMs` is how long the current one has been shown, so two reads around a compositor capture prove an unchanged screen. |
 | `playback.replace` | `{playlist,index?,context?,playlistUrl?}`; validate/persist a new cast before selection. Context defaults to curated; no allowed item rejects and retains the current cast; an empty list clears it. Repeat (`loop`) is kept; shuffle resets. When the landing item is identical to the work on screen at the same index, that occurrence is kept and moved to the new cast. `onlyIfNoPlaylist` is a no-op only while a playlist is playing; a stopped one is replaced. |
 | `playback.update` | `{items,context?,retireBlockedCurrent?}`; source refresh of the current cast; requires `playback.update.v1`. Receipt includes `updateId`; see refresh semantics below. |
 | `playback.select` | `{index}`; select an allowed item as a new occurrence. Selecting the index already on screen keeps its occurrence and restarts its slot. |
@@ -536,8 +537,9 @@ The service UID is the trust boundary; client names are not credentials.
 Screenshots use controld's separate bounded `grim` subprocess lane, not command
 IPC. Existing screenshot authorization/invitation guards remain: the raw HTTP
 endpoint is unavailable on enrolled devices. Authorized local diagnostics may
-call the capture backend. Artwork-only health classification remains unavailable
-until a native composition-aware classifier exists.
+call the capture backend. Artwork-only health classification reads
+`presentation.layout` before and after its `grim` capture to crop to the stage
+and mask device UI, and refuses a frame the host did not draw clean.
 
 ### Global artwork permissions
 

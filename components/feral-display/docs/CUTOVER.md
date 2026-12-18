@@ -96,7 +96,7 @@ change owner and release-signoff authority.
 
 This installs the ordinary replacement for hands-on casting; it does not declare
 the original broad rewrite finished. Native offline resource replay/onchfs bridge,
-fenced trusted-verdict publication, native artwork-only classifier, full portfolio
+fenced trusted-verdict publication, full portfolio
 fidelity, overnight soak and physical-display evidence remain incomplete. Cache
 capture coverage must not be called native offline-ready. Legacy per-side/token
 presentation options are explicitly unsupported rather than silently accepted.

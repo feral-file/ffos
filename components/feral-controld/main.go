@@ -890,6 +890,8 @@ func initializeApp(
 	// Native player shares one ordered command lane across consumers.
 	nativePlayer := playerlink.New(playerlink.SocketPath())
 	nativeCommands := &playercontrol.Native{Player: nativePlayer, Logger: logger}
+	// The wall capture asks the player what its last frame showed.
+	kioskCapturer.SetLayoutSource(playerLayout{player: nativePlayer})
 	// The playlist caps advertised to senders are the player's own, read from
 	// its hello on this connection (feral-file#3597 step 3).
 	control.SetPlayerLimits(func() (int, int) {
