@@ -1648,21 +1648,16 @@ func (r *refresher) narrowStable(plan dp1.CastPlan, device *dp1.SeriesPlaybackMo
 		return displayed
 	}
 
-	// scheduleActive answers, per segment, the SAME displayAt question
-	// playlistschedule.Scheduler.PrepareWithSource asks of the flattened
-	// playlist narrowStable returns — before this, occurrence counted a
-	// future-scheduled segment that PrepareWithSource goes on to strip out
-	// entirely, so every later group's slot in displayed was shifted by
-	// however many such segments preceded it (feralfile-bot F7,
-	// 2026-11-13; a second, distinct failure mode from the content-policy
-	// one filteredOccurrence/displayFilter already closed one round
-	// earlier — this one needs no policy mismatch to misfire, only an
-	// item-level displayAt schedule). See scheduleActiveSegments' doc.
-	// time.Now() directly, not r.clock: r.clock is a gomock-backed seam many
-	// existing tests construct without stubbing Now() (narrowStable never
-	// called it before), and this check only needs to agree with wall-clock
-	// reality at the moment PrepareWithSource will apply the same filter a
-	// few lines later in the caller — not to be independently mockable.
+	// scheduleActive answers, per segment, the SAME displayAt question the
+	// native host asks of the list it is sent: it keeps the whole list (with
+	// activationTimes) but selects only its active cohort — evergreen items
+	// plus the latest activation at or before now — and that cohort is the
+	// document player status reports, so displayed never holds a future (or
+	// superseded) segment. Counting such a segment toward occurrence would
+	// shift every later group's slot in displayed (feralfile-bot F7,
+	// 2026-11-13). time.Now() directly, not r.clock: r.clock is a gomock-backed
+	// seam many tests construct without stubbing Now(), and this only needs to
+	// agree with the host's wall clock on the same device.
 	scheduleActive := scheduleActiveSegments(plan.Segments, time.Now(), sleepschedule.LocalTimezone(), displayFilter)
 
 	items := make([]dp1playlist.PlaylistItem, 0, len(plan.Segments))
@@ -2000,22 +1995,18 @@ func filteredOccurrence(items []dp1playlist.PlaylistItem, active []bool, display
 }
 
 // scheduleActiveSegments reports, for each segment in plan order, whether
-// that segment's own items would survive displayAt scheduling — the same
-// filter playlistschedule.Scheduler.PrepareWithSource applies to the
-// flattened playlist narrowStable returns, which this package's own
-// resync never otherwise sees applied until after narrowStable has already
-// built its occurrence counts (feralfile-bot F7, 2026-11-13). All of a
-// group's Editions (and its Representative) share the single series item's
-// own DisplayAt — dp1/series.go's expansion clears then re-applies the
-// parent item's DisplayAt to every edition — so one representative value
-// per segment decides the whole segment's activity; no edition needs to be
-// picked first. now/loc mirror exactly what the scheduler itself resolves
-// them to in production (clock.Now(), and a nil locFn defaulting to
-// sleepschedule.LocalTimezone — see playlistschedule.New's doc): this
-// package has no way to read the scheduler's own configured locFn back
-// out, so it recomputes the one value production never overrides rather
-// than risk silently drifting from the scheduler's actual answer. A
-// synthetic index-keyed ID is enough to map
+// that segment's own items are in the cohort the native host selects from the
+// list it is sent (playback.cpp active_cohort/cohort: evergreen items plus the
+// latest activation at or before the wall clock — DP-1 §3.5's
+// displayat.ComputeActiveSet rule; the host compares in milliseconds). Player
+// status reports that cohort, not the whole list, so this is what displayed
+// can contain (feralfile-bot F7, 2026-11-13). All of a group's Editions (and
+// its Representative) share the single series item's own DisplayAt —
+// dp1/series.go's expansion clears then re-applies the parent item's DisplayAt
+// to every edition — so one representative value per segment decides the
+// whole segment's activity; no edition needs to be picked first. loc is
+// sleepschedule.LocalTimezone, the zone playercontrol.Native resolves
+// activationTimes in. A synthetic index-keyed ID is enough to map
 // displayat.ComputeActiveSet's filtered subset back to segment positions,
 // since ComputeActiveSet otherwise leaves every field (including ID)
 // untouched.
@@ -2025,13 +2016,12 @@ func filteredOccurrence(items []dp1playlist.PlaylistItem, active []bool, display
 // picks ONE "latest past-due" cohort out of every item it is given, so a
 // content-policy-withheld item with a newer past displayAt than a legitimately
 // displayable one can still win that cohort and mark the real one inactive —
-// exactly what the real scheduler never sees, since content-policy projection
-// already removed the withheld item before playlistschedule.Scheduler ever
-// runs on the real flattened playlist (feralfile-bot F7, 2026-11-13). Omitting
-// a withheld segment from preview entirely (rather than keeping it and
-// zeroing its DisplayAt) keeps it from competing for "latest" at all, exactly
-// mirroring its absence from the real, already-filtered input the scheduler
-// resolves against.
+// exactly what the host never sees, since content-policy projection already
+// removed the withheld item before the list was sent (feralfile-bot F7,
+// 2026-11-13). Omitting a withheld segment from preview entirely (rather than
+// keeping it and zeroing its DisplayAt) keeps it from competing for "latest"
+// at all, exactly mirroring its absence from the already-filtered list the
+// host selects its cohort from.
 func scheduleActiveSegments(segments []dp1.CastSegment, now time.Time, loc *time.Location, displayFilter func(dp1playlist.PlaylistItem) bool) []bool {
 	preview := make([]dp1playlist.PlaylistItem, 0, len(segments))
 	for i, seg := range segments {
