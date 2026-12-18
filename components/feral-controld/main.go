@@ -1185,9 +1185,10 @@ func initializeApp(
 		}
 	}
 
-	// Command handler. The raw handler serves internal daemon flows (e.g.
-	// playlistschedule cutovers) directly; external ingress (relayer + LAN hub) is
-	// wrapped with command-storm protection so both paths share one set of
+	// Command handler. The raw handler serves internal daemon flows (e.g. the
+	// native default playlist and series re-display) directly; external
+	// ingress (relayer + LAN hub) is wrapped with command-storm protection so
+	// both paths share one set of
 	// rate/concurrency guards (see feral-file/ffos-user#208). Internal recovery
 	// must never be shed by external client traffic, so it bypasses the gate.
 	rawCmdHandler := commandrouter.New(executor, nativeCommands, dp1, poller, mintPairing, offlineCache, kioskReplay, playlistScheduler, json, logger)
