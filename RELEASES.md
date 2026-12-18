@@ -72,7 +72,10 @@ After `develop` is promoted to `staging`, the release operator dispatches
   playlist hosted on a LAN address is now refused, and dynamicQuery responses
   are capped at 16 MiB; the source guard and feral-display's egress proxy now
   admit 198.18.0.0/15, the fake-IP pool of Clash/sing-box/Surge routers
-  (feral-file#3623).
+  (feral-file#3623); `ar://` works read and verified on the device by
+  controld's `arweave` reader (format-2 transactions and ANS-104 data items,
+  checked against the id, up to 16 MiB; `arweave.disabled` turns it off)
+  (feral-file/feral-file#3661, this PR).
 - **Update flags.** `update_min_version: true` matches the earlier Staging
   builds. The Production request keeps all three `false`.
 - **Before promoting to `release`.** Bench the Staging image:
