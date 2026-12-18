@@ -20,7 +20,6 @@ func TestOptionsFromConfig_NilConfigUsesDefaults(t *testing.T) {
 
 	assert.False(t, opts.Enabled)
 	assert.Equal(t, offlinecache.DefaultRootDir, opts.RootDir)
-	assert.Equal(t, offlinecache.DefaultHeadlessBinaryPath, opts.HeadlessBinaryPath)
 	assert.Equal(t, offlinecache.DefaultHeadlessUserDataDir, opts.HeadlessUserDataDir)
 	assert.Equal(t, offlinecache.DefaultHeadlessDebugPort, opts.HeadlessDebugPort)
 	assert.Equal(t, offlinecache.DefaultHeadlessIdleTeardown, opts.HeadlessIdleTeardown)
@@ -51,7 +50,6 @@ func TestOptionsFromConfig_OverridesEveryField(t *testing.T) {
 		RootDir:                     "/custom/root",
 		MaxDiskBytes:                123456,
 		CaptureWindowMs:             5000,
-		HeadlessBinaryPath:          "/custom/chromium",
 		HeadlessUserDataDir:         "/custom/profile",
 		HeadlessDebugPort:           9333,
 		HeadlessIdleTeardownSeconds: 45,
@@ -63,7 +61,6 @@ func TestOptionsFromConfig_OverridesEveryField(t *testing.T) {
 	assert.Equal(t, "/custom/root", opts.RootDir)
 	assert.EqualValues(t, 123456, opts.MaxDiskBytes)
 	assert.Equal(t, 5000, opts.CaptureWindowMs)
-	assert.Equal(t, "/custom/chromium", opts.HeadlessBinaryPath)
 	assert.Equal(t, "/custom/profile", opts.HeadlessUserDataDir)
 	assert.Equal(t, 9333, opts.HeadlessDebugPort)
 	assert.Equal(t, 45*time.Second, opts.HeadlessIdleTeardown)

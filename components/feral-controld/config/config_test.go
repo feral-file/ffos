@@ -909,3 +909,13 @@ func TestWeb3TuningPermissiveDecode(t *testing.T) {
 		t.Error("a malformed block with a nil logger must still default to enabled")
 	}
 }
+
+// An image config written before the binary path override was removed must
+// keep loading: the retired key is ignored, never a startup failure.
+func TestOfflineCacheConfig_RetiredHeadlessBinaryPathStillParses(t *testing.T) {
+	var c config.Config
+	require.NoError(t, json.Unmarshal([]byte(`{"offlineCache":{"enabled":true,"headlessBinaryPath":"/usr/bin/feral-display","headlessDebugPort":9223}}`), &c))
+	require.NotNil(t, c.OfflineCache)
+	assert.True(t, c.OfflineCache.Enabled)
+	assert.Equal(t, 9223, c.OfflineCache.HeadlessDebugPort)
+}
