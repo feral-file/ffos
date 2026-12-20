@@ -33,7 +33,7 @@ func TestHubWorkFilesRoutesEndToEnd(t *testing.T) {
 	}
 
 	mux := http.NewServeMux()
-	server := wrapper.NewHTTPServer(&http.Server{Handler: mux})
+	server := wrapper.NewHTTPServer(&http.Server{Handler: mux, ReadHeaderTimeout: READ_HEADER_TIMEOUT})
 	h := New(context.Background(), nil, nil, nil, nil, server, wrapper.NewJSON(), zap.NewNop())
 	h.(interface{ SetWorkFiles(http.Handler) }).SetWorkFiles(workfiles.NewHandler(store, zap.NewNop()))
 
