@@ -10,6 +10,7 @@
 #include "ff/cache_client.hpp"
 #include "ff/input.hpp"
 #include "ff/presentation.hpp"
+#include "ff/work_files.hpp"
 #include "ff/work_requests.hpp"
 
 namespace ff {
@@ -21,7 +22,8 @@ class PublicBrowser {
                 const std::string& profile, const std::string& bundle_root,
                 const std::string& resources, bool decoration = false, bool debugger = false,
                 const std::string& cache_mode = "", bool render_ahead = false, Json streams = Json::object(),
-                std::shared_ptr<const CaptureSnapshot> capture = {}, bool software_video = false);
+                std::shared_ptr<const CaptureSnapshot> capture = {}, bool software_video = false,
+                WorkFilesCommitter* work_files_committer = nullptr);
   ~PublicBrowser();
   void poll();
   void input(const Json&);
@@ -45,7 +47,7 @@ class PublicBrowser {
   // A resize whose reflow never reached composition (see update()). The host
   // rebuilds the client, which starts at the requested dimensions.
   bool resize_stalled() const {
-    return resize_started_at_ && !has_ready_frame() && playback_.overlay().is_null() &&
+    return resize_started_at_ && !has_ready_frame() && playback_.allows_input() &&
            !playback_.service_failure() && !playback_.thermal_hold() &&
            std::chrono::steady_clock::now()-*resize_started_at_>std::chrono::seconds(2);
   }
@@ -136,6 +138,14 @@ class PublicBrowser {
   bool work_request(const Json&, const std::string&);
   void answer_work_request();
   std::string bundle_root_;
+  WorkFilesCommitter* work_files_committer_ = nullptr;
+  std::string work_key_, work_title_;
+  bool work_files_shown_ = false;
+  struct ActiveDownload {
+    std::string suggested_name;
+    uint64_t received_bytes = 0;
+  };
+  std::map<std::string, ActiveDownload> downloads_;
   std::shared_ptr<CacheInbox> cache_ = std::make_shared<CacheInbox>();
   uint64_t compositor_gpu_passes_ = 0;
   CefHealthProbe health_;

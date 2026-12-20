@@ -314,9 +314,93 @@ UIRaster render_message(const std::string& text,int width,int height,bool full) 
   if(!body_text.empty())body.paint(canvas.cr,x,y+heading.height+gap);
   return canvas.pixels();
 }
-UIRaster render_panel(const Json& overlay,int width,int height) {
+UIRaster render_work_files_card(const OverlayPanel& content, int width, int height) {
+  require(width > 0 && height > 0 && width <= 16384 && height <= 16384,
+          "graphics_error", "Invalid UI dimensions");
   const double edge = std::min(width, height);
+  const double qr_size = std::clamp(edge * .26, 180.0, 340.0);
+  const double qr_pad = std::clamp(edge * .018, 12.0, 24.0);
+  const double card_pad = std::clamp(edge * .036, 24.0, 48.0);
+  const double card_w = std::min(width * .78, std::max(qr_size + (qr_pad + card_pad) * 2.0, edge * .42));
+  const int text_w = std::max(1, int(card_w - card_pad * 2.0));
+  const double title_size = std::clamp(edge * .034, 22.0, 40.0);
+  const double body_size = std::clamp(edge * .022, 16.0, 26.0);
+  const double gap = std::clamp(edge * .022, 14.0, 28.0);
+
+  // Transparent background so the live artwork and corner controls stay visible.
+  Canvas canvas(width, height);
+  std::vector<std::unique_ptr<Text>> before_layouts, after_layouts;
+  double content_h = 0;
+  for (const auto& line : content.before_qr) {
+    const double sz = line.style == PanelStyle::title ? title_size : body_size;
+    auto t = std::make_unique<Text>(canvas.cr, line.markup, sz, 1.2, text_w, true);
+    if (content_h > 0) content_h += gap * .6;
+    content_h += t->css_height;
+    before_layouts.push_back(std::move(t));
+  }
+  const double qr_box = qr_size + qr_pad * 2.0;
+  if (!content.qr.empty()) {
+    if (content_h > 0) content_h += gap;
+    content_h += qr_box;
+  }
+  for (const auto& line : content.after_qr) {
+    auto t = std::make_unique<Text>(canvas.cr, line.markup, body_size, 1.25, text_w, true);
+    if (content_h > 0) content_h += gap;
+    content_h += t->css_height;
+    after_layouts.push_back(std::move(t));
+  }
+
+  const double card_h = std::min(height * .84, content_h + card_pad * 2.0);
+  const double scale = std::min(1.0, (card_h - card_pad * 2.0) / std::max(1.0, content_h));
+  const double card_x = (width - card_w) * .5;
+  const double card_y = (height - card_h) * .5;
+  const double radius = std::clamp(edge * .022, 14.0, 28.0);
+
+  // Dark floating card with a crisp border for contrast on both bright and dark works.
+  rounded(canvas.cr, card_x, card_y, card_w, card_h, radius);
+  cairo_set_source_rgba(canvas.cr, 0.08, 0.08, 0.08, 0.94);
+  cairo_fill_preserve(canvas.cr);
+  cairo_set_source_rgba(canvas.cr, 1, 1, 1, 0.16);
+  cairo_set_line_width(canvas.cr, std::max(1.0, edge * .0015));
+  cairo_stroke(canvas.cr);
+
+  cairo_save(canvas.cr);
+  cairo_translate(canvas.cr, width * .5, card_y + (card_h - content_h * scale) * .5);
+  cairo_scale(canvas.cr, scale, scale);
+  double y = 0;
+  for (size_t i = 0; i < before_layouts.size(); ++i) {
+    if (i > 0) y += gap * .6;
+    const bool is_title = content.before_qr[i].style == PanelStyle::title;
+    cairo_set_source_rgba(canvas.cr, 1, 1, 1, is_title ? 1.0 : 0.82);
+    before_layouts[i]->paint(canvas.cr, -text_w * .5, y);
+    y += before_layouts[i]->css_height;
+  }
+  if (!content.qr.empty()) {
+    auto code = QRcode_encodeString(content.qr.c_str(), 0, QR_ECLEVEL_L, QR_MODE_8, 1);
+    require(code != nullptr, "graphics_error", "QR payload cannot be encoded");
+    if (y > 0) y += gap;
+    cairo_set_source_rgb(canvas.cr, 1, 1, 1);
+    rounded(canvas.cr, -qr_box * .5, y, qr_box, qr_box, std::clamp(edge * .014, 10.0, 18.0));
+    cairo_fill(canvas.cr);
+    draw_qr(canvas.cr, *code, -qr_size * .5, y + qr_pad, qr_size, 2);
+    QRcode_free(code);
+    y += qr_box;
+  }
+  for (size_t i = 0; i < after_layouts.size(); ++i) {
+    if (y > 0) y += gap;
+    cairo_set_source_rgba(canvas.cr, 1, 1, 1, 0.78);
+    after_layouts[i]->paint(canvas.cr, -text_w * .5, y);
+    y += after_layouts[i]->css_height;
+  }
+  cairo_restore(canvas.cr);
+  return canvas.pixels();
+}
+UIRaster render_panel(const Json& overlay,int width,int height) {
   const auto content = overlay_panel(overlay);
+  if (overlay.value("owner", "") == "work_files") {
+    return render_work_files_card(content, width, height);
+  }
+  const double edge = std::min(width, height);
   auto blocks = [&](const std::vector<PanelLine>& lines) {
     std::vector<Block> result;
     for (const auto& line : lines) {

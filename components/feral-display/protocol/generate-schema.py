@@ -80,18 +80,21 @@ methods={
     'brokenSources.set':obj({'sources':{'type':'array','items':text(16384)}},('sources',)),
     'health.set':{**obj({'thermal':boolean,'serviceFailure':boolean}),'minProperties':1},
     'connectivity.set':obj({'online':boolean,'sources':obj({'bundleRoot':text(4096),'gateway':text(4096),'userAgent':text(1024),'gatewayHosts':{'type':'array','maxItems':1024,'items':text(253)}},('bundleRoot',))},('online',)),
-    'overlay.set':obj({'owner':enum('setup','pairing','recovery','offline_cache'),'state':identifier,'fields':{'type':'object','additionalProperties':True}},('owner','state')),
+    'overlay.set':obj({'owner':enum('setup','pairing','recovery','offline_cache','work_files'),'state':identifier,'fields':{'type':'object','additionalProperties':True}},('owner','state')),
     'offlineCapture.set':{'oneOf':[obj({'stop':{'const':True}},('stop',)),obj({'item':ref('item'),'current':{'type':'integer','minimum':1,'maximum':max_items},'total':{'type':'integer','minimum':1,'maximum':max_items},'afterOccurrence':identifier},('item','current','total'))]},
     'input.dispatch':{'oneOf':inputs},
 }
 setup_fields=obj({**{k:text(2048) for k in ('reason','ssid','password','portal_url','url','device_name','version')},'client_attached':boolean,'passive':boolean,'progress':{'type':'number'}})
 setup_fields['properties']['password']=text(128)
 offline_cache_fields=obj({'title':text(2048),'reason':text(2048),'current':{'type':'integer','minimum':1,'maximum':max_items},'total':{'type':'integer','minimum':1,'maximum':max_items}})
+work_files_fields=obj({'title':text(2048),'reason':text(2048),'url':text(2048),'occurrence':text(2048)})
 methods['overlay.set']['allOf']=[
     {'if':{'properties':{'owner':{'const':'setup'}}},'then':{'properties':{
      'state':enum('softap_qr','joining','join_failed','updating','claim_qr','ready','hidden','scanning','finalizing','factory_reset','connecting','setup_error'),'fields':setup_fields}}},
     {'if':{'properties':{'owner':{'const':'offline_cache'}}},'then':{'properties':{
      'state':enum('downloading','hidden'),'fields':offline_cache_fields}}},
+    {'if':{'properties':{'owner':{'const':'work_files'}}},'then':{'properties':{
+     'state':enum('qr','unavailable','hidden'),'fields':work_files_fields}}},
 ]
 
 for name in ('schedule.set','boot.set'):
@@ -134,6 +137,7 @@ snapshot=obj({'instance':identifier,'generation':uint,'revision':uint,'host':enu
     'stopped':boolean,'sleeping':boolean,'paused':boolean,'mediaPaused':boolean,'loop':enum('none','playlist','one'),'shuffle':boolean,'order':{'type':'array','maxItems':max_items,'items':{'type':'integer','minimum':0}},'playOutcomes':{'type':'array','maxItems':32,'items':obj({'seq':{'type':'integer','minimum':1},'atMs':{'type':'integer'},'source':text(4096),'ok':{'type':'boolean'},'mediaType':{'enum':['image','video']},'stage':{'enum':['detect','decode','other']},'code':text(8)},('seq','atMs','source','ok'))},'skippedIndices':{'type':'array','maxItems':max_items,'items':{'type':'integer','minimum':0}},
     'artworkPermissions':ref('artworkPermissions'),'online':boolean,'context':context,'settings':ref('settings'),'overlay':nullable({'type':'object'}),'media':nullable({'type':'object'}),
     'liveObserved':nullable(obj({'occurrence':identifier,'source':text(),'entry':text(),'incomplete':{'type':'boolean'},'resources':{'type':'array','maxItems':512,'items':obj({'url':text(),'method':enum('GET','HEAD','OPTIONS'),'status':number(200,399,True),'redirectTo':text(),'mimeType':text(),'headers':{'type':'object','additionalProperties':text()}},('url','method','status'))}},('occurrence','source','resources'))),
+    'workFiles':nullable(obj({'occurrence':identifier,'workKey':{'type':'string','pattern':'^[0-9a-f]{64}$'},'title':text(256),'visible':boolean,'seq':uint},('occurrence','workKey','visible','seq'))),
     'schedule':nullable({'type':'object'}),'scheduleOutcome':nullable(ref('scheduleOutcome')),'recovery':ref('recovery'),
     'pendingUpdate':nullable(obj({'id':identifier,'itemCount':number(0,max_items,True)},('id','itemCount'))),
     'updateOutcome':nullable(obj({'id':identifier,'outcome':enum('deferred','applied','failed'),'contentBlocked':boolean},('id','outcome','contentBlocked'))),

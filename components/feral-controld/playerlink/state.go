@@ -55,7 +55,10 @@ type Snapshot struct {
 	// LiveObserved carries the network URLs a live online web artwork fetched,
 	// published once after load settles so controld can cache it offline without
 	// launching a second headless browser (feral-file#3635).
-	LiveObserved      *LiveObserved   `json:"liveObserved,omitempty"`
+	LiveObserved *LiveObserved `json:"liveObserved,omitempty"`
+	// WorkFiles carries the active work's request to show or hide its LAN
+	// saved-files QR card (feral-file#3671).
+	WorkFiles         *WorkFilesState `json:"workFiles,omitempty"`
 	WaitingSource     *WaitingSource  `json:"waitingSource,omitempty"`
 	PresentedOwnsCast *bool           `json:"presentedOwnsCast,omitempty"`
 	Notice            *RuntimeNotice  `json:"notice,omitempty"`
@@ -359,6 +362,16 @@ type LiveObserved struct {
 	Entry      string             `json:"entry,omitempty"`
 	Incomplete bool               `json:"incomplete,omitempty"`
 	Resources  []ObservedResource `json:"resources"`
+}
+
+// WorkFilesState is feral-display's request from window.ff1.showFiles() /
+// hideFiles() for the active occurrence (feral-file#3671).
+type WorkFilesState struct {
+	Occurrence string `json:"occurrence"`
+	WorkKey    string `json:"workKey"`
+	Title      string `json:"title,omitempty"`
+	Visible    bool   `json:"visible"`
+	Seq        uint64 `json:"seq"`
 }
 
 func (c *Client) PresentationURL(ctx context.Context) (string, error) {

@@ -63,6 +63,7 @@ import (
 	"github.com/feral-file/ffos-user/components/feral-controld/watchdog"
 	"github.com/feral-file/ffos-user/components/feral-controld/web3"
 	"github.com/feral-file/ffos-user/components/feral-controld/wifictl"
+	"github.com/feral-file/ffos-user/components/feral-controld/workfiles"
 	"github.com/feral-file/ffos-user/components/feral-controld/wrapper"
 	"github.com/feral-file/ffos-user/components/feral-controld/ws"
 )
@@ -116,6 +117,7 @@ type app struct {
 	OfflineCacheService     offlinecache.Service
 	observeLiveSoftware     func(string, string, []offlinecache.ObservedResource) bool
 	setLiveSoftwareObserver func(offlinecache.LiveSoftwareObserver)
+	workFilesCoord          *workfiles.Coordinator
 	// OfflineCacheNotifier's shutdown (its background WS-delivery worker,
 	// stopped via CloseWithin — see run's defer) is driven directly here
 	// rather than through OfflineCacheService: Service only holds it via
@@ -593,6 +595,15 @@ func (app *app) run(ctx context.Context, conf *config.Config) error {
 	// Start StatusPoller - it will handle relayer connection status internally
 	go app.StatusPoller.Start(ctx)
 	defer app.StatusPoller.Stop()
+
+	if app.nativePlayer != nil && app.workFilesCoord != nil {
+		wfCtx, wfCancel := context.WithCancel(ctx)
+		var wfWG sync.WaitGroup
+		wfWG.Go(func() {
+			workfiles.Watch(wfCtx, app.nativePlayer, app.workFilesCoord, app.Logger)
+		})
+		defer func() { wfCancel(); wfWG.Wait() }()
+	}
 
 	// Native state is restored before the socket appears. Only device-owned
 	// intent is reconciled when that runtime instance changes.
@@ -1510,15 +1521,18 @@ func initializeApp(
 	// half-torn-down) setup AP never counts as an uplink. Narration flows through
 	// a setupui.Service.
 	setupNarrator := setupui.New(nativePlayer, logger)
-	// One overlay controller for both owners of the screen. Each kind is routed
-	// to its owner's transport by prefix, and both owners share the record of
+	workFilesStore := workfiles.NewStore(constants.WORK_FILES_DIR)
+	// One overlay controller for all owners of the screen. Each kind is routed
+	// to its owner's transport by prefix, and all owners share the record of
 	// what is showing. Wired before anything narrates.
 	overlayCtrl := overlay.New(overlay.NewRouter(map[string]overlay.Painter{
-		"setup:": setupNarrator.Painter(),
-		"mint:":  mintPairing.Painter(),
+		"setup:":     setupNarrator.Painter(),
+		"mint:":      mintPairing.Painter(),
+		"workfiles:": workfiles.NewPainter(nativePlayer, logger),
 	}))
 	setupNarrator.SetController(overlayCtrl)
 	mintPairing.SetController(overlayCtrl)
+	workFilesCoord := workfiles.NewCoordinator(overlayCtrl, workFilesStore, workfiles.LANAddress, hub.HUB_PORT, logger)
 	// player_status/checkStatus carry whatever overlay is currently on
 	// screen (issue #381), from either of its two owners. The precedence and
 	// nil-fallback live in status.CombineOverlaySources, not in a closure
@@ -1741,6 +1755,9 @@ func initializeApp(
 	}
 	screenshotCapturer := kioskCapturer
 	hub := hub.New(context, wsHandler, cmdHandler, statusProvider, screenshotCapturer, nil, json, logger)
+	if sink, ok := hub.(interface{ SetWorkFiles(http.Handler) }); ok {
+		sink.SetWorkFiles(workfiles.NewHandler(workFilesStore, logger))
+	}
 	// Control-plane hub contact defers the escape policy's episode raise
 	// (§4.1): a phone with the app open must not have its link yanked. The
 	// hub filters (counted routes, non-loopback) and the machine timestamps.
@@ -1789,6 +1806,7 @@ func initializeApp(
 		OfflineCacheService:     offlineCache,
 		observeLiveSoftware:     observeLiveSoftware,
 		setLiveSoftwareObserver: setLiveSoftwareObserver,
+		workFilesCoord:          workFilesCoord,
 		OfflineCacheNotifier:    offlineCacheNotifier,
 		Hub:                     hub,
 		LinkChecker:             linkChecker,

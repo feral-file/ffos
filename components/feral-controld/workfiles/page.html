@@ -1,0 +1,160 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>{{.Title}} — FF1</title>
+<style>
+  :root {
+    --bg: #0f0f10;
+    --surface: #18181b;
+    --border: rgba(255, 255, 255, 0.12);
+    --text: #f4f4f5;
+    --muted: #a1a1aa;
+    --btn-bg: #f4f4f5;
+    --btn-text: #0f0f10;
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0;
+    padding: 24px 16px 40px;
+    background: var(--bg);
+    color: var(--text);
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+    line-height: 1.45;
+  }
+  main {
+    max-width: 720px;
+    margin: 0 auto;
+  }
+  header {
+    display: flex;
+    align-items: baseline;
+    justify-content: space-between;
+    gap: 12px;
+    margin-bottom: 20px;
+    border-bottom: 1px solid var(--border);
+    padding-bottom: 14px;
+  }
+  h1 {
+    margin: 0;
+    font-size: 1.35rem;
+    font-weight: 600;
+    word-break: break-word;
+  }
+  .meta {
+    margin: 4px 0 0;
+    color: var(--muted);
+    font-size: 0.9rem;
+  }
+  .refresh {
+    color: var(--text);
+    text-decoration: none;
+    border: 1px solid var(--border);
+    border-radius: 8px;
+    padding: 6px 12px;
+    font-size: 0.875rem;
+    white-space: nowrap;
+  }
+  .empty {
+    background: var(--surface);
+    border: 1px solid var(--border);
+    border-radius: 12px;
+    padding: 28px 20px;
+    text-align: center;
+    color: var(--muted);
+  }
+  ul {
+    list-style: none;
+    margin: 0;
+    padding: 0;
+    display: grid;
+    gap: 12px;
+  }
+  li {
+    background: var(--surface);
+    border: 1px solid var(--border);
+    border-radius: 12px;
+    padding: 14px;
+    display: flex;
+    align-items: center;
+    gap: 14px;
+  }
+  .thumb {
+    width: 64px;
+    height: 64px;
+    object-fit: cover;
+    border-radius: 8px;
+    background: #000;
+    flex-shrink: 0;
+  }
+  .info {
+    min-width: 0;
+    flex: 1;
+  }
+  .name {
+    font-weight: 500;
+    word-break: break-word;
+  }
+  .sub {
+    color: var(--muted);
+    font-size: 0.85rem;
+    font-variant-numeric: tabular-nums;
+    margin-top: 2px;
+  }
+  .dl {
+    display: inline-block;
+    background: var(--btn-bg);
+    color: var(--btn-text);
+    text-decoration: none;
+    font-weight: 600;
+    font-size: 0.875rem;
+    padding: 8px 14px;
+    border-radius: 8px;
+    flex-shrink: 0;
+  }
+  footer {
+    margin-top: 28px;
+    color: var(--muted);
+    font-size: 0.8rem;
+    text-align: center;
+  }
+  @media (max-width: 480px) {
+    li { flex-wrap: wrap; }
+    .dl { width: 100%; text-align: center; }
+  }
+</style>
+</head>
+<body>
+<main>
+  <header>
+    <div>
+      <h1>{{.Title}}</h1>
+      <p class="meta">{{.CountLabel}}</p>
+    </div>
+    <a class="refresh" href="">Refresh</a>
+  </header>
+  {{if .Files}}
+  <ul>
+    {{range .Files}}
+    <li>
+      {{if .IsImage}}
+      <img class="thumb" src="preview/{{.EscapedName}}" alt="{{.Name}}" loading="lazy">
+      {{end}}
+      <div class="info">
+        <div class="name">{{.Name}}</div>
+        <div class="sub">{{.SizeLabel}} · {{.TimeLabel}}</div>
+      </div>
+      <a class="dl" href="download/{{.EscapedName}}" download="{{.Name}}">Download</a>
+    </li>
+    {{end}}
+  </ul>
+  {{else}}
+  <div class="empty">
+    No files saved yet. Save a file from the artwork, then tap Refresh.
+  </div>
+  {{end}}
+  <footer>Served directly from this Art Computer on your Wi-Fi.</footer>
+</main>
+</body>
+</html>

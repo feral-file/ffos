@@ -462,6 +462,8 @@ void Playback::finish_offline_capture(bool restore_selection) {
   offline_capture_started_at_.reset();
   offline_capture_saved_autoplay_hold_.reset();
   live_observed_ = nullptr;
+  work_files_ = nullptr;
+  if (overlay_.is_object() && overlay_.value("owner", "") == "work_files") overlay_ = nullptr;
   if (restore_selection) {
     select(true);
     if (selected_ && saved_hold.has_value()) {
@@ -479,6 +481,8 @@ void Playback::select(bool recovering,bool skipping_failure) {
   const bool previous_autoplay_hold = selected_ && selected_->autoplay_hold;
   selected_.reset();
   live_observed_ = nullptr;
+  work_files_ = nullptr;
+  if (overlay_.is_object() && overlay_.value("owner", "") == "work_files") overlay_ = nullptr;
   media_status_ = nullptr;
   engine_status_ = packaged_engine_;
   ++revision_;
@@ -1075,8 +1079,16 @@ Json Playback::dispatch(std::string_view method, const Json& p) {
           passive_softap_cleared_ = false;
         }
       }
+      if (owner == "work_files") {
+        const auto req_occ = p.contains("fields") ? p["fields"].value("occurrence", "") : "";
+        const bool active_work = work_files_.is_object() && work_files_.value("visible", false) &&
+                                 selected_ && work_files_.value("occurrence", "") == selected_->id;
+        if (!active_work || (!req_occ.empty() && req_occ != selected_->id)) {
+          return {{"outcome", "applied"}};
+        }
+      }
       overlay_=p;
-      if (!overlay().is_null()) release_input();
+      if (!allows_input()) release_input();
     }
     ++revision_; return {{"outcome", "applied"}};
   }
@@ -1129,6 +1141,8 @@ Json Playback::dispatch(std::string_view method, const Json& p) {
     presentation_failure_ = nullptr;
     presented_.reset();
     live_observed_ = nullptr;
+    work_files_ = nullptr;
+    if (overlay_.is_object() && overlay_.value("owner", "") == "work_files") overlay_ = nullptr;
     media_status_ = nullptr;
     engine_status_ = packaged_engine_;
     offline_capture_active_ = true;
@@ -1147,7 +1161,7 @@ Json Playback::dispatch(std::string_view method, const Json& p) {
   }
   if (method == "input.dispatch") {
     require(p.contains("occurrence") && presented_ && p["occurrence"] == presented_->id, "stale_occurrence", "Input target is not currently presented");
-    require(overlay().is_null() && state_["sleeping"] == false && (!selected_ || selected_->stage!="failed") && !composition_pending(), "input_blocked", "Device UI or a pending presentation change owns focus");
+    require(allows_input() && state_["sleeping"] == false && (!selected_ || selected_->stage!="failed") && !composition_pending(), "input_blocked", "Device UI or a pending presentation change owns focus");
     require(static_cast<bool>(input_), "unavailable", "No presentation backend");
     auto kind=string_field(p,"kind",32);
     if(kind=="move"){
@@ -1365,6 +1379,10 @@ Json Playback::overlay() const {
   if (offline_capture_active_) return offline_capture_overlay_;
   return nullptr;
 }
+bool Playback::allows_input() const {
+  const auto active = overlay();
+  return active.is_null() || active.value("owner", "") == "work_files";
+}
 
 size_t Playback::inline_document_bytes() const {
   const auto bytes_of = [&](const Json& slot) { const auto held = documents_.of(slot); return held ? held->text.size() : size_t(0); };
@@ -1421,7 +1439,7 @@ Json Playback::snapshot(bool references) const {
           // because their source is broken.
           {"skippedIndices", skipped_indices()},
           {"playOutcomes", play_outcomes_},
-          {"context", state_["context"]}, {"overlay", overlay()}, {"online", online_}, {"connectivityKnown",connectivity_known_}, {"media",media_status_}, {"mediaPaused",media_paused()}, {"liveObserved", live_observed_},
+          {"context", state_["context"]}, {"overlay", overlay()}, {"online", online_}, {"connectivityKnown",connectivity_known_}, {"media",media_status_}, {"mediaPaused",media_paused()}, {"liveObserved", live_observed_}, {"workFiles", work_files_},
           {"schedule",std::move(schedule)},{"scheduleOutcome",state_.value("scheduleOutcome",Json(nullptr))},
           {"pendingUpdate",state_.value("pendingUpdate",Json(nullptr)).is_null()?Json(nullptr):Json{
             {"id",state_["pendingUpdate"]["id"]},{"itemCount",doc(state_["pendingUpdate"]["playlist"])["items"].size()}}},
@@ -1459,6 +1477,37 @@ void Playback::live_observed(const std::string& id, const std::string& source, J
   }
   if (payload == live_observed_) return;
   live_observed_ = std::move(payload);
+  ++revision_;
+}
+void Playback::work_files_request(const std::string& id, const std::string& work_key,
+                                  const std::string& title, bool visible) {
+  if (!selected_ || selected_->id != id || offline_capture_active_) return;
+  if (!visible) {
+    bool changed = false;
+    if (overlay_.is_object() && overlay_.value("owner", "") == "work_files") {
+      overlay_ = nullptr;
+      changed = true;
+    }
+    if (work_files_.is_object() && work_files_.value("occurrence", "") == id &&
+        work_files_.value("visible", false)) {
+      work_files_["visible"] = false;
+      work_files_["seq"] = ++work_files_seq_;
+      changed = true;
+    }
+    if (changed) ++revision_;
+    return;
+  }
+  if (work_files_.is_object() && work_files_.value("occurrence", "") == id &&
+      work_files_.value("visible", false) &&
+      overlay_.is_object() && overlay_.value("owner", "") == "work_files" &&
+      overlay_.value("state", "") == "qr") {
+    return;
+  }
+  work_files_ = {{"occurrence", id},
+                 {"workKey", work_key},
+                 {"title", utf8_prefix(title, 256)},
+                 {"visible", true},
+                 {"seq", ++work_files_seq_}};
   ++revision_;
 }
 void Playback::progress(const std::string& id) {
@@ -1545,6 +1594,8 @@ void Playback::failed(const std::string& id, std::string reason, SourceFault fau
   }
   if (!selected_ || selected_->id != id || selected_->stage == "failed") return;
   release_input(); selected_->stage = "failed"; selected_->error = std::move(reason);
+  work_files_ = nullptr;
+  if (overlay_.is_object() && overlay_.value("owner", "") == "work_files") overlay_ = nullptr;
   if (offline_capture_active_) {
     ++revision_;
     return;

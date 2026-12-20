@@ -28,6 +28,11 @@ func TestMiddlewareRejectsBrowserOrigins(t *testing.T) {
 		{"page on status", "status", map[string]string{"Origin": "https://example.com"}, false, http.StatusForbidden},
 		{"page on notification upgrade", "notification", map[string]string{"Origin": "https://example.com"}, false, http.StatusForbidden},
 		{"fetch-mode alone is not a browser marker", "cast", map[string]string{"Sec-Fetch-Mode": "cors"}, true, http.StatusOK},
+		{"work_files direct browser navigation", "work_files", map[string]string{"Sec-Fetch-Site": "none"}, true, http.StatusOK},
+		{"work_files same-origin download", "work_files", map[string]string{"Sec-Fetch-Site": "same-origin"}, true, http.StatusOK},
+		{"work_files cross-site blocked", "work_files", map[string]string{"Sec-Fetch-Site": "cross-site"}, false, http.StatusForbidden},
+		{"work_files cross-origin blocked", "work_files", map[string]string{"Origin": "https://attacker.example"}, false, http.StatusForbidden},
+		{"work_files same-origin Origin allowed", "work_files", map[string]string{"Origin": "http://127.0.0.1:1111", "Sec-Fetch-Site": "same-origin"}, true, http.StatusOK},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			h := &hub{logger: zap.NewNop(), reqSlots: make(chan struct{}, 1)}

@@ -38,4 +38,9 @@ const (
 
 	SSH_AUTHORIZED_KEYS_FILE = "/home/feralfile/.ssh/authorized_keys"
 	SSH_DISABLE_UNIT         = "ff1-ssh-disable"
+
+	// WORK_FILES_DIR holds per-work folders of files saved by web artworks
+	// (feral-file#3671), written by feral-display under its --state-dir and
+	// served read-only on the LAN hub behind a QR-carried capability token.
+	WORK_FILES_DIR = "/home/feralfile/.state/player/work-files"
 )

@@ -995,7 +995,8 @@
                     "setup",
                     "pairing",
                     "recovery",
-                    "offline_cache"
+                    "offline_cache",
+                    "work_files"
                   ]
                 },
                 "state": {
@@ -1133,6 +1134,53 @@
                             "type": "integer",
                             "minimum": 1,
                             "maximum": 10000
+                          }
+                        },
+                        "required": [],
+                        "additionalProperties": false
+                      }
+                    }
+                  }
+                },
+                {
+                  "if": {
+                    "properties": {
+                      "owner": {
+                        "const": "work_files"
+                      }
+                    }
+                  },
+                  "then": {
+                    "properties": {
+                      "state": {
+                        "enum": [
+                          "qr",
+                          "unavailable",
+                          "hidden"
+                        ]
+                      },
+                      "fields": {
+                        "type": "object",
+                        "properties": {
+                          "title": {
+                            "type": "string",
+                            "maxLength": 2048,
+                            "description": "Wire limit is 2048 UTF-8 bytes, additionally enforced by peers."
+                          },
+                          "reason": {
+                            "type": "string",
+                            "maxLength": 2048,
+                            "description": "Wire limit is 2048 UTF-8 bytes, additionally enforced by peers."
+                          },
+                          "url": {
+                            "type": "string",
+                            "maxLength": 2048,
+                            "description": "Wire limit is 2048 UTF-8 bytes, additionally enforced by peers."
+                          },
+                          "occurrence": {
+                            "type": "string",
+                            "maxLength": 2048,
+                            "description": "Wire limit is 2048 UTF-8 bytes, additionally enforced by peers."
                           }
                         },
                         "required": [],
@@ -2020,6 +2068,48 @@
                 "occurrence",
                 "source",
                 "resources"
+              ],
+              "additionalProperties": false
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "workFiles": {
+          "anyOf": [
+            {
+              "type": "object",
+              "properties": {
+                "occurrence": {
+                  "type": "string",
+                  "maxLength": 64,
+                  "description": "Wire limit is 64 UTF-8 bytes, additionally enforced by peers.",
+                  "minLength": 1
+                },
+                "workKey": {
+                  "type": "string",
+                  "pattern": "^[0-9a-f]{64}$"
+                },
+                "title": {
+                  "type": "string",
+                  "maxLength": 256,
+                  "description": "Wire limit is 256 UTF-8 bytes, additionally enforced by peers."
+                },
+                "visible": {
+                  "type": "boolean"
+                },
+                "seq": {
+                  "type": "integer",
+                  "minimum": 0,
+                  "maximum": 18446744073709551615
+                }
+              },
+              "required": [
+                "occurrence",
+                "workKey",
+                "visible",
+                "seq"
               ],
               "additionalProperties": false
             },
