@@ -516,6 +516,112 @@ func TestStationPollShowsImmediateConnectingFeedbackBeforeProbe(t *testing.T) {
 	require.Equal(t, 1, countReason(h, StateAPActive, ReasonAPClientAttached))
 }
 
+// TestStationPollGiveUpInPreProbePhaseRestoresJoinQR: if station polling gives
+// up (stationUnknownGiveUp consecutive unknown reads) while the screen is on
+// the QR-less "Phone connected" panel, it must clear apStationConnected and
+// repaint the Step 1 join QR so the screen is never stranded without a QR.
+func TestStationPollGiveUpInPreProbePhaseRestoresJoinQR(t *testing.T) {
+	ctx := context.Background()
+	fl := &fakeLink{up: false}
+	h := newLinkHarness(t, fl)
+	h.ap.info.PortalURL = "http://10.42.0.1"
+	h.wifi.setProfile(false)
+	h.m.onConnectivity(ctx, false, false)
+	require.Equal(t, StateAPActive, h.m.State())
+	gen := h.m.apRaiseGen
+
+	h.m.applyStationPoll(gen, true, true)
+	require.True(t, h.m.apStationConnected)
+	require.Equal(t, 1, countReason(h, StateAPActive, ReasonAPStationConnected))
+
+	for i := 0; i < stationUnknownGiveUp; i++ {
+		h.m.applyStationPoll(gen, false, false)
+	}
+	assert.False(t, h.m.stationWatchWantedLocked(), "poll switched off after give-up")
+	assert.False(t, h.m.apStationConnected, "connecting latch cleared on give-up")
+	require.Equal(t, 1, countReason(h, StateAPActive, ReasonAPStationLeft), "join QR restored when poll gives up")
+}
+
+// TestIdleResetPreservesJoinQRWhileSilentStationRemainsAssociated: when
+// rearmAttachedClientIfIdle() restores the join QR after attachedIdleReset of
+// silence while the phone is still associated on Wi-Fi, the next station poll
+// must ignore that already-present phone (not flip back to "Phone connected")
+// until it departs, while a fresh Apple portal request still triggers Step 2.
+func TestIdleResetPreservesJoinQRWhileSilentStationRemainsAssociated(t *testing.T) {
+	ctx := context.Background()
+	h, traffic := attachAppleClient(ctx, t)
+	gen := h.m.apRaiseGen
+	const silentMAC = "aa:bb:cc:dd:ee:01"
+	h.stations.set([]string{silentMAC}, true)
+
+	// One poll while attached records the associated station snapshot.
+	present, known, wanted := h.m.readAttachedPresence(ctx, gen)
+	require.True(t, present && known && wanted)
+	h.m.applyStationPoll(gen, present, known)
+
+	// Advance past attachedIdleReset: join QR is restored and silentMAC ignored.
+	ticks := int(attachedIdleReset/(15*time.Second)) + 1
+	h.tickN(ctx, ticks)
+	require.Equal(t, 1, countReason(h, StateAPActive, ReasonAPClientIdle))
+	assert.False(t, h.m.apClientSeen)
+	assert.False(t, h.m.apStationConnected)
+
+	// Next poll still sees silentMAC on the hotspot: must stay on join QR.
+	present, known, wanted = h.m.readAttachedPresence(ctx, gen)
+	require.True(t, known && wanted)
+	assert.False(t, present, "silentMAC is ignored until it leaves")
+	h.m.applyStationPoll(gen, present, known)
+	assert.Equal(t, 0, countReason(h, StateAPActive, ReasonAPStationConnected))
+
+	// A fresh Apple portal request from that phone still triggers Step 2.
+	traffic(portal.ClientApple, attachIP)
+	require.Equal(t, 1, drainPortalClientEvents(t, h))
+	h.m.applyPortalClientAttached(ctx, gen)
+	require.Equal(t, 2, attachedNotifies(h))
+
+	// After another idle reset, once silentMAC departs and reconnects, it
+	// triggers "Phone connected" cleanly again.
+	h.tickN(ctx, ticks)
+	require.Equal(t, 2, countReason(h, StateAPActive, ReasonAPClientIdle))
+	h.stations.set(nil, true)
+	present, known, wanted = h.m.readAttachedPresence(ctx, gen)
+	require.True(t, !present && known && wanted)
+	h.stations.set([]string{silentMAC}, true)
+	present, known, wanted = h.m.readAttachedPresence(ctx, gen)
+	require.True(t, present && known && wanted)
+	h.m.applyStationPoll(gen, present, known)
+	require.Equal(t, 1, countReason(h, StateAPActive, ReasonAPStationConnected))
+}
+
+// TestIdleResetClearsSilentPreProbeStation: a phone that associates and stays
+// completely silent (no portal traffic at all) must not hold the QR-less
+// "Phone connected" screen past attachedIdleReset.
+func TestIdleResetClearsSilentPreProbeStation(t *testing.T) {
+	ctx := context.Background()
+	fl := &fakeLink{up: false}
+	h := newLinkHarness(t, fl)
+	h.ap.info.PortalURL = "http://10.42.0.1"
+	h.wifi.setProfile(false)
+	h.m.onConnectivity(ctx, false, false)
+	gen := h.m.apRaiseGen
+	const silentMAC = "aa:bb:cc:dd:ee:02"
+	h.stations.set([]string{silentMAC}, true)
+
+	present, known, wanted := h.m.readAttachedPresence(ctx, gen)
+	require.True(t, present && known && wanted)
+	h.m.applyStationPoll(gen, present, known)
+	require.True(t, h.m.apStationConnected)
+
+	ticks := int(attachedIdleReset/(15*time.Second)) + 1
+	h.tickN(ctx, ticks)
+	require.Equal(t, 1, countReason(h, StateAPActive, ReasonAPClientIdle))
+	assert.False(t, h.m.apStationConnected)
+
+	// Next poll still seeing silentMAC does not re-hide the join QR.
+	present, known, wanted = h.m.readAttachedPresence(ctx, gen)
+	require.True(t, !present && known && wanted)
+}
+
 // TestStationPollUnknownReadBreaksTheEmptyStreak: the "phone left" verdict
 // wants stationLeftPolls known-empty reads with nothing in between. An
 // unknown read (query failed, timeout) says nothing about whether the phone
