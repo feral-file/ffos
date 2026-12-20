@@ -99,6 +99,7 @@ const phoneLeftLine = "Your phone left the setup Wi-Fi. Scan the code to join ag
 type setupNarrationUI interface {
 	ShowScanning(passive bool)
 	ShowSoftAPQR(ssid, psk, portalURL string, passive bool)
+	ShowSoftAPConnectingQR(ssid, psk, portalURL string)
 	ShowSoftAPPortalQR(ssid, psk, portalURL string)
 	ShowSoftAPQRRetry(ssid, psk, portalURL, reason string)
 	ShowJoinFailed(reason string)
@@ -316,6 +317,13 @@ func (n *setupNotifier) OnStateChange(s provisioning.State, d provisioning.Detai
 			// what the NEXT raise announcement paints again.
 			n.narrating = true
 			n.ui.ShowSoftAPPortalQR(d.SSID, d.PSK, d.PortalURL)
+		case d.PSK != "" && d.StationConnected:
+			// A phone just associated with the hotspot (before any HTTP
+			// captive probe has arrived): keep the join QR on screen so
+			// Android and retries keep working, and show immediate
+			// "Phone connected" feedback during the DHCP + probe wait.
+			n.narrating = true
+			n.ui.ShowSoftAPConnectingQR(d.SSID, d.PSK, d.PortalURL)
 		case d.PSK != "" && d.ClientLeft:
 			// The attached phone dropped off the hotspot: the join QR is
 			// back, and the line says why the code changed under a user

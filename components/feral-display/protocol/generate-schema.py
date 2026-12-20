@@ -84,7 +84,7 @@ methods={
     'offlineCapture.set':{'oneOf':[obj({'stop':{'const':True}},('stop',)),obj({'item':ref('item'),'current':{'type':'integer','minimum':1,'maximum':max_items},'total':{'type':'integer','minimum':1,'maximum':max_items},'afterOccurrence':identifier},('item','current','total'))]},
     'input.dispatch':{'oneOf':inputs},
 }
-setup_fields=obj({**{k:text(2048) for k in ('reason','ssid','password','portal_url','url','device_name','version')},'client_attached':boolean,'passive':boolean,'progress':{'type':'number'}})
+setup_fields=obj({**{k:text(2048) for k in ('reason','ssid','password','portal_url','url','device_name','version')},'client_attached':boolean,'station_connected':boolean,'passive':boolean,'progress':{'type':'number'}})
 setup_fields['properties']['password']=text(128)
 offline_cache_fields=obj({'title':text(2048),'reason':text(2048),'current':{'type':'integer','minimum':1,'maximum':max_items},'total':{'type':'integer','minimum':1,'maximum':max_items}})
 methods['overlay.set']['allOf']=[

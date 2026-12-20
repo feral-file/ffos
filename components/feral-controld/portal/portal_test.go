@@ -977,8 +977,9 @@ func TestIndexCarriesHandOffWatcher(t *testing.T) {
 	assert.Contains(t, body, "visibilitychange")
 	assert.Contains(t, body, "if (handedOff) opts.headers = { 'X-Setup-Watcher': '1' };",
 		"only post-hand-off polls are excluded from traffic; an open picker still counts as a human mid-setup")
-	assert.Contains(t, body, "if (!r.ok) { setTimeout(poll, 2000); return; }")
-	assert.Contains(t, body, "misses >= 3 && !formTouched()")
+	assert.Contains(t, body, "if (!r.ok) { schedulePoll(2000); return; }")
+	assert.Contains(t, body, "var missLimit = fastReturn ? 2 : 3;")
+	assert.Contains(t, body, "misses >= missLimit && !formTouched()")
 	assert.Contains(t, body, "window.location.reload()")
 	// html/template elides JS comments in the served body, so the prose
 	// mention of the removed gate never reaches the client; pin the CODE.

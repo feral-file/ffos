@@ -11,6 +11,9 @@ struct PanelLine {
 struct OverlayPanel {
   std::vector<PanelLine> before_qr, after_qr;
   std::string qr;
+  // Highlights the Step 2 portal-URL QR in a distinct high-contrast accent
+  // palette so an iPhone user immediately sees that a new code appeared.
+  bool qr_accent = false;
   // An empty panel paints nothing: no text, no code and no dimmer.
   bool empty() const { return before_qr.empty() && after_qr.empty() && qr.empty(); }
 };

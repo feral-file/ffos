@@ -161,6 +161,16 @@ const (
 	// panel cannot strand over artwork.
 	ReasonSetupErrorCleared = "setup-error-cleared"
 
+	// ReasonAPStationConnected marks the repeat StateAPActive announcement the
+	// machine emits as soon as a phone associates with the setup AP (before
+	// any HTTP captive probe arrives). It keeps the join QR on screen so
+	// Android and retries stay intact, while giving the person holding an
+	// iPhone immediate visual confirmation during the DHCP + probe wait.
+	ReasonAPStationConnected = "ap-station-connected"
+	// ReasonAPStationLeft marks the reverse repaint when a station associated
+	// and dropped before any captive probe arrived, returning to the idle join
+	// QR copy.
+	ReasonAPStationLeft = "ap-station-left"
 	// ReasonAPClientAttached marks the repeat StateAPActive announcement the
 	// machine emits once the FIRST device talks to the captive portal after a
 	// raise — the evidence that a phone joined the setup hotspot. It is not a
@@ -200,6 +210,11 @@ type Detail struct {
 	// NetworkManager reports an address, and is empty otherwise. Using the
 	// on-link address gives the narration UI a DNS-independent recovery path.
 	PortalURL string
+	// StationConnected is true ONLY on the repeat StateAPActive announcement
+	// (ReasonAPStationConnected) emitted when a station associates with the
+	// hotspot before any Apple captive probe arrives. The screen shows
+	// immediate "Phone connected" feedback during the DHCP + probe wait.
+	StationConnected bool
 	// ClientAttached is true ONLY on the repeat StateAPActive announcement
 	// (ReasonAPClientAttached) the machine emits after the first portal
 	// request of a raise: a device has joined the setup hotspot and is
@@ -590,6 +605,22 @@ type Machine struct {
 	// that left must not leave an unattended screen on a code only an
 	// associated device can use.
 	apClientSeen bool
+	// apStationConnected latches pre-attach station association for the
+	// current raise so the screen immediately acknowledges a phone joining
+	// the hotspot while waiting for DHCP and Apple's captive probe. Cleared
+	// when the portal-address QR paints, when the station drops, or on
+	// teardown/re-raise.
+	apStationConnected bool
+	// apIgnoredMACs holds bystander stations that were already associated
+	// when an attached phone left (ReasonAPClientLeft), so a second device on
+	// the hotspot does not immediately re-trigger pre-attach "Phone connected"
+	// feedback over the "left" prompt. Pruned as soon as those MACs leave and
+	// cleared on teardown/re-raise.
+	apIgnoredMACs map[string]struct{}
+	// apLastStations records the latest station MAC snapshot seen by the poll
+	// goroutine for this raise, used only to seed apIgnoredMACs if an attached
+	// phone leaves while another device remains associated. Never logged.
+	apLastStations []string
 	// apAttachPending latches an Apple attach whose repaint is waiting on the
 	// hotspot address: both the post-bind lookup and the attach-time retry
 	// came back empty. The iOS Camera path makes ONE probe and then waits
@@ -1200,6 +1231,10 @@ func (m *Machine) loop(ctx context.Context) {
 		online = false
 	}
 	m.onConnectivity(ctx, online, err != nil)
+	// If the initial boot assessment raised the setup AP (e.g. out-of-box
+	// unprovisioned boot), start watching for associated stations immediately
+	// rather than waiting for the first periodic tick.
+	m.ensureStationWatcher(ctx)
 
 	for {
 		select {
@@ -2622,6 +2657,8 @@ func (m *Machine) ensureAPUp(ctx context.Context) error {
 	m.mu.Lock()
 	m.clearAttachLatchLocked()
 	m.resetStationPollLocked()
+	m.apIgnoredMACs = nil
+	m.apLastStations = nil
 	m.apRaiseGen++
 	raiseGen := m.apRaiseGen
 	m.mu.Unlock()
@@ -2791,6 +2828,8 @@ func (m *Machine) applyPortalClientAttached(ctx context.Context, gen uint64) {
 	}
 	m.mu.Lock()
 	m.apAttachPending = false
+	m.apStationConnected = false
+	m.apStationZero = 0
 	m.apAttachPaintedAt = m.clock.Now()
 	m.mu.Unlock()
 	m.logger.Info("provisioning: first client attached to the setup AP", zap.String("ssid", info.SSID))
@@ -2876,19 +2915,20 @@ func (m *Machine) rearmAttachedClientIfIdle() {
 	})
 }
 
-// Station poll (the attached phase's "is the phone still here" check).
+// Station poll (the setup AP's "is a phone associated" and "is the attached
+// phone still here" check).
 const (
-	// stationPollInterval is the cadence of the associated-station read
-	// while the portal-address QR is up. Two seconds with stationLeftPolls
-	// consecutive reads missing the phone puts the join QR back 4–6 s after it
-	// drops — "within seconds" against the 3-minute silence backstop, and
-	// slow enough that the poll is invisible next to the AP's own beacons.
-	stationPollInterval = 2 * time.Second
+	// stationPollInterval is the cadence of the associated-station read while
+	// the setup AP is active. One second gives immediate "Phone connected"
+	// feedback after Wi-Fi association, and with stationLeftPolls consecutive
+	// empty reads puts the join QR back within 2–3 s after a phone drops —
+	// invisible next to the AP's own beacons.
+	stationPollInterval = time.Second
 	// stationPollTimeout bounds one kernel read; a read that outlives it is
 	// reported unknown by the counter and counted toward the give-up.
 	stationPollTimeout = 1500 * time.Millisecond
-	// stationLeftPolls is how many consecutive reads without the attached
-	// phone mean "left".
+	// stationLeftPolls is how many consecutive reads without the station
+	// mean "left".
 	stationLeftPolls = 2
 	// stationUnknownGiveUp is how many consecutive unknown reads switch the
 	// poll off for the raise.
@@ -2903,6 +2943,7 @@ const (
 // never coming back. Caller holds mu.
 func (m *Machine) clearAttachLatchLocked() {
 	m.apClientSeen = false
+	m.apStationConnected = false
 	m.apAttachPending = false
 	m.apAttachPaintedAt = time.Time{}
 	m.apAttachIP = ""
@@ -2920,11 +2961,11 @@ func (m *Machine) resetStationPollLocked() {
 
 // stationWatchWantedLocked reports whether the current raise wants the
 // station poll running: a counter is wired, the AP is up in its active
-// state, an Apple client has attached (the latch that paints the
-// portal-address QR), and the poll has not given up. Caller holds mu.
+// state, and the poll has not given up. Before an Apple probe arrives it
+// watches for initial association (immediate "Phone connected" feedback);
+// once attached it watches for that phone's departure. Caller holds mu.
 func (m *Machine) stationWatchWantedLocked() bool {
-	return m.stations != nil && m.apUp && m.state == StateAPActive &&
-		m.apClientSeen && !m.apStationWatchOff
+	return m.stations != nil && m.apUp && m.state == StateAPActive && !m.apStationWatchOff
 }
 
 // ensureStationWatcher runs on the loop goroutine after every event and
@@ -2995,12 +3036,13 @@ func (m *Machine) watchAttachedStations(ctx context.Context, gen uint64) {
 func (m *Machine) readAttachedPresence(ctx context.Context, gen uint64) (present, known, wanted bool) {
 	m.mu.Lock()
 	wanted = gen == m.apRaiseGen && m.stationWatchWantedLocked()
+	attached := m.apClientSeen
 	ip, mac := m.apAttachIP, m.apAttachMAC
 	m.mu.Unlock()
 	if !wanted {
 		return false, false, false
 	}
-	if mac == "" && ip != "" && m.neighborMAC != nil {
+	if attached && mac == "" && ip != "" && m.neighborMAC != nil {
 		if resolved, ok := m.neighborMAC(ip); ok {
 			mac = resolved
 			m.mu.Lock()
@@ -3026,6 +3068,36 @@ func (m *Machine) readAttachedPresence(ctx context.Context, gen uint64) (present
 	if !ok {
 		return false, false, true
 	}
+
+	m.mu.Lock()
+	unignoredPresent := false
+	if gen == m.apRaiseGen {
+		m.apLastStations = append(m.apLastStations[:0], macs...)
+		if !attached && len(m.apIgnoredMACs) > 0 {
+			live := make(map[string]struct{}, len(macs))
+			for _, sta := range macs {
+				live[strings.ToLower(sta)] = struct{}{}
+			}
+			for ignored := range m.apIgnoredMACs {
+				if _, stillHere := live[ignored]; !stillHere {
+					delete(m.apIgnoredMACs, ignored)
+				}
+			}
+		}
+		if !attached {
+			for _, sta := range macs {
+				if _, skip := m.apIgnoredMACs[strings.ToLower(sta)]; !skip {
+					unignoredPresent = true
+					break
+				}
+			}
+		}
+	}
+	m.mu.Unlock()
+
+	if !attached {
+		return unignoredPresent, true, true
+	}
 	if mac == "" {
 		return len(macs) > 0, true, true
 	}
@@ -3038,26 +3110,101 @@ func (m *Machine) readAttachedPresence(ctx context.Context, gen uint64) (present
 }
 
 // applyStationPoll handles one evStationPoll on the loop goroutine. A
-// reading from another raise, or one landing after the latch cleared, is
-// dropped. Consecutive reads that do not see the attached phone
-// (stationLeftPolls) mean it left: hand the latch back and paint the join QR
-// again with ClientLeft set, so the screen shows the code the next scan needs
-// and says why. Consecutive unknown reads (stationUnknownGiveUp) switch the poll off
-// for the raise; the silence re-arm remains. Like the idle re-arm, this is a
-// repaint, not a transition.
+// reading from another raise, or one landing after the AP went down, is
+// dropped.
+//
+// While the portal-address QR is painted (apClientSeen), stationLeftPolls
+// consecutive reads without the attached phone mean it left: hand the latch
+// back and paint the join QR again with ClientLeft set. Before an Apple probe
+// arrives (!apClientSeen), the first read seeing an associated station paints
+// immediate "Phone connected" feedback on the setup panel, and
+// stationLeftPolls empty reads clear it back to idle copy. Consecutive unknown
+// reads (stationUnknownGiveUp) switch the poll off for the raise; the silence
+// re-arm remains. Like the idle re-arm, these are repaints, not transitions.
 func (m *Machine) applyStationPoll(gen uint64, present, known bool) {
 	m.mu.Lock()
 	if gen != m.apRaiseGen || !m.stationWatchWantedLocked() {
 		m.mu.Unlock()
 		return
 	}
+	attached := m.apClientSeen
+	info := m.apInfo
+	joinFailure := m.lastJoinFailureLocked()
+
+	if !attached {
+		var connectedNow, clearedNow, gaveUp bool
+		switch {
+		case !known:
+			m.apStationZero = 0
+			m.apStationUnknown++
+			if m.apStationUnknown >= stationUnknownGiveUp {
+				m.apStationWatchOff = true
+				gaveUp = true
+			}
+		case present:
+			m.apStationUnknown = 0
+			m.apStationZero = 0
+			if !m.apStationConnected {
+				m.apStationConnected = true
+				connectedNow = true
+			}
+		default:
+			m.apStationUnknown = 0
+			if m.apStationConnected {
+				m.apStationZero++
+				if m.apStationZero >= stationLeftPolls {
+					m.apStationConnected = false
+					m.apStationZero = 0
+					clearedNow = true
+				}
+			}
+		}
+		m.mu.Unlock()
+		if gaveUp {
+			m.logger.Warn("provisioning: station poll gave up for this raise; the portal-silence re-arm remains", zap.String("ssid", info.SSID))
+			return
+		}
+		if info.SSID == "" {
+			return
+		}
+		if connectedNow {
+			m.logger.Info("provisioning: station associated with setup AP; showing connecting feedback", zap.String("ssid", info.SSID))
+			m.notify(StateAPActive, Detail{
+				SSID:             info.SSID,
+				PSK:              info.PSK,
+				PortalURL:        info.PortalURL,
+				StationConnected: true,
+				JoinFailure:      joinFailure,
+				Reason:           ReasonAPStationConnected,
+				Message:          "Phone connected to the setup Wi-Fi; waiting for setup",
+			})
+		} else if clearedNow {
+			m.logger.Info("provisioning: associated station left before setup opened; restoring join QR", zap.String("ssid", info.SSID))
+			m.notify(StateAPActive, Detail{
+				SSID:        info.SSID,
+				PSK:         info.PSK,
+				PortalURL:   info.PortalURL,
+				JoinFailure: joinFailure,
+				Reason:      ReasonAPStationLeft,
+				Message:     "Scan the QR code to set up Wi-Fi",
+			})
+		}
+		return
+	}
+
 	left, gaveUp := m.recordStationPollLocked(present, known)
 	if left {
+		if len(m.apLastStations) > 0 {
+			if m.apIgnoredMACs == nil {
+				m.apIgnoredMACs = make(map[string]struct{}, len(m.apLastStations))
+			}
+			for _, sta := range m.apLastStations {
+				m.apIgnoredMACs[strings.ToLower(sta)] = struct{}{}
+			}
+		}
 		m.clearAttachLatchLocked()
 		m.resetStationPollLocked()
 	}
-	info := m.apInfo
-	joinFailure := m.lastJoinFailureLocked()
 	m.mu.Unlock()
 	if gaveUp {
 		m.logger.Warn("provisioning: station poll gave up for this raise; the portal-silence re-arm remains", zap.String("ssid", info.SSID))
@@ -3151,6 +3298,8 @@ func (m *Machine) ensureAPDown(ctx context.Context) bool {
 	m.apInfo = softap.Info{}
 	m.clearAttachLatchLocked()
 	m.resetStationPollLocked()
+	m.apIgnoredMACs = nil
+	m.apLastStations = nil
 	m.apDownPending = !downOK
 	m.mu.Unlock()
 	if downOK {

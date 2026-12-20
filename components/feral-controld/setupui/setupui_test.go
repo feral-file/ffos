@@ -112,6 +112,16 @@ func TestTypedMethodsEmitContractPayloads(t *testing.T) {
 			absent: []string{"client_attached"},
 		},
 		{
+			name:      "softap connecting qr flags station_connected without passive",
+			call:      func(s *Service) { s.ShowSoftAPConnectingQR("FF1-abc", "secret123", "http://10.42.0.1") },
+			wantState: stateSoftAPQR,
+			wantFields: map[string]any{
+				"ssid": "FF1-abc", "password": "secret123", "portal_url": "http://10.42.0.1",
+				"station_connected": true,
+			},
+			absent: []string{"client_attached", "passive"},
+		},
+		{
 			name:      "softap portal qr flags the attached phase",
 			call:      func(s *Service) { s.ShowSoftAPPortalQR("FF1-abc", "secret123", "http://10.42.0.1") },
 			wantState: stateSoftAPQR,

@@ -49,6 +49,10 @@ func (s *spyNarrationUI) ShowSoftAPQR(ssid, psk, portalURL string, passive bool)
 	s.calls = append(s.calls, "softap")
 	s.softAPPortalURLs = append(s.softAPPortalURLs, portalURL)
 }
+func (s *spyNarrationUI) ShowSoftAPConnectingQR(ssid, psk, portalURL string) {
+	s.calls = append(s.calls, "softap_connecting")
+	s.softAPPortalURLs = append(s.softAPPortalURLs, portalURL)
+}
 func (s *spyNarrationUI) ShowSoftAPPortalQR(ssid, psk, portalURL string) {
 	s.calls = append(s.calls, "softap_portal")
 	s.softAPPortalURLs = append(s.softAPPortalURLs, portalURL)
@@ -641,16 +645,20 @@ func TestSetupNotifierAttachedClientRepaintsPortalQR(t *testing.T) {
 
 	raise := provisioning.Detail{SSID: "FF1-abc", PSK: "abc12345", PortalURL: "http://10.42.0.1", Reason: "ap-active"}
 	n.OnStateChange(provisioning.StateAPActive, raise)
+	connecting := raise
+	connecting.StationConnected = true
+	connecting.Reason = provisioning.ReasonAPStationConnected
+	n.OnStateChange(provisioning.StateAPActive, connecting)
 	attached := raise
 	attached.ClientAttached = true
 	attached.Reason = provisioning.ReasonAPClientAttached
 	n.OnStateChange(provisioning.StateAPActive, attached)
 
-	if got, want := strings.Join(spy.calls, ","), "softap,softap_portal"; got != want {
+	if got, want := strings.Join(spy.calls, ","), "softap,softap_connecting,softap_portal"; got != want {
 		t.Fatalf("calls = %q; want %q", got, want)
 	}
-	if got := spy.softAPPortalURLs; len(got) != 2 || got[1] != "http://10.42.0.1" {
-		t.Fatalf("portal URLs = %v; want the raise address carried into the attached repaint", got)
+	if got := spy.softAPPortalURLs; len(got) != 3 || got[1] != "http://10.42.0.1" || got[2] != "http://10.42.0.1" {
+		t.Fatalf("portal URLs = %v; want the raise address carried into connecting and attached repaints", got)
 	}
 	if !n.narrating {
 		t.Fatal("attached repaint must keep narration ownership")
@@ -660,7 +668,8 @@ func TestSetupNotifierAttachedClientRepaintsPortalQR(t *testing.T) {
 	// it must fall through to the join-failed / no-op legs, never paint a
 	// portal QR with an empty address.
 	n.OnStateChange(provisioning.StateAPActive, provisioning.Detail{ClientAttached: true})
-	if got := strings.Join(spy.calls, ","); got != "softap,softap_portal" {
+	n.OnStateChange(provisioning.StateAPActive, provisioning.Detail{StationConnected: true})
+	if got := strings.Join(spy.calls, ","); got != "softap,softap_connecting,softap_portal" {
 		t.Fatalf("credential-less attached detail painted: %q", got)
 	}
 }

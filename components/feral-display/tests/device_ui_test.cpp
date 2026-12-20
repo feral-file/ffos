@@ -152,6 +152,8 @@ int main(int argc,char** argv){
     save(landscape,std::string(argv[2])+"/tombstone.png");
     const ff::Json claim={{"owner","setup"},{"state","claim_qr"},{"fields",{{"url","https://example.org/claim?token=SYNTHETIC-TEST"},{"device_name","My Art Computer"}}}};
     const ff::Json wifi={{"owner","setup"},{"state","softap_qr"},{"fields",{{"ssid","FF1-test:;"},{"password","fake;password"},{"portal_url","http://10.42.0.1/"}}}};
+    const ff::Json wifi_connecting={{"owner","setup"},{"state","softap_qr"},{"fields",{{"ssid","FF1-test:;"},{"password","fake;password"},{"portal_url","http://10.42.0.1/"},{"station_connected",true}}}};
+    const ff::Json wifi_attached={{"owner","setup"},{"state","softap_qr"},{"fields",{{"ssid","FF1-test:;"},{"password","fake;password"},{"portal_url","http://10.42.0.1/"},{"client_attached",true}}}};
     for(auto [w,h]:{std::pair{1920,1080},std::pair{1080,1920},std::pair{1920,1920},std::pair{3840,2160}}){
       auto result=ff::render_panel(claim,w,h);check(result.width==w&&result.height==h&&result.rgba[3]==209,"Panel dimensions or 82% dimming changed");
       if(w==1080 && h==1920){
@@ -161,7 +163,14 @@ int main(int argc,char** argv){
         check(result.rgba[(size_t(888)*w+w/2)*4]==255,"Portrait claim title wrapped and displaced the QR");
       }
       save(result,std::string(argv[2])+"/claim-"+std::to_string(w)+"x"+std::to_string(h)+".png");
-      save(ff::render_panel(wifi,w,h),std::string(argv[2])+"/wifi-"+std::to_string(w)+"x"+std::to_string(h)+".png");
+      auto wifi_panel=ff::render_panel(wifi,w,h);
+      auto connecting_panel=ff::render_panel(wifi_connecting,w,h);
+      auto attached_panel=ff::render_panel(wifi_attached,w,h);
+      check(connecting_panel.rgba!=wifi_panel.rgba,"Station-connected setup panel must repaint with connecting copy");
+      check(attached_panel.rgba!=wifi_panel.rgba,"Attached setup panel must repaint with portal QR");
+      save(wifi_panel,std::string(argv[2])+"/wifi-"+std::to_string(w)+"x"+std::to_string(h)+".png");
+      save(connecting_panel,std::string(argv[2])+"/wifi-connecting-"+std::to_string(w)+"x"+std::to_string(h)+".png");
+      save(attached_panel,std::string(argv[2])+"/wifi-attached-"+std::to_string(w)+"x"+std::to_string(h)+".png");
     }
     std::cout<<"Device font, title card timing and panel raster checks passed\n";return 0;
   }catch(const std::exception& e){std::cerr<<e.what()<<'\n';return 1;}

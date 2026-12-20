@@ -210,6 +210,10 @@
     var misses = 0;
     var inflight = false;
     var handedOff = false;
+    var wasHidden = false;
+    var activeCtl = null;
+    var activeGen = 0;
+    var pollTimer = null;
     var formTouched = function () {
       var pw = document.getElementById('password');
       var manual = document.getElementById('ssid-manual');
@@ -219,8 +223,22 @@
       var active = document.activeElement;
       return !!active && active !== document.body && main.contains(active);
     };
+    var clearPollTimer = function () {
+      if (pollTimer !== null) {
+        clearTimeout(pollTimer);
+        pollTimer = null;
+      }
+    };
+    var schedulePoll = function (ms) {
+      clearPollTimer();
+      pollTimer = setTimeout(function () {
+        pollTimer = null;
+        poll();
+      }, ms);
+    };
     var handOff = function () {
       handedOff = true;
+      clearPollTimer();
       while (main.firstChild) main.removeChild(main.firstChild);
       var brand = document.createElement('p');
       brand.className = 'brand';
@@ -235,17 +253,20 @@
       main.appendChild(note);
       setTimeout(watchForReturn, 3000);
     };
-    var boundedFetch = function () {
+    var boundedFetch = function (timeoutMs) {
       var opts = { cache: 'no-store' };
       if (handedOff) opts.headers = { 'X-Setup-Watcher': '1' };
       var ctl = new AbortController();
+      activeCtl = ctl;
       opts.signal = ctl.signal;
-      var timer = setTimeout(function () { ctl.abort(); }, 1500);
+      var timer = setTimeout(function () { ctl.abort(); }, timeoutMs || 1500);
       return fetch('/status', opts).then(function (r) {
         clearTimeout(timer);
+        if (activeCtl === ctl) activeCtl = null;
         return r;
       }, function (err) {
         clearTimeout(timer);
+        if (activeCtl === ctl) activeCtl = null;
         throw err;
       });
     };
@@ -253,7 +274,7 @@
     // (the join failed, or a new session) unless the state is still the
     // 20 ms "joining" window; reload into the picker the server renders.
     var watchForReturn = function () {
-      boundedFetch().then(function (r) {
+      boundedFetch(1500).then(function (r) {
         if (!r.ok) { setTimeout(watchForReturn, 3000); return; }
         return r.json().then(function (st) {
           if (st && st.state === 'joining') { setTimeout(watchForReturn, 3000); return; }
@@ -265,12 +286,24 @@
     };
     var poll = function () {
       if (handedOff || inflight) return;
+      clearPollTimer();
       inflight = true;
-      boundedFetch().then(function (r) {
+      var gen = ++activeGen;
+      // After iOS's native captive sheet covers and uncovers this Safari tab,
+      // the hotspot is usually already gone; use tighter bounds when the form
+      // is untouched so the user is not left staring at a dead picker for ~6 s.
+      var fastReturn = wasHidden && !formTouched();
+      var timeoutMs = fastReturn ? 700 : 1500;
+      var missLimit = fastReturn ? 2 : 3;
+      var retryMs = fastReturn ? 200 : 1000;
+      boundedFetch(timeoutMs).then(function (r) {
+        if (gen !== activeGen || handedOff) return;
         inflight = false;
         misses = 0;
-        if (!r.ok) { setTimeout(poll, 2000); return; }
+        wasHidden = false;
+        if (!r.ok) { schedulePoll(2000); return; }
         return r.json().then(function (st) {
+          if (gen !== activeGen || handedOff) return;
           if (st && (st.state === 'joining' || st.state === 'succeeded')) {
             handOff();
             return;
@@ -279,20 +312,36 @@
             window.location.reload();
             return;
           }
-          setTimeout(poll, 2000);
+          schedulePoll(2000);
         });
       }).catch(function () {
+        if (gen !== activeGen || handedOff) return;
         inflight = false;
         misses += 1;
-        if (misses >= 3 && !formTouched()) {
+        if (misses >= missLimit && !formTouched()) {
           handOff();
           return;
         }
-        setTimeout(poll, 1000);
+        schedulePoll(retryMs);
       });
     };
     document.addEventListener('visibilitychange', function () {
-      if (document.visibilityState === 'visible' && !handedOff) poll();
+      if (document.visibilityState === 'hidden') {
+        wasHidden = true;
+        return;
+      }
+      if (document.visibilityState === 'visible' && !handedOff) {
+        if (inflight && activeCtl) {
+          // A pre-sheet poll frozen by iOS while Safari sat under the native
+          // sheet must not stall the post-sheet check.
+          activeGen += 1;
+          inflight = false;
+          var stale = activeCtl;
+          activeCtl = null;
+          stale.abort();
+        }
+        poll();
+      }
     });
     poll();
   })();

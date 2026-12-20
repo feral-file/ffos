@@ -45,8 +45,8 @@ jobs:
         uses: actions/setup-node@v4
         with:
           node-version: '22'
-      - name: Exercise result page script
-        run: node --test components/feral-controld/portal/result_poll_test.mjs
+      - name: Exercise portal page scripts
+        run: node --test components/feral-controld/portal/result_poll_test.mjs components/feral-controld/portal/index_poll_test.mjs
   test:
     name: Test feral-controld (Go)
     runs-on: ubuntu-latest

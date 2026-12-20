@@ -450,16 +450,70 @@ func TestStationPollSwapsBackWhenThePhoneLeaves(t *testing.T) {
 	assert.Equal(t, "abc12345", last.Detail.PSK, "the join QR repaint carries the credentials")
 	assert.Equal(t, "http://10.42.0.1", last.Detail.PortalURL)
 	assert.Equal(t, StateAPActive, h.m.State())
-	assert.False(t, h.m.stationWatchWantedLocked(), "the latch is handed back, so the poll stops")
+	assert.True(t, h.m.stationWatchWantedLocked(), "the poll keeps watching for the next station while the AP stays active")
 
-	// Further readings after the latch cleared are dropped.
+	// Further empty readings after the latch cleared are idle no-ops.
 	h.m.applyStationPoll(gen, false, true)
 	assert.Equal(t, 1, countReason(h, StateAPActive, ReasonAPClientLeft))
+	assert.Equal(t, 0, countReason(h, StateAPActive, ReasonAPStationConnected))
 
 	// A returning phone re-attaches as a first request, from a clean streak.
 	traffic(portal.ClientApple, attachIP)
 	assert.Equal(t, 1, drainPortalClientEvents(t, h), "the swap-back re-armed the latch")
 	assert.Equal(t, 0, h.m.apStationZero)
+}
+
+// TestStationPollShowsImmediateConnectingFeedbackBeforeProbe: while QR #1 is
+// shown (!apClientSeen), the first poll seeing an associated station emits
+// ReasonAPStationConnected (StationConnected=true, ClientAttached=false,
+// Passive=false) once, and stationLeftPolls empty reads restore the idle join
+// QR if the phone drops before probing.
+func TestStationPollShowsImmediateConnectingFeedbackBeforeProbe(t *testing.T) {
+	ctx := context.Background()
+	fl := &fakeLink{up: false}
+	h := newLinkHarness(t, fl)
+	h.ap.info.PortalURL = "http://10.42.0.1"
+	h.wifi.setProfile(false)
+	h.m.onConnectivity(ctx, false, false)
+	require.Equal(t, StateAPActive, h.m.State())
+	gen := h.m.apRaiseGen
+	require.True(t, h.m.stationWatchWantedLocked(), "active setup AP watches for station arrival")
+
+	// Idle empty reads do nothing.
+	h.m.applyStationPoll(gen, false, true)
+	h.m.applyStationPoll(gen, false, true)
+	assert.Equal(t, 0, countReason(h, StateAPActive, ReasonAPStationConnected))
+	assert.Equal(t, 0, countReason(h, StateAPActive, ReasonAPStationLeft))
+
+	// Station associates: one immediate repaint with StationConnected=true.
+	h.m.applyStationPoll(gen, true, true)
+	h.m.applyStationPoll(gen, true, true)
+	require.Equal(t, 1, countReason(h, StateAPActive, ReasonAPStationConnected))
+	all := h.notifier.details()
+	last := all[len(all)-1]
+	assert.True(t, last.Detail.StationConnected)
+	assert.False(t, last.Detail.ClientAttached)
+	assert.False(t, last.Detail.Passive, "active phone join cancels passive timeout")
+	assert.Equal(t, "abc12345", last.Detail.PSK)
+
+	// One empty read is transient; second consecutive empty read restores join QR.
+	h.m.applyStationPoll(gen, false, true)
+	assert.Equal(t, 0, countReason(h, StateAPActive, ReasonAPStationLeft))
+	h.m.applyStationPoll(gen, false, true)
+	require.Equal(t, 1, countReason(h, StateAPActive, ReasonAPStationLeft))
+	last = h.notifier.details()[len(h.notifier.details())-1]
+	assert.False(t, last.Detail.StationConnected)
+	assert.False(t, last.Detail.ClientAttached)
+
+	// Re-associating then receiving an Apple probe transitions cleanly to Phase 2.
+	h.m.applyStationPoll(gen, true, true)
+	require.Equal(t, 2, countReason(h, StateAPActive, ReasonAPStationConnected))
+	traffic := h.portals[len(h.portals)-1].cfg.TrafficObserved
+	traffic(portal.ClientApple, attachIP)
+	require.Equal(t, 1, drainPortalClientEvents(t, h))
+	h.m.applyPortalClientAttached(ctx, gen)
+	assert.False(t, h.m.apStationConnected, "attached phase clears pre-attach latch")
+	require.Equal(t, 1, countReason(h, StateAPActive, ReasonAPClientAttached))
 }
 
 // TestStationPollUnknownReadBreaksTheEmptyStreak: the "phone left" verdict
@@ -570,11 +624,14 @@ func TestStationWatcherStartsOncePerRaiseAndStops(t *testing.T) {
 			t.Fatal("the watcher's readings never produced the swap-back")
 		}
 	}
+	// The watcher stays running while the AP is active and exits once the AP
+	// tears down.
+	h.m.ensureAPDown(ctx)
 	require.Eventually(t, func() bool {
 		h.m.mu.Lock()
 		defer h.m.mu.Unlock()
 		return h.m.apStationWatchGen == 0
-	}, 10*time.Second, 50*time.Millisecond, "the goroutine exits once the raise no longer wants it")
+	}, 10*time.Second, 50*time.Millisecond, "the goroutine exits once the AP goes down")
 }
 
 // TestLateAddressAttachStartsAFreshIdleWindow: an attach that goes pending

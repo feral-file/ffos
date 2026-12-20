@@ -37,12 +37,13 @@ void validate_overlay(const Json& p) {
   if(owner!="setup")return; // Pairing/recovery schemas are migrated separately.
   static const std::set<std::string> states{"softap_qr","joining","join_failed","updating","claim_qr","ready","hidden","scanning","finalizing","factory_reset","connecting","setup_error"};
   require(states.contains(state),"unsupported","Unsupported setup overlay state");
-  fields(f,{"reason","ssid","password","portal_url","client_attached","passive","url","device_name","version","progress"});
+  fields(f,{"reason","ssid","password","portal_url","client_attached","station_connected","passive","url","device_name","version","progress"});
   // Wi-Fi escaping can double byte length; cap credentials well below QR
   // byte-mode capacity instead of accepting a panel with an unencodable code.
   if(f.contains("passive"))require((state=="softap_qr" || state=="scanning") && f["passive"].is_boolean(),"invalid_params","Invalid passive setup flag");
   if(f.contains("password"))require(f["password"].get_ref<const std::string&>().size()<=128,"invalid_params","SoftAP password exceeds 128 bytes");
   if(f.contains("client_attached"))require(f["client_attached"].is_boolean(),"invalid_params","client_attached must be boolean");
+  if(f.contains("station_connected"))require(f["station_connected"].is_boolean(),"invalid_params","station_connected must be boolean");
   if(f.contains("progress"))require(f["progress"].is_number()&&std::isfinite(f["progress"].get<double>()),"invalid_params","progress must be finite");
   if(state=="softap_qr")require(f.contains("ssid")&&!f["ssid"].get_ref<const std::string&>().empty()&&f["ssid"].get_ref<const std::string&>().size()<=128,"invalid_params","SoftAP SSID is required");
   if(state=="claim_qr")require(f.contains("url")&&http_url(f["url"].get<std::string>()),"invalid_params","Claim QR requires an HTTP(S) URL");
@@ -100,17 +101,38 @@ OverlayPanel overlay_panel(const Json& p) {
   } else if (state == "softap_qr") {
     const auto ssid = f.value("ssid", ""), password = f.value("password", "");
     const auto url = trim(f.value("portal_url", ""));
-    // One join panel, as on the 3.1.0 player: a phone attaching to the
-    // hotspot (`client_attached`) does not change it. The fallback lines
-    // already carry a phone that got no prompt to the setup page.
-    lines = {{title, "Scan the QR code, then follow your phone's prompt to connect"}};
-    if (!reason.empty()) lines.push_back({compact, reason});
-    panel.qr = "WIFI:T:" + std::string(password.empty() ? "nopass" : "WPA") + ";S:" + wifi_escape(ssid) + ";";
-    if (!password.empty()) panel.qr += "P:" + wifi_escape(password) + ";";
-    panel.qr += ";";
-    panel.after_qr = {{compact, "Nothing opened? Wi-Fi Settings → " + bold(ssid) + "\n" +
-        (password.empty() ? "" : "Password " + bold(password) + " · ") + "Keep connected" +
-        (url.empty() ? "" : "\nStill stuck? Mobile data/VPN off → " + bold(url))}};
+    // iOS Camera holds its captive-portal sheet at "waiting for UI" while
+    // Camera stays in front (feral-file#3515, ffos#247). The setup flow makes
+    // the handoff unmistakable:
+    //   1. Idle join QR (Step 1)
+    //   2. Phone associated (station_connected): hide the QR during the short
+    //      DHCP + probe wait so the screen visibly reacts to Step 1
+    //   3. Apple probe received (client_attached + valid portal_url): reveal
+    //      the new portal-URL QR as Step 2 so the still-aimed camera opens the
+    //      Wi-Fi form directly.
+    if (f.value("client_attached", false) && http_url(url)) {
+      lines = {{title, "<span foreground=\"#B9E5FF\">Step 2 — Scan this new code</span>"},
+               {step, "Point your camera at the code, then tap to choose Wi-Fi"}};
+      panel.qr = url;
+      panel.qr_accent = true;
+      panel.after_qr = {{note, "Still stuck? Mobile data/VPN off → " + bold(url) +
+          "\nWi-Fi " + bold(ssid) + (password.empty() ? "" : " · Password " + bold(password)) + " · Keep connected"}};
+    } else if (f.value("station_connected", false)) {
+      lines = {{title, "<span foreground=\"#B9E5FF\">Phone connected</span>"},
+               {subtitle, "Hold on — opening Wi-Fi setup…"}};
+      panel.after_qr = {{note, "If a prompt appears on your phone, tap it. Otherwise, wait a moment." +
+          (url.empty() ? "" : "\nStill stuck? Mobile data/VPN off → " + bold(url))}};
+    } else {
+      lines = {{title, "Step 1 — Connect your phone"},
+               {step, "Point your camera at the code, then tap Join"}};
+      if (!reason.empty()) lines.push_back({compact, reason});
+      panel.qr = "WIFI:T:" + std::string(password.empty() ? "nopass" : "WPA") + ";S:" + wifi_escape(ssid) + ";";
+      if (!password.empty()) panel.qr += "P:" + wifi_escape(password) + ";";
+      panel.qr += ";";
+      panel.after_qr = {{note, "Nothing opened? Wi-Fi Settings → " + bold(ssid) + "\n" +
+          (password.empty() ? "" : "Password " + bold(password) + " · ") + "Keep connected" +
+          (url.empty() ? "" : "\nStill stuck? Mobile data/VPN off → " + bold(url))}};
+    }
   } else if (state == "claim_qr") {
     // The code is the only way to set up the first owner, from any network:
     // this panel must not ask the phone to join the device's Wi-Fi.
