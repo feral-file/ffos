@@ -43,10 +43,17 @@ func TestStoreMintLookupAndExpiry(t *testing.T) {
 		t.Fatalf("unexpected lookup result: ok=%v sess=%+v", ok, sess)
 	}
 
-	// Sliding window refreshes expiry on use.
+	// While pinned (QR still on screen), the token never expires even hours later.
+	now = now.Add(24 * time.Hour)
+	if _, ok := store.Lookup(tok); !ok {
+		t.Fatal("expected pinned on-screen QR token to never expire")
+	}
+
+	// Once released (hideFiles), sliding TTL governs expiry.
+	store.Release(tok)
 	now = now.Add(8 * time.Minute)
 	if _, ok := store.Lookup(tok); !ok {
-		t.Fatal("expected token to remain valid before TTL")
+		t.Fatal("expected released token to remain valid during grace window")
 	}
 	now = now.Add(8 * time.Minute)
 	if _, ok := store.Lookup(tok); !ok {
@@ -54,7 +61,7 @@ func TestStoreMintLookupAndExpiry(t *testing.T) {
 	}
 	now = now.Add(11 * time.Minute)
 	if _, ok := store.Lookup(tok); ok {
-		t.Fatal("expected idle token to expire past TTL")
+		t.Fatal("expected idle released token to expire past TTL")
 	}
 }
 

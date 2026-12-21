@@ -115,6 +115,7 @@ type Coordinator struct {
 	mu             sync.Mutex
 	lastOccurrence string
 	lastSeq        uint64
+	activeToken    string
 }
 
 // NewCoordinator constructs a Coordinator for Watch or direct unit tests.
@@ -140,12 +141,26 @@ func NewCoordinator(
 	}
 }
 
+func (c *Coordinator) releaseActiveToken() {
+	c.mu.Lock()
+	tok := c.activeToken
+	c.activeToken = ""
+	c.mu.Unlock()
+	if tok != "" && c.store != nil {
+		c.store.Release(tok)
+	}
+}
+
 // OnOverride satisfies overlay.Listener when a higher-priority overlay (such as
 // setup or browser pairing) replaces the work-files QR.
-func (c *Coordinator) OnOverride(_ overlay.Overlay) {}
+func (c *Coordinator) OnOverride(_ overlay.Overlay) {
+	c.releaseActiveToken()
+}
 
 // OnClose satisfies overlay.Listener.
-func (c *Coordinator) OnClose() {}
+func (c *Coordinator) OnClose() {
+	c.releaseActiveToken()
+}
 
 // HandleSnapshot reconciles one feral-display snapshot delivery.
 func (c *Coordinator) HandleSnapshot(ctx context.Context, snap playerlink.Snapshot, initial bool) {
@@ -159,7 +174,12 @@ func (c *Coordinator) HandleSnapshot(ctx context.Context, snap playerlink.Snapsh
 			c.lastOccurrence = ""
 			c.lastSeq = 0
 		}
+		tok := c.activeToken
+		c.activeToken = ""
 		c.mu.Unlock()
+		if tok != "" && c.store != nil {
+			c.store.Release(tok)
+		}
 		if c.overlays != nil {
 			_ = c.overlays.HideOwned(c)
 		}
@@ -185,6 +205,7 @@ func (c *Coordinator) HandleSnapshot(ctx context.Context, snap playerlink.Snapsh
 	}
 
 	var o overlay.Overlay
+	var newToken string
 	ip := strings.TrimSpace(c.lanAddr())
 	if ip == "" {
 		o = overlay.Overlay{
@@ -201,6 +222,7 @@ func (c *Coordinator) HandleSnapshot(ctx context.Context, snap playerlink.Snapsh
 			c.logger.Warn("Cannot mint work files token", zap.Error(err))
 			return
 		}
+		newToken = token
 		hostPort := net.JoinHostPort(ip, strconv.Itoa(c.hubPort))
 		o = overlay.Overlay{
 			Kind: KindQR,
@@ -213,16 +235,29 @@ func (c *Coordinator) HandleSnapshot(ctx context.Context, snap playerlink.Snapsh
 	}
 
 	if c.overlays == nil {
+		if newToken != "" && c.store != nil {
+			c.store.Release(newToken)
+		}
 		return
 	}
 	_, _, err := c.overlays.Show(ctx, c, o, overlay.Automatic)
 	if err != nil {
+		if newToken != "" && c.store != nil {
+			c.store.Release(newToken)
+		}
 		if errors.Is(err, overlay.ErrRejected) {
 			c.logger.Info("Work files QR deferred: another overlay owns the screen")
 		} else {
 			c.logger.Warn("Failed to queue work files overlay", zap.Error(err))
 		}
 		return
+	}
+	c.mu.Lock()
+	prev := c.activeToken
+	c.activeToken = newToken
+	c.mu.Unlock()
+	if prev != "" && prev != newToken && c.store != nil {
+		c.store.Release(prev)
 	}
 }
 

@@ -32,10 +32,14 @@ var (
 )
 
 // Session binds one unguessable capability token to a work's folder.
+// While Pinned is true (the QR code is on screen), the session never expires;
+// once released (hideFiles or work switch), ExpiresAt grants a grace window so
+// a collector who already scanned the code can finish downloading.
 type Session struct {
 	Token     string
 	WorkKey   string
 	Title     string
+	Pinned    bool
 	CreatedAt time.Time
 	ExpiresAt time.Time
 }
@@ -139,10 +143,29 @@ func (s *Store) Mint(workKey, title string) (string, error) {
 		Token:     token,
 		WorkKey:   workKey,
 		Title:     strings.TrimSpace(title),
+		Pinned:    true,
 		CreatedAt: now,
 		ExpiresAt: now.Add(s.ttl),
 	}
 	return token, nil
+}
+
+// Release unpins token (e.g. when hideFiles() removes the QR from the screen)
+// and starts its post-hide grace period.
+func (s *Store) Release(token string) {
+	if token == "" {
+		return
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	sess, ok := s.sessions[token]
+	if !ok {
+		return
+	}
+	sess.Pinned = false
+	sess.ExpiresAt = s.now().Add(s.ttl)
+	s.sessions[token] = sess
 }
 
 // Lookup resolves an active capability token and extends its sliding expiry.
@@ -158,7 +181,7 @@ func (s *Store) Lookup(token string) (Session, bool) {
 	if !ok {
 		return Session{}, false
 	}
-	if now.After(sess.ExpiresAt) {
+	if !sess.Pinned && now.After(sess.ExpiresAt) {
 		delete(s.sessions, token)
 		return Session{}, false
 	}
@@ -169,7 +192,7 @@ func (s *Store) Lookup(token string) (Session, bool) {
 
 func (s *Store) pruneLocked(now time.Time) {
 	for tok, sess := range s.sessions {
-		if now.After(sess.ExpiresAt) {
+		if !sess.Pinned && now.After(sess.ExpiresAt) {
 			delete(s.sessions, tok)
 		}
 	}
@@ -178,16 +201,23 @@ func (s *Store) pruneLocked(now time.Time) {
 func (s *Store) evictOldestLocked() {
 	var oldestTok string
 	var oldestTime time.Time
-	first := true
-	for tok, sess := range s.sessions {
-		if first || sess.CreatedAt.Before(oldestTime) {
-			oldestTok = tok
-			oldestTime = sess.CreatedAt
-			first = false
+	found := false
+	// Prefer evicting unpinned sessions so a live on-screen QR is never evicted.
+	for _, wantPinned := range []bool{false, true} {
+		for tok, sess := range s.sessions {
+			if sess.Pinned != wantPinned {
+				continue
+			}
+			if !found || sess.CreatedAt.Before(oldestTime) {
+				oldestTok = tok
+				oldestTime = sess.CreatedAt
+				found = true
+			}
 		}
-	}
-	if !first {
-		delete(s.sessions, oldestTok)
+		if found {
+			delete(s.sessions, oldestTok)
+			return
+		}
 	}
 }
 
