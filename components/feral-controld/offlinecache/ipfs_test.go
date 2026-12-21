@@ -400,6 +400,7 @@ func TestIPFSPeerThatConnectsRetriesWaitingReads(t *testing.T) {
 	defer restore()
 	restorePoll := offlinecache.SetIPFSPeeringPollForTest(5 * time.Millisecond)
 	defer restorePoll()
+	defer offlinecache.SetIPFSPeerRetryEveryForTest(0)()
 	store, _ := newTestStore(t)
 	reader := &peeringIPFS{fakeIPFS: &fakeIPFS{files: map[string]string{"index.html": "x"}, err: errors.New("ipfs: no data arrived")}}
 	reader.set("ff")
@@ -464,4 +465,66 @@ func TestIPFSRetryDueAtOnceStartsANewRead(t *testing.T) {
 		_, err := store.LoadItem(offlinecache.SourceKey(ipfsLocal(t, source)))
 		return err == nil
 	}, 5*time.Second, time.Millisecond)
+}
+
+// A peer that drops and redials every few seconds brings the retries forward
+// once, not on every redial.
+func TestIPFSPeerThatKeepsRedialingRetriesOnce(t *testing.T) {
+	restore := offlinecache.SetIPFSRetryDelaysForTest(time.Hour)
+	defer restore()
+	defer offlinecache.SetIPFSPeeringPollForTest(5 * time.Millisecond)()
+	defer offlinecache.SetIPFSPeerRetryEveryForTest(time.Hour)()
+	store, _ := newTestStore(t)
+	reader := &peeringIPFS{fakeIPFS: &fakeIPFS{files: map[string]string{"index.html": "x"}, err: errors.New("ipfs: no data arrived")}}
+	reader.set()
+	m := newTestMaterializer(t, store, nil, offlinecache.DeviceLocalMaterializerConfig{IPFS: reader, StagingDir: t.TempDir()})
+	time.Sleep(30 * time.Millisecond)
+	m.Ensure(t.Context(), []dp1playlist.PlaylistItem{{Source: "ipfs://" + ipfsCID + "/"}}, 0)
+	m.DrainForTest()
+	require.Len(t, reader.fetched(), 1)
+
+	reader.set("ff")
+	require.Eventually(t, func() bool { return len(reader.fetched()) == 2 }, 5*time.Second, 5*time.Millisecond, "the first reconnection retries")
+	m.DrainForTest()
+	for range 5 {
+		reader.set()
+		time.Sleep(20 * time.Millisecond)
+		reader.set("ff")
+		time.Sleep(20 * time.Millisecond)
+	}
+	m.DrainForTest()
+	assert.Len(t, reader.fetched(), 2, "later reconnections within the hour retry nothing")
+}
+
+// A reconnection inside the window is not lost: once the window ends, with the
+// peer still there, the waiting reads start (PR #287 review F1).
+func TestIPFSPeerBackInsideTheWindowRetriesWhenItEnds(t *testing.T) {
+	restore := offlinecache.SetIPFSRetryDelaysForTest(time.Hour)
+	defer restore()
+	defer offlinecache.SetIPFSPeeringPollForTest(5 * time.Millisecond)()
+	defer offlinecache.SetIPFSPeerRetryEveryForTest(300 * time.Millisecond)()
+	store, _ := newTestStore(t)
+	reader := &peeringIPFS{fakeIPFS: &fakeIPFS{files: map[string]string{"index.html": "x"}, err: errors.New("ipfs: no data arrived")}}
+	reader.set()
+	m := newTestMaterializer(t, store, nil, offlinecache.DeviceLocalMaterializerConfig{IPFS: reader, StagingDir: t.TempDir()})
+	time.Sleep(30 * time.Millisecond)
+	source := "ipfs://" + ipfsCID + "/"
+	m.Ensure(t.Context(), []dp1playlist.PlaylistItem{{Source: source}}, 0)
+	m.DrainForTest()
+
+	reader.set("ff")
+	require.Eventually(t, func() bool { return len(reader.fetched()) == 2 }, 5*time.Second, 5*time.Millisecond, "the first reconnection retries")
+	m.DrainForTest()
+	reader.mu.Lock()
+	reader.err = nil
+	reader.mu.Unlock()
+	reader.set()
+	time.Sleep(20 * time.Millisecond)
+	reader.set("ff") // back inside the window, and stays
+	time.Sleep(100 * time.Millisecond)
+	assert.Len(t, reader.fetched(), 2, "not inside the window")
+	require.Eventually(t, func() bool {
+		_, err := store.LoadItem(offlinecache.SourceKey(ipfsLocal(t, source)))
+		return err == nil
+	}, 5*time.Second, 5*time.Millisecond, "when the window ends")
 }

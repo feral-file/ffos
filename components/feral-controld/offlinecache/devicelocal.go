@@ -377,7 +377,7 @@ func NewDeviceLocalMaterializer(cfg DeviceLocalMaterializerConfig) *DeviceLocalM
 		}
 	}
 	if p, ok := m.ipfs.(IPFSPeering); ok {
-		go m.watchPeering(p, ipfsPeeringPoll)
+		go m.watchPeering(p, ipfsPeeringPoll, ipfsPeerRetryEvery)
 	}
 	return m
 }
