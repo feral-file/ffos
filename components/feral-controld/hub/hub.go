@@ -26,6 +26,7 @@ import (
 )
 
 const (
+	HUB_PORT            = 1111
 	HUB_ADDRESS         = "0.0.0.0:1111"
 	READ_HEADER_TIMEOUT = 10 * time.Second
 	READ_TIMEOUT        = 30 * time.Second
@@ -68,12 +69,21 @@ type hub struct {
 	// control is the feral-file#3551 control gate (see control.go); nil when
 	// control.enabled is false.
 	control ControlGate
+
+	// workFilesHandler serves read-only saved work outputs under /files/<token>/
+	// (feral-file#3671).
+	workFilesHandler http.Handler
 }
 
 // SetContactObserver wires the control-plane contact signal (see
 // contactObserver). Call before Start.
 func (h *hub) SetContactObserver(fn func()) {
 	h.contactObserver = fn
+}
+
+// SetWorkFiles wires the read-only work-files HTTP handler. Call before Start.
+func (h *hub) SetWorkFiles(handler http.Handler) {
+	h.workFilesHandler = handler
 }
 
 func New(
@@ -142,6 +152,7 @@ func (h *hub) routes() {
 	mux.HandleFunc("/api/status", h.withMiddleware("status", h.handleStatus))
 	mux.HandleFunc("/api/v2/status", h.withMiddleware("status_v2", h.handleStatusV2))
 	mux.HandleFunc("/api/screenshot", h.withMiddleware("screenshot", h.handleScreenshot))
+	mux.HandleFunc("/files/", h.withMiddleware("work_files", h.handleWorkFiles))
 	mux.HandleFunc("/metrics", h.withMiddleware("metrics", metrics.ServeHTTP))
 
 	// Chokepoint completeness: without this, the ServeMux serves unmatched
@@ -431,6 +442,15 @@ func screenshotErrorStatus(err error) int {
 		return http.StatusGatewayTimeout
 	}
 	return http.StatusBadGateway
+}
+
+// handleWorkFiles delegates /files/<token>/... to the work-files handler.
+func (h *hub) handleWorkFiles(w http.ResponseWriter, r *http.Request) {
+	if h.workFilesHandler == nil {
+		http.NotFound(w, r)
+		return
+	}
+	h.workFilesHandler.ServeHTTP(w, r)
 }
 
 // handleNotification handles GET /api/notification endpoint and upgrades to WebSocket

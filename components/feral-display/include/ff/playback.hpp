@@ -124,6 +124,10 @@ class Playback {
   bool service_failure() const { return service_failure_; }
   bool offline_capture_active() const { return offline_capture_active_; }
   Json overlay() const;
+  // Work-files QR overlays sit over an interactive work without stealing
+  // keyboard or pointer input, so the work can still receive the input that
+  // calls window.ff1.hideFiles().
+  bool allows_input() const;
   // Whether the bundled setup artwork may fill an otherwise empty screen. It
   // follows the stored setup request, not overlay(): narration that paints no
   // panel still keeps the artwork on a unit with nothing saved to play.
@@ -155,6 +159,9 @@ class Playback {
   // spawning a second headless browser.
   void live_observed(const std::string& occurrence, const std::string& source, Json resources,
                      bool incomplete = false, const std::string& entry = {});
+  // Work-initiated request from window.ff1.showFiles() / hideFiles().
+  void work_files_request(const std::string& occurrence, const std::string& work_key,
+                          const std::string& title, bool visible);
   void release_input();
   void defer_input_release(bool defer);
  private:
@@ -218,6 +225,8 @@ class Playback {
   std::function<void(const std::string&, double)> seek_;
   Json media_status_ = nullptr;
   Json live_observed_ = nullptr;
+  Json work_files_ = nullptr;
+  uint64_t work_files_seq_ = 0;
   Json engine_status_ = nullptr, packaged_engine_ = nullptr;
   Json runtime_notice_ = nullptr;
   Json presentation_failure_ = nullptr;

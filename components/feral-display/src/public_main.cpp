@@ -91,6 +91,7 @@ extern "C" int ff_host(int argc, char** argv) {
     std::map<std::string, std::unique_ptr<ff::PublicBrowser>> clients;
     // Works that WebGL showed cannot read hardware-decoded video on this GPU.
     ff::SoftwareVideoWorks software_video(state_path + "/software-video-decode.json");
+    ff::WorkFilesCommitter work_files_committer(state_path + "/work-files");
     ff::ArtworkCache artwork_cache((root / "feral-display").string());
     protocol.set_cache_clear([&] { artwork_cache.clear(); });
     std::map<std::string, std::unique_ptr<ff::MediaClient>> media;
@@ -243,7 +244,7 @@ extern "C" int ff_host(int argc, char** argv) {
           (!playback.desired() || playback.desired()->id != transition->incoming ||
            playback.desired()->display_revision != transition->incoming_revision ||
            playback.desired()->stage == "failed" || !playback.visible() ||
-           !playback.overlay().is_null() || playback.service_failure() ||
+           !playback.allows_input() || playback.service_failure() ||
            playback.state()["policy"] != transition->policy ||
            playback.state().value("updateOutcome", ff::Json(nullptr)) != transition->update_outcome)) {
         // Retained outgoing pixels are also subject to policy and refresh.
@@ -284,7 +285,7 @@ extern "C" int ff_host(int argc, char** argv) {
       if (!presentation.events([&](const ff::Json& event) {
             try {
               if (event.value("kind", "") == "releaseAll" ||
-                  (playback.overlay().is_null() &&
+                  (playback.allows_input() &&
                    (!playback.desired() || playback.desired()->stage != "failed")))
                 input(event);
             } catch (const std::exception& e) {
@@ -339,7 +340,8 @@ extern "C" int ff_host(int argc, char** argv) {
                     *cache_mode, options.contains("--diagnostic-browser-render-ahead"),
                     cache_mode->empty() ? ff::Json::object() : resolution.streams,
                     cache_mode->empty() ? nullptr : resolution.capture,
-                    software_video.contains(rendering.item.value("source", ""))));
+                    software_video.contains(rendering.item.value("source", "")),
+                    &work_files_committer));
           }
         } catch (const std::exception& e) {
           playback.failed(desired->id, e.what());
@@ -398,7 +400,7 @@ extern "C" int ff_host(int argc, char** argv) {
         client->poll(hold, stage,!transition);
         if(client->pointer_motion){
           sync_input();
-          if(input_ready && playback.overlay().is_null()){
+          if(input_ready && playback.allows_input()){
             input(*client->pointer_motion);
             if(client->pointer_clicked) presentation.pointer(input_state.x(), input_state.y(), true);
           }
@@ -454,7 +456,7 @@ extern "C" int ff_host(int argc, char** argv) {
       // Covered changes cannot replace the texture associated with recorded
       // composition. A later superseding change may need that exact frame
       // when the overlay disappears before the new configuration is ready.
-      if (drawing && (!playback.overlay().is_null() || backdrop_opacity > 0 || playback.service_failure()) &&
+      if (drawing && (!playback.allows_input() || backdrop_opacity > 0 || playback.service_failure()) &&
           !playback.composition().is_null() &&
           playback.composition().value("occurrence", "") == drawing->id &&
           playback.composition_pending())
@@ -474,7 +476,7 @@ extern "C" int ff_host(int argc, char** argv) {
       bool apply_final_configuration = false;
       bool staged_composition = false;
       const bool unobscured =
-          playback.overlay().is_null() && backdrop_opacity == 0 && !playback.service_failure();
+          playback.allows_input() && backdrop_opacity == 0 && !playback.service_failure();
       if (transition && (!unobscured || !playback.visible())) {
         transition.reset();
         stage_fading = false;

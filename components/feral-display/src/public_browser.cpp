@@ -25,6 +25,7 @@
 #include "ff/display.hpp"
 #include "ff/media_kind.hpp"
 #include "ff/profile_gc.hpp"
+#include "ff/work_files.hpp"
 extern char** environ;
 namespace ff {
 namespace {
@@ -55,7 +56,7 @@ PublicBrowser::PublicBrowser(Playback& p, Presentation& ui, Occurrence o,
                              const std::string& bundle_root, const std::string& resources,
                              bool decoration, bool debugger, const std::string& cache_mode,
                              bool render_ahead, Json streams, std::shared_ptr<const CaptureSnapshot> capture,
-                             bool software_video)
+                             bool software_video, WorkFilesCommitter* work_files_committer)
     : id(o.id),
       max_submissions_(render_ahead ? 2 : 1),
       playback_(p),
@@ -63,7 +64,8 @@ PublicBrowser::PublicBrowser(Playback& p, Presentation& ui, Occurrence o,
       occurrence_(std::move(o)),
       profile_(profile),
       offline_(!p.online() || cache_mode == "isolated" || isolated_source(occurrence_.item.at("source"))),
-      bundle_root_(bundle_root) {
+      bundle_root_(bundle_root),
+      work_files_committer_(work_files_committer) {
   resources_ = resources;
   mixed_cache_ = cache_mode == "mixed";
   capture_replay_ = cache_mode == "isolated";
@@ -75,6 +77,8 @@ PublicBrowser::PublicBrowser(Playback& p, Presentation& ui, Occurrence o,
   try {
     std::filesystem::create_directories(profile_);
     auto source = occurrence_.item.at("source").get<std::string>();
+    work_key_ = work_files_key(source);
+    work_title_ = work_files_title(occurrence_.item);
     capture_ = std::move(capture);
     if (!offline_ && !capture_) {
       const auto route = artwork_route(playback_.artwork_sources(), occurrence_.item, source, true);
@@ -176,7 +180,15 @@ PublicBrowser::PublicBrowser(Playback& p, Presentation& ui, Occurrence o,
     close(child_read);
     close(child_write);
     require(rc == 0, "browser_spawn", "Cannot launch public Chromium: " + std::to_string(rc));
-    send("Browser.setDownloadBehavior", {{"behavior", "deny"}});
+    if (!bundled_ && !decoration_ && work_files_committer_ != nullptr) {
+      std::filesystem::create_directories(profile_ + "/downloads");
+      send("Browser.setDownloadBehavior",
+           {{"behavior", "allowAndName"},
+            {"downloadPath", "/profile/downloads"},
+            {"eventsEnabled", true}});
+    } else {
+      send("Browser.setDownloadBehavior", {{"behavior", "deny"}});
+    }
     auto set_permission = [&](const char* name, bool allowed) {
       send("Browser.setPermission", {{"permission", {{"name", name}}},
                                      {"setting", allowed ? "granted" : "denied"}});
@@ -410,6 +422,7 @@ void PublicBrowser::message(const Json& m) {
              reply.method == "Fetch.failRequest") &&
             text.find("Invalid InterceptionId") != std::string::npos)
           return;
+        if (reply.method == "Browser.cancelDownload") return;
         throw Error("browser_protocol", reply.method + ": " + m.at("error").dump());
       }
       reply.callback(m.value("result", Json::object()));
@@ -463,7 +476,14 @@ void PublicBrowser::message(const Json& m) {
       send("Network.enable", {}, child);
       if (routed_document_) {
         send("Audits.enable", {}, child);
+      }
+      if (routed_document_ || (!bundled_ && !decoration_)) {
         send("Runtime.enable", {}, child);
+      }
+      if (!bundled_ && !decoration_) {
+        send("Runtime.addBinding", {{"name", "__ff1Bridge"}}, child);
+        send("Page.addScriptToEvaluateOnNewDocument",
+             {{"source", work_files_bridge_script}}, child);
       }
       send("Page.setLifecycleEventsEnabled", {{"enabled", true}}, child);
       enable_interception(child);
@@ -536,11 +556,68 @@ void PublicBrowser::message(const Json& m) {
         send("Runtime.runIfWaitingForDebugger", {}, child);
       }
     }
-  } else if (routed_document_ && session == session_ && method == "Runtime.executionContextCreated") {
+  } else if (session == session_ && method == "Runtime.executionContextCreated") {
     const auto& context = p.at("context");
     const auto aux = context.value("auxData", Json::object());
     if (aux.value("isDefault", false) && aux.value("frameId", "") == main_frame_)
       main_world_ = context.at("id");
+  } else if (session == session_ && method == "Runtime.executionContextsCleared") {
+    main_world_ = 0;
+  } else if (session == session_ && method == "Runtime.executionContextDestroyed") {
+    if (p.value("executionContextId", 0) == main_world_) main_world_ = 0;
+  } else if (!bundled_ && !decoration_ && session == session_ &&
+             method == "Runtime.bindingCalled" &&
+             p.value("name", "") == "__ff1Bridge") {
+    const int ctx_id = p.value("executionContextId", 0);
+    if (main_world_ != 0 && ctx_id == main_world_) {
+      const auto action = p.value("payload", "");
+      if (action == "showFiles") {
+        work_files_shown_ = true;
+        playback_.work_files_request(id, work_key_, work_title_, true);
+      } else if (action == "hideFiles") {
+        work_files_shown_ = false;
+        playback_.work_files_request(id, work_key_, work_title_, false);
+      }
+    }
+  } else if (!bundled_ && !decoration_ && work_files_committer_ != nullptr &&
+             method == "Browser.downloadWillBegin") {
+    const auto guid = p.value("guid", "");
+    static constexpr size_t kMaxConcurrentDownloads = 8;
+    if (!valid_download_guid(guid) || downloads_.size() >= kMaxConcurrentDownloads) {
+      if (!guid.empty()) send("Browser.cancelDownload", {{"guid", guid}});
+    } else {
+      downloads_[guid] = {p.value("suggestedFilename", ""), 0};
+    }
+  } else if (!bundled_ && !decoration_ && work_files_committer_ != nullptr &&
+             method == "Browser.downloadProgress") {
+    const auto guid = p.value("guid", "");
+    const auto state = p.value("state", "");
+    const auto received = p.value("receivedBytes", 0.0);
+    const auto total = p.value("totalBytes", 0.0);
+    if (auto it = downloads_.find(guid); it != downloads_.end()) {
+      const WorkFilesLimits limits;
+      if (state == "inProgress") {
+        if (received >= 0) it->second.received_bytes = static_cast<uint64_t>(received);
+        uint64_t inflight_total = 0;
+        for (const auto& [_, dl] : downloads_) inflight_total += dl.received_bytes;
+        if (received > static_cast<double>(limits.max_file_bytes) ||
+            total > static_cast<double>(limits.max_file_bytes) ||
+            inflight_total > limits.max_work_bytes) {
+          send("Browser.cancelDownload", {{"guid", guid}});
+          remove_staged_download(profile_, guid);
+          downloads_.erase(it);
+          std::cerr << "work_files: canceled oversized download for " << id << '\n';
+        }
+      } else if (state == "completed") {
+        work_files_committer_->enqueue(id, work_key_, profile_, guid, it->second.suggested_name);
+        downloads_.erase(it);
+      } else if (state == "canceled") {
+        remove_staged_download(profile_, guid);
+        downloads_.erase(it);
+      }
+    } else if (state == "completed" || state == "canceled") {
+      remove_staged_download(profile_, guid);
+    }
   } else if (routed_document_ && session == session_ && method == "Runtime.exceptionThrown") {
     const auto& details = p.at("exceptionDetails");
     if (main_world_ && details.value("executionContextId", 0) == main_world_ &&
@@ -574,10 +651,13 @@ void PublicBrowser::message(const Json& m) {
       loaded_ = false;
       started_ = std::chrono::steady_clock::now();
       check_sketch_startup_ = false;
-      main_world_ = 0;
       missing_init_binding_ = blocked_init_script_ = false;
       main_frame_ = frame.at("id").get<std::string>();
       document_url_ = reported_url(frame.at("url").get<std::string>() + frame.value("urlFragment", ""));
+      if (work_files_shown_) {
+        work_files_shown_ = false;
+        playback_.work_files_request(id, work_key_, work_title_, false);
+      }
     }
   } else if (method == "Page.navigatedWithinDocument" && session == session_ &&
              p.value("frameId", "") == main_frame_) {

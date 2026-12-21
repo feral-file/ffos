@@ -340,10 +340,18 @@ func (s *Service) SweepStaleOverlay() {
 	if narrated {
 		return
 	}
-	// See the doc comment above for why this condition — not nil — is required.
-	s.showOwned(map[string]any{"state": stateHidden}, overlay.Automatic, func(last map[string]any) bool {
-		return len(last) == 0
-	})
+	// Use ReplayHide instead of installing setup:hidden as a current overlay:
+	// it checks under the controller's lock that nothing is current (so a live
+	// overlay committed outside narrated cannot be clobbered) and leaves
+	// c.cur == nil so later Automatic overlays from other listeners (such as
+	// workfiles) are not blocked.
+	if s.ctrl.ReplayHide(overlay.Overlay{Kind: setupKind(stateHidden)}) {
+		s.mu.Lock()
+		if !s.narrated {
+			s.hiddenIntent = true
+		}
+		s.mu.Unlock()
+	}
 }
 
 func (s *Service) HideIfShowing(states ...string) {

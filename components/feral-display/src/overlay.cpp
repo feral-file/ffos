@@ -22,16 +22,22 @@ std::string wifi_escape(const std::string& value) {
 void validate_overlay(const Json& p) {
   fields(p,{"owner","state","fields"});
   auto owner=string_field(p,"owner",32),state=string_field(p,"state",64);
-  require(owner=="setup"||owner=="pairing"||owner=="recovery"||owner=="offline_cache","invalid_params","Invalid overlay owner");
+  require(owner=="setup"||owner=="pairing"||owner=="recovery"||owner=="offline_cache"||owner=="work_files","invalid_params","Invalid overlay owner");
   auto f=p.value("fields",Json::object());
   require(f.is_object()&&p.dump().size()<=16384,"invalid_params","Invalid overlay payload");
-  for(auto key:{"title","reason","ssid","password","device_name","version","pairingCode","browserName","url","portal_url"})
+  for(auto key:{"title","reason","ssid","password","device_name","version","pairingCode","browserName","url","portal_url","occurrence"})
     if(f.contains(key)) require(f[key].is_string()&&f[key].get_ref<const std::string&>().size()<=2048&&f[key].get_ref<const std::string&>().find('\0')==std::string::npos,"invalid_params","Invalid overlay text");
   if(owner=="offline_cache"){
     require(state=="downloading"||state=="hidden","unsupported","Unsupported offline_cache overlay state");
     fields(f,{"title","reason","current","total"});
     for(auto key:{"current","total"})
       if(f.contains(key)) require(f[key].is_number_integer()&&f[key].get<int64_t>()>=1&&f[key].get<int64_t>()<=100000,"invalid_params","Invalid offline_cache counter");
+    return;
+  }
+  if(owner=="work_files"){
+    require(state=="qr"||state=="unavailable"||state=="hidden","unsupported","Unsupported work_files overlay state");
+    fields(f,{"title","reason","url","occurrence"});
+    if(state=="qr")require(f.contains("url")&&http_url(f["url"].get<std::string>()),"invalid_params","Work files QR requires an HTTP(S) URL");
     return;
   }
   if(owner!="setup")return; // Pairing/recovery schemas are migrated separately.
@@ -93,6 +99,17 @@ OverlayPanel overlay_panel(const Json& p) {
       else if (!reason.empty())
         lines.push_back({subtitle, reason});
       lines.push_back({note, "Your display will resume when finished."});
+    }
+  } else if (owner == "work_files") {
+    const auto heading = trim(f.value("title", ""));
+    const auto label = heading.empty() ? "Saved files" : markup_text(heading);
+    if (state == "qr") {
+      lines = {{title, label}};
+      panel.qr = f.value("url", "");
+      panel.after_qr = {{compact, "Scan on the same Wi-Fi to download saved files"}};
+    } else if (state == "unavailable") {
+      lines = {{title, label},
+               {subtitle, reason.empty() ? "Connect this Art Computer to Wi-Fi to transfer saved files." : reason}};
     }
   } else if (owner != "setup") {
     lines = {{title, markup_text(f.value("title", state))}, {subtitle, reason}};

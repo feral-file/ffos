@@ -459,7 +459,7 @@ std::optional<FrameSubmission> Presentation::draw(const Surface* artwork, const 
     // Fading out, the card keeps the raster it last showed.
     if (ui_key_.starts_with("card:")) { quad(ui_,{0,0,width_,height_},card_opacity); pending_covered_ = true; }
   }
-  if (pointer_visible && overlay.is_null() && !card_visible_) draw_pointer(pointer_pressed);
+  if (pointer_visible && playback.allows_input() && !card_visible_) draw_pointer(pointer_pressed);
   // Clean: the work the device means to show, presented, drawn alone at full
   // opacity with its stage at rest. A crossfade, an easing margin or any
   // screen-owning UI makes the frame no evidence of how the work renders.

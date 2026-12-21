@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"net"
 	"net/http"
+	"net/url"
 	"os"
 	"strconv"
 	"strings"
@@ -134,7 +135,21 @@ func (h *hub) withMiddleware(route string, next http.HandlerFunc) http.HandlerFu
 			http.Error(w, "Host not allowed", http.StatusForbidden)
 			return
 		}
-		if isBrowserOriginated(r) {
+		if route == "work_files" {
+			// /files/<token>/ is a read-only LAN browser page opened by
+			// scanning the QR code on screen (feral-file#3671). Direct
+			// navigations and same-origin links/previews are allowed; cross-site
+			// requests from unrelated pages remain forbidden.
+			if isCrossSiteBrowserRequest(r) {
+				h.logger.Warn("Hub work-files request rejected: cross-site browser request",
+					zap.String("route", route),
+					zap.String("remote_addr", r.RemoteAddr),
+					zap.ByteString("origin", helper.TruncateBytes([]byte(r.Header.Get("Origin")), fflogger.MAX_FIELD_LENGTH)),
+				)
+				http.Error(w, "Cross-site requests are not allowed", http.StatusForbidden)
+				return
+			}
+		} else if isBrowserOriginated(r) {
 			h.logger.Warn("Hub request rejected: browser origin",
 				zap.String("route", route),
 				zap.String("remote_addr", r.RemoteAddr),
@@ -201,10 +216,36 @@ func (r *statusRecorder) Hijack() (net.Conn, *bufio.ReadWriter, error) {
 	return hj.Hijack()
 }
 
+// Unwrap exposes the underlying ResponseWriter so http.ResponseController can
+// extend write deadlines for large file downloads.
+func (r *statusRecorder) Unwrap() http.ResponseWriter {
+	return r.ResponseWriter
+}
+
 // isBrowserOriginated reports whether a request carries the headers browsers
 // attach to cross-site and page-initiated requests.
 func isBrowserOriginated(r *http.Request) bool {
 	return r.Header.Get("Origin") != "" || r.Header.Get("Sec-Fetch-Site") != ""
+}
+
+// isCrossSiteBrowserRequest reports whether a request to a browser-facing
+// read-only route (/files/<token>/) appears to originate from another site.
+// Direct navigations (Sec-Fetch-Site: none) and same-origin links/previews
+// (Sec-Fetch-Site: same-origin) pass; cross-site/same-site fetches and
+// mismatched Origin headers are refused.
+func isCrossSiteBrowserRequest(r *http.Request) bool {
+	if site := strings.ToLower(strings.TrimSpace(r.Header.Get("Sec-Fetch-Site"))); site != "" && site != "none" && site != "same-origin" {
+		return true
+	}
+	origin := strings.TrimSpace(r.Header.Get("Origin"))
+	if origin == "" {
+		return false
+	}
+	u, err := url.Parse(origin)
+	if err != nil || !strings.EqualFold(u.Scheme, "http") {
+		return true
+	}
+	return !strings.EqualFold(u.Host, r.Host)
 }
 
 // deviceHostname reports this device's hostname (its serial, from

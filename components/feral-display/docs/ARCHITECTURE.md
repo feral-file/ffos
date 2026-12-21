@@ -53,8 +53,12 @@ The host never claims to survive its own death or a wedged shared GPU.
 Software loads at its original top-level URL, with ordinary browser TLS, origin,
 CSP and frame policies. A `data:` source is the exception: its bytes are served
 to it at a random `*.localhost` origin of its own. Artwork navigation cannot replace the command server,
-database or native device UI. Popups, downloads, context menus and permissions
-are denied. Artist pages receive no injected label, cursor or control bridge.
+database or native device UI. Popups, context menus and permissions
+are denied. Top-level web works may save normal browser downloads into their own
+per-work folder (staged inside `/profile/downloads` and moved out by the host
+under size and count quotas) and receive a frozen two-method `window.ff1`
+(`showFiles` / `hideFiles`) bridge to toggle the LAN transfer QR card; artist
+pages receive no injected label, cursor or playback control bridge.
 Remote debugging is an optional diagnostic path and is not product control.
 
 Each artwork browser gets a fresh, non-shared request context. This isolates
