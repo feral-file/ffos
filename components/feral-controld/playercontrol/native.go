@@ -30,9 +30,13 @@ type Player interface {
 
 type Native struct {
 	GatewayOverride func(string, string) (string, bool)
-	Player          Player
-	Logger          *zap.Logger
-	Default         func(context.Context, bool) (interface{}, error)
+	// LocalSource names the source a work is loaded from when the device
+	// reads it itself by content address; the item's own source stays as
+	// the app, downloads and status know it.
+	LocalSource func(string) (string, bool)
+	Player      Player
+	Logger      *zap.Logger
+	Default     func(context.Context, bool) (interface{}, error)
 	// Broken, when set, is brought up to date before every playlist push, so
 	// a broken first work is never mounted.
 	Broken *BrokenSources
@@ -120,7 +124,7 @@ func (h *Native) Send(ctx context.Context, command commands.Command) (interface{
 	if err != nil || state.Validate() != nil {
 		return controlFailure("unavailable", "Native player state is unavailable; no command was sent")
 	}
-	method, params, err := castOperationWithRoutes(command, h.GatewayOverride)
+	method, params, err := castOperationWithRoutes(command, h.GatewayOverride, h.LocalSource)
 	if err != nil {
 		return controlFailure("invalid_params", err.Error())
 	}
@@ -180,10 +184,10 @@ func (h *Native) Send(ctx context.Context, command commands.Command) (interface{
 }
 
 func castOperation(command commands.Command) (string, map[string]any, error) {
-	return castOperationWithRoutes(command, nil)
+	return castOperationWithRoutes(command, nil, nil)
 }
 
-func castOperationWithRoutes(command commands.Command, lookup func(string, string) (string, bool)) (string, map[string]any, error) {
+func castOperationWithRoutes(command commands.Command, lookup func(string, string) (string, bool), local func(string) (string, bool)) (string, map[string]any, error) {
 	args := command.Arguments
 	switch command.Type {
 	case commands.CMD_SET_CONTENT_POLICY:
@@ -228,14 +232,22 @@ func castOperationWithRoutes(command commands.Command, lookup func(string, strin
 		items, _ := playlist["items"].([]any)
 		for _, raw := range items {
 			item, _ := raw.(map[string]any)
-			// Only the local media-health store may supply an observed route.
+			// Only this device may say where a work is loaded from: a
+			// sender's value could name another work's files.
+			delete(item, "ffLocalSource")
 			delete(item, "ffWorkV1")
 			delete(item, "ffObservedGateway")
 			delete(item, "ffCapsuleId")
 			if command.OfflineCapsuleID != "" {
 				item["ffCapsuleId"] = command.OfflineCapsuleID
 			}
-			if source, ok := item["source"].(string); ok && lookup != nil {
+			source, _ := item["source"].(string)
+			if local != nil && command.OfflineCapsuleID == "" {
+				if target, ok := local(source); ok {
+					item["ffLocalSource"] = target
+				}
+			}
+			if _, held := item["ffLocalSource"]; !held && source != "" && lookup != nil {
 				if target, ok := lookup(source, ""); ok {
 					item["ffObservedGateway"] = target
 				}

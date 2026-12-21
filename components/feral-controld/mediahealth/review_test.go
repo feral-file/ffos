@@ -86,6 +86,24 @@ func TestService_BrokenSourcesExcludeReplayableSources(t *testing.T) {
 	assert.Equal(t, []string{"https://o/dead"}, s.BrokenSources(), "replay would have served the cached one")
 }
 
+// A gateway verdict kept from before the device read IPFS works itself never
+// skips one: it plays from the device's own copy.
+func TestService_BrokenSourcesExcludeLocallyReadSources(t *testing.T) {
+	clock := &testClock{t: time.Now()}
+	p := newPassProber(t, newTableFetcher(), clock)
+	s := New(Config{Store: p.Store, Prober: p, Now: clock.Now,
+		Online: func() bool { return true },
+		LocalSource: func(src string) (string, bool) {
+			return "https://bafy.ipfs.invalid/", src == "https://gw/ipfs/bafy"
+		}})
+	defer func() { _ = s.Close() }()
+	for _, src := range []string{"https://gw/ipfs/bafy", "https://o/dead"} {
+		_, err := p.Store.ApplyProbe(src, ProbeResult{Verdict: VerdictDead, Status: 404, Reason: ReasonHTTPStatus})
+		require.NoError(t, err)
+	}
+	assert.Equal(t, []string{"https://o/dead"}, s.BrokenSources(), "the IPFS work is read by the device")
+}
+
 // F6: a transient answer after an expired verdict holds the next attempt
 // without reviving the verdict's authority to skip.
 func TestStore_TransientRetryHoldDoesNotExtendAnExpiredVerdict(t *testing.T) {
