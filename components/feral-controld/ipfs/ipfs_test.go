@@ -310,3 +310,37 @@ func TestFetchNeverAcceptsHalfAWork(t *testing.T) {
 		assert.False(t, errors.Is(err, ErrNotFound) || errors.Is(err, ErrTooLarge), "%s: worth another try", name)
 	}
 }
+
+// Only the permanent peers count, and only while connected; a node with none
+// is not asked for its peers.
+func TestPeeringConnected(t *testing.T) {
+	var asked []string
+	peering := `{"Peers":[{"ID":"ff","Addrs":["/dns4/a/tcp/4001"]},{"ID":"spare"}]}`
+	r := testReader(t, http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		asked = append(asked, req.URL.Path)
+		switch req.URL.Path {
+		case "/api/v0/swarm/peering/ls":
+			_, _ = io.WriteString(w, peering)
+		case "/api/v0/swarm/peers":
+			_, _ = io.WriteString(w, `{"Peers":[{"Addr":"/ip4/1.2.3.4/tcp/4001","Peer":"other"},{"Addr":"/ip4/5.6.7.8/tcp/4001","Peer":"ff"}]}`)
+		default:
+			http.Error(w, `{"Message":"unexpected"}`, http.StatusInternalServerError)
+		}
+	}), DefaultLimits)
+
+	ids, err := r.PeeringConnected(t.Context())
+	require.NoError(t, err)
+	assert.Equal(t, []string{"ff"}, ids)
+
+	peering, asked = `{"Peers":[]}`, nil
+	ids, err = r.PeeringConnected(t.Context())
+	require.NoError(t, err)
+	assert.Empty(t, ids)
+	assert.Equal(t, []string{"/api/v0/swarm/peering/ls"}, asked)
+
+	down := testReader(t, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		http.Error(w, `{"Message":"not running"}`, http.StatusInternalServerError)
+	}), DefaultLimits)
+	_, err = down.PeeringConnected(t.Context())
+	assert.Error(t, err)
+}

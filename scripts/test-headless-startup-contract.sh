@@ -98,6 +98,8 @@ assert_contains "$repo_root/components/feral-controld/ipfs/ipfs.go" '"feral-ipfs
 assert_contains "$ipfs_script" "set_json HTTPRetrieval.Enabled false"
 assert_contains "$ipfs_script" '\"Gateway\":[],\"Swarm\":[]'
 assert_contains "$ipfs_script" "set_json AutoConf.Enabled false"
+assert_contains "$ipfs_script" "set_json Peering.Peers"
+assert_contains "$ipfs_script" '"telemetry":{"Config":{"Mode":"off"}}'
 
 # --- 3. start-kiosk.sh contract ------------------------------------------------
 

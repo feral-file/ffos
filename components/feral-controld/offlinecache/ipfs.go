@@ -187,10 +187,13 @@ func (m *DeviceLocalMaterializer) retryLater(item dp1playlist.PlaylistItem, fail
 	}
 	key := SourceKey(item.Source)
 	m.mu.Lock()
+	defer m.mu.Unlock()
 	n := m.retries[key]
 	m.retries[key] = n + 1
-	m.mu.Unlock()
-	time.AfterFunc(ipfsRetryDelays[min(n, len(ipfsRetryDelays)-1)], func() {
+	m.retryTimers[key] = time.AfterFunc(ipfsRetryDelays[min(n, len(ipfsRetryDelays)-1)], func() {
+		m.mu.Lock()
+		delete(m.retryTimers, key)
+		m.mu.Unlock()
 		if m.base.Err() != nil {
 			return
 		}
@@ -205,6 +208,67 @@ func (m *DeviceLocalMaterializer) retryLater(item dp1playlist.PlaylistItem, fail
 		}
 		m.start(item, false, int(failed.rank.Load()))
 	})
+}
+
+// RetryNow starts every read waiting to be retried at once, instead of at its
+// time. The waits grow to half an hour, which is right while nobody has a
+// work and far too long once the peer that has it is back.
+func (m *DeviceLocalMaterializer) RetryNow() {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	for _, t := range m.retryTimers {
+		// Stop fails for a timer that has fired: its retry is under way.
+		if t.Stop() {
+			t.Reset(0)
+		}
+	}
+}
+
+// IPFSPeering reports the permanent peers the node is connected to
+// (ipfs.Reader).
+type IPFSPeering interface {
+	PeeringConnected(ctx context.Context) ([]string, error)
+}
+
+// ipfsPeeringPoll is how often the node is asked which permanent peers it has.
+var ipfsPeeringPoll = 15 * time.Second
+
+// watchPeering retries the waiting reads whenever a permanent peer connects
+// that was not connected at the last look, which includes the node itself
+// coming back. Kubo reconnects to such a peer by itself; nothing else tells
+// the waiting reads.
+func (m *DeviceLocalMaterializer) watchPeering(p IPFSPeering, every time.Duration) {
+	tick := time.NewTicker(every)
+	defer tick.Stop()
+	var last map[string]bool
+	for {
+		select {
+		case <-m.base.Done():
+			return
+		case <-tick.C:
+		}
+		ctx, cancel := context.WithTimeout(m.base, every)
+		ids, err := p.PeeringConnected(ctx)
+		cancel()
+		if err != nil {
+			last = nil // the node is away; whoever is there when it returns is new
+			continue
+		}
+		now := make(map[string]bool, len(ids))
+		back := false
+		for _, id := range ids {
+			now[id] = true
+			back = back || (last != nil && !last[id])
+		}
+		if last == nil && len(ids) > 0 {
+			back = true
+		}
+		last = now
+		if back {
+			m.logger.Info("ipfs: a permanent peer connected; retrying waiting reads")
+			m.RetryNow()
+		}
+	}
 }
 
 // ipfsWork fetches the work source names and returns what replay serves it

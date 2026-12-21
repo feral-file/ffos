@@ -8,3 +8,9 @@ func SetIPFSRetryDelaysForTest(d time.Duration) func() {
 	ipfsRetryDelays = []time.Duration{d}
 	return func() { ipfsRetryDelays = old }
 }
+
+func SetIPFSPeeringPollForTest(d time.Duration) func() {
+	old := ipfsPeeringPoll
+	ipfsPeeringPoll = d
+	return func() { ipfsPeeringPoll = old }
+}

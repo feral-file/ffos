@@ -57,6 +57,18 @@ set_json Bootstrap '[
   "/ip4/104.131.131.82/udp/4001/quic-v1/p2p/QmaCpDMGvV2BGHeYERUEnRQAwe3N8SzbUtfsmvsqQLuvuJ"
 ]'
 
+# Feral File's own node (prod-02, behind ipfs.feralfile.com) holds every work
+# Feral File publishes. Kubo keeps a connection to it at all times and
+# reconnects when it drops, so it is always among the peers asked for a work,
+# whether or not the DHT lists it. Many of these works are held elsewhere only
+# by Filebase and Pinata, which do not hand blocks to other nodes. Nothing it
+# sends is trusted: every block is checked against its address like any other.
+# The rest of the network is found as before and stays a source.
+set_json Peering.Peers '[{
+  "ID": "12D3KooWMVuQC4zVgqkuYeJ8dZtZjJR8ws13DKvE5kQtogAKg24Q",
+  "Addrs": ["/dns4/swarm-tcp.ipfs.feralfile.com/tcp/4001", "/dns4/swarm-udp.ipfs.feralfile.com/udp/4001/quic-v1"]
+}]'
+
 # Private addresses are never dialed: a holder's address is untrusted, and one
 # naming 192.168.1.1 must not aim the device at its owner's router.
 set_json Swarm.AddrFilters '[
@@ -77,6 +89,9 @@ set_json Swarm.ResourceMgr '{"Enabled":true,"MaxMemory":"256MB"}'
 cat > "$IPFS_PATH/libp2p-resource-limit-overrides.json" <<'JSON'
 {"System": {"Conns": 160, "ConnsOutbound": 160}}
 JSON
+
+# Kubo reports how it is used to its makers unless told not to.
+set_json Plugins '{"Plugins":{"telemetry":{"Config":{"Mode":"off"}}}}'
 
 # Kubo only: the offline store keeps what plays.
 set_json Datastore.StorageMax '"5GB"'

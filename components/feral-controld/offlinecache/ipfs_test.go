@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -349,4 +350,94 @@ func TestIPFSMakesRoomByDroppingOlderWorks(t *testing.T) {
 	m.DrainForTest()
 	assert.True(t, has("shown") && has("new"), "the playlist's own works are never dropped")
 	assert.False(t, has("huge"))
+}
+
+// RetryNow does not wait out a pending retry's delay.
+func TestIPFSRetryNowBringsTheRetryForward(t *testing.T) {
+	restore := offlinecache.SetIPFSRetryDelaysForTest(time.Hour)
+	defer restore()
+	store, _ := newTestStore(t)
+	reader := &fakeIPFS{files: map[string]string{"index.html": "x"}, err: errors.New("ipfs: no data arrived")}
+	m := newTestMaterializer(t, store, nil, offlinecache.DeviceLocalMaterializerConfig{IPFS: reader, StagingDir: t.TempDir()})
+	source := "ipfs://" + ipfsCID + "/"
+	m.Ensure(t.Context(), []dp1playlist.PlaylistItem{{Source: source}}, 0)
+	m.DrainForTest()
+	require.Len(t, reader.fetched(), 1)
+	reader.mu.Lock()
+	reader.err = nil
+	reader.mu.Unlock()
+
+	m.RetryNow()
+	require.Eventually(t, func() bool {
+		_, err := store.LoadItem(offlinecache.SourceKey(ipfsLocal(t, source)))
+		return err == nil
+	}, 5*time.Second, 10*time.Millisecond, "read again at once, not in an hour")
+	m.RetryNow()
+	m.DrainForTest()
+	assert.Len(t, reader.fetched(), 2, "a retry that has run is not run again")
+}
+
+// peeringIPFS is a node whose permanent peers come and go.
+type peeringIPFS struct {
+	*fakeIPFS
+	peers atomic.Pointer[[]string]
+	down  atomic.Bool
+}
+
+func (p *peeringIPFS) PeeringConnected(context.Context) ([]string, error) {
+	if p.down.Load() {
+		return nil, errors.New("ipfs: asking the node: connection refused")
+	}
+	return *p.peers.Load(), nil
+}
+
+func (p *peeringIPFS) set(ids ...string) { p.peers.Store(&ids) }
+
+// The node reconnecting to Feral File's node, or coming back itself, retries
+// the reads that wait; a peer that stays connected does not.
+func TestIPFSPeerThatConnectsRetriesWaitingReads(t *testing.T) {
+	restore := offlinecache.SetIPFSRetryDelaysForTest(time.Hour)
+	defer restore()
+	restorePoll := offlinecache.SetIPFSPeeringPollForTest(5 * time.Millisecond)
+	defer restorePoll()
+	store, _ := newTestStore(t)
+	reader := &peeringIPFS{fakeIPFS: &fakeIPFS{files: map[string]string{"index.html": "x"}, err: errors.New("ipfs: no data arrived")}}
+	reader.set("ff")
+	m := newTestMaterializer(t, store, nil, offlinecache.DeviceLocalMaterializerConfig{IPFS: reader, StagingDir: t.TempDir()})
+	source := func(q string) string { return "ipfs://" + ipfsCID + "/?" + q }
+	stored := func(q string) bool {
+		_, err := store.LoadItem(offlinecache.SourceKey(ipfsLocal(t, source(q))))
+		return err == nil
+	}
+	// The first look finds the peer as new, as it does when the node returns.
+	time.Sleep(30 * time.Millisecond)
+	items := []dp1playlist.PlaylistItem{{Source: source("a")}}
+	m.Ensure(t.Context(), items, 0)
+	m.DrainForTest()
+	require.Len(t, reader.fetched(), 1)
+
+	time.Sleep(50 * time.Millisecond)
+	assert.Len(t, reader.fetched(), 1, "a peer that stays connected retries nothing")
+
+	reader.set()
+	time.Sleep(50 * time.Millisecond)
+	reader.mu.Lock()
+	reader.err = nil
+	reader.mu.Unlock()
+	reader.set("ff")
+	require.Eventually(t, func() bool { return stored("a") }, 5*time.Second, 5*time.Millisecond, "the peer reconnected")
+
+	reader.mu.Lock()
+	reader.err = errors.New("ipfs: asking the node: connection refused")
+	reader.mu.Unlock()
+	items = []dp1playlist.PlaylistItem{{Source: source("a")}, {Source: source("b")}}
+	m.Ensure(t.Context(), items, 0)
+	m.DrainForTest()
+	reader.down.Store(true)
+	time.Sleep(50 * time.Millisecond)
+	reader.mu.Lock()
+	reader.err = nil
+	reader.mu.Unlock()
+	reader.down.Store(false)
+	require.Eventually(t, func() bool { return stored("b") }, 5*time.Second, 5*time.Millisecond, "the node came back")
 }
