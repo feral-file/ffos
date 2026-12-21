@@ -11,7 +11,8 @@ playlist item: source = https://ipfs.io/ipfs/<cid>/…     (never changed)
       │
 feral-controld ── adds ffLocalSource = https://<cid>.ipfs.invalid/…
       ├─► DeviceLocalMaterializer ── unix socket ──► feral-ipfs (Kubo)
-      │        │ whole, checked work                  find:  DHT + public index, together
+      │        │ whole, checked work                  peer:  Feral File's node, always connected
+      │        │                                      find:  DHT + public index, together
       │        ▼                                      fetch: peers only, block by block
       │   offline store                               check: every block against its hash
       ▼        │
@@ -52,7 +53,8 @@ and images are there and nothing lists them. An SVG brings its folder only when 
 drops what was still queued for the old one.
 
 **Failure.** A read ends after 60 s without a byte; a slow one that keeps arriving does not. It is tried again after 15 s, 1 min,
-5 min, then every 30 min while the work is on the playlist. A work over the limits, or with nothing to open, is not retried.
+5 min, then every 30 min while the work is on the playlist, and at once when a permanent peer connects (Feral File's node, or the
+node itself coming back). A work over the limits, or with nothing to open, is not retried.
 
 **Keeping.** Records do not expire: the bytes cannot change, and reading them again could fail once the holders are gone. Space is
 reclaimed by least recent play.
@@ -70,8 +72,14 @@ reads. It carries no CID, so it does not say what anyone has on the wall.
 ## The node
 
 Every setting and its reason is in `start-ipfs.sh`. In short: peers only (no HTTPS retrieval), nothing served, announced or
-listened on, private addresses never dialed, network settings written in the image and never downloaded, and at most 160
-connections. Its repository is a disposable cache. Peers and the index see the device's address and the CIDs it asks for, as
+listened on, private addresses never dialed, network settings written in the image and never downloaded, at most 160
+connections, and no usage reports to Kubo's makers.
+
+**Feral File's node.** prod-02 (`ipfs.feralfile.com`, ff-deploy) holds every work Feral File publishes, about 74,000. Each FF1
+keeps a connection to it (`Peering.Peers`) and Kubo reconnects when it drops, so it is asked for every work whether or not the
+DHT lists it. It is trusted for nothing: its blocks are checked like anyone's. Many Feral File works are held elsewhere only by
+Filebase and Pinata, which do not hand blocks to other nodes; without this peer they cannot be read at all. Its peer ID is
+written in the image, so a new key for that node needs a new image. Its repository is a disposable cache. Peers and the index see the device's address and the CIDs it asks for, as
 a gateway would; there are more of them.
 
 ## If one third party goes away
@@ -83,14 +91,15 @@ a gateway would; there are more of them.
 | The public index (`cid.contact`) | The DHT finds most works |
 | The DHT | The index still names holders |
 | The standard entry servers | Kubo rejoins through peers it has saved. A new device needs one that answers |
-| Feral File | Nothing |
+| Feral File's node | Works only it holds wait, and play once it is back. The rest come from other holders |
 | Every holder | It plays only if already stored |
 
-A file whose only holder does not announce it cannot be found. Our archive node should announce what we publish.
+A file whose only holder does not announce it, and is not a permanent peer, cannot be found.
 
 ## Known limits
 
-- **The first play of an uncommon or large work can take minutes.** See the measurements.
+- **The first play of an uncommon or large work can take minutes.** See the measurements. From Feral File's node the office FF1
+  received about 0.5 MB/s on 2026-12-21, the same as through its HTTP gateway: 73 MB took two minutes.
 - **A page that loads another CID by a gateway address** still goes to that gateway, as before this change.
 - **Downloading a work from the app** still captures it from the address in its source, so it needs that host to answer.
 - **A list larger than the disk budget** shows the works that fit.

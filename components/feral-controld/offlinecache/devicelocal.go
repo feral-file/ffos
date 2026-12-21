@@ -229,6 +229,9 @@ type DeviceLocalMaterializer struct {
 	staging       string
 	ipfsAdmission *deviceLocalAdmission
 	retries       map[string]int // failed IPFS reads by SourceKey; guarded by mu
+	// retryTimers are the pending retries by SourceKey; guarded by mu.
+	// RetryNow brings them forward.
+	retryTimers map[string]*time.Timer
 	// playing is a fingerprint of the last list and position Prioritize saw;
 	// guarded by mu.
 	playing uint64
@@ -351,7 +354,7 @@ func NewDeviceLocalMaterializer(cfg DeviceLocalMaterializerConfig) *DeviceLocalM
 		standalone: cfg.Standalone, maxBytes: cfg.MaxBytes, onReady: cfg.OnReady, now: cfg.Now,
 		inflight: map[string]*deviceLocalJob{},
 		evict:    cfg.Evict, fence: cfg.Fence,
-		ipfs: cfg.IPFS, staging: cfg.StagingDir, retries: map[string]int{},
+		ipfs: cfg.IPFS, staging: cfg.StagingDir, retries: map[string]int{}, retryTimers: map[string]*time.Timer{},
 	}
 	if m.evict == nil {
 		m.evict = m.evictStandalone
@@ -372,6 +375,9 @@ func NewDeviceLocalMaterializer(cfg DeviceLocalMaterializerConfig) *DeviceLocalM
 		if err := os.RemoveAll(m.staging); err != nil {
 			m.logger.Warn("device-local: emptying the staging folder failed", zap.Error(err))
 		}
+	}
+	if p, ok := m.ipfs.(IPFSPeering); ok {
+		go m.watchPeering(p, ipfsPeeringPoll)
 	}
 	return m
 }
@@ -469,6 +475,9 @@ func (m *DeviceLocalMaterializer) fresh(source string, margin time.Duration) boo
 	return true
 }
 
+// jobEndingForTest, when set, runs as a job ends, before it leaves inflight.
+var jobEndingForTest atomic.Pointer[func()]
+
 // start begins (or joins) the job for item.
 //
 // A foreground job (the work a display request is waiting for) goes ahead of background
@@ -502,6 +511,9 @@ func (m *DeviceLocalMaterializer) start(item dp1playlist.PlaylistItem, foregroun
 
 	go func() {
 		defer func() {
+			if hook := jobEndingForTest.Load(); hook != nil {
+				(*hook)()
+			}
 			m.mu.Lock()
 			delete(m.inflight, key)
 			m.mu.Unlock()

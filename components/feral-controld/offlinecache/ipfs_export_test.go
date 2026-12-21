@@ -8,3 +8,17 @@ func SetIPFSRetryDelaysForTest(d time.Duration) func() {
 	ipfsRetryDelays = []time.Duration{d}
 	return func() { ipfsRetryDelays = old }
 }
+
+func SetIPFSPeeringPollForTest(d time.Duration) func() {
+	old := ipfsPeeringPoll
+	ipfsPeeringPoll = d
+	return func() { ipfsPeeringPoll = old }
+}
+
+// SlowJobEndingForTest holds every job for d between its end and leaving
+// the in-flight set.
+func SlowJobEndingForTest(d time.Duration) func() {
+	hook := func() { time.Sleep(d) }
+	jobEndingForTest.Store(&hook)
+	return func() { jobEndingForTest.Store(nil) }
+}

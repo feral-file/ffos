@@ -201,6 +201,50 @@ func newReader(dial func(ctx context.Context, network, addr string) (net.Conn, e
 	return &Reader{client: &http.Client{Transport: &http.Transport{DialContext: dial}}, limits: limits, free: freeBytes}
 }
 
+// PeeringConnected returns the permanent peers (Peering.Peers, set by
+// start-ipfs.sh) the node is connected to now. An error means the node did not
+// answer.
+func (r *Reader) PeeringConnected(ctx context.Context) ([]string, error) {
+	var peering struct{ Peers []struct{ ID string } }
+	if err := r.ask(ctx, "swarm/peering/ls", &peering); err != nil {
+		return nil, err
+	}
+	if len(peering.Peers) == 0 {
+		return nil, nil
+	}
+	var swarm struct{ Peers []struct{ Peer string } }
+	if err := r.ask(ctx, "swarm/peers", &swarm); err != nil {
+		return nil, err
+	}
+	connected := make(map[string]bool, len(swarm.Peers))
+	for _, p := range swarm.Peers {
+		connected[p.Peer] = true
+	}
+	var ids []string
+	for _, p := range peering.Peers {
+		if connected[p.ID] {
+			ids = append(ids, p.ID)
+		}
+	}
+	return ids, nil
+}
+
+// ask decodes the node's answer to a method that takes no argument.
+func (r *Reader) ask(ctx context.Context, method string, v any) error {
+	w := &watch{timer: time.AfterFunc(time.Hour, func() {}), stall: time.Hour}
+	defer w.timer.Stop()
+	body, err := r.call(ctx, w, method, url.Values{})
+	if err != nil {
+		return err
+	}
+	defer body.Close() //nolint:errcheck // read-only
+	// A node at its connection limit lists 160 peers; 1 MiB is ample.
+	if err := json.NewDecoder(io.LimitReader(body, 1<<20)).Decode(v); err != nil {
+		return fmt.Errorf("ipfs: reading the node's answer: %w", err)
+	}
+	return nil
+}
+
 // Fetch reads the work ref names into dir, which must exist and be empty.
 //
 //   - A file that stands alone (an image, a video, a model) is read by
