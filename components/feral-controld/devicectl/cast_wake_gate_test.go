@@ -14,17 +14,15 @@ import (
 )
 
 // A failed wake leaves the tracker at playerUnknownFailed with the attempted
-// state awake. The navigation gate reads that as "not blocked" (its question
-// is whether navigating would route a sleeping wall out of /sleep), but the
-// page IS still parked on /sleep, so the next controller display request must retry the
-// wake rather than forward into it. PlayerCastWakeGate answers that question.
+// state awake, but the player is still asleep, so the next controller display
+// request must retry the wake rather than forward into it.
 func TestPlayerCastWakeGate_FailedWakeKeepsCastEligible(t *testing.T) {
 	ctrl := gomock.NewController(t)
-	mockCDP := mocks.NewMockCDP(ctrl)
-	mockCDP.EXPECT().Initialized().Return(true).AnyTimes()
+	mockPlayer := mocks.NewMockPlayer(ctrl)
+	mockPlayer.EXPECT().Ready().Return(true).AnyTimes()
 	failNext := false
-	mockCDP.EXPECT().Send(mocks.METHOD_EVALUATE, gomock.Any()).DoAndReturn(
-		func(string, map[string]interface{}) (interface{}, error) {
+	mockPlayer.EXPECT().Send(gomock.Any()).DoAndReturn(
+		func(string) (interface{}, error) {
 			if failNext {
 				failNext = false
 				return nil, assert.AnError
@@ -32,10 +30,9 @@ func TestPlayerCastWakeGate_FailedWakeKeepsCastEligible(t *testing.T) {
 			return map[string]any{"message": map[string]any{"ok": true}}, nil
 		}).AnyTimes()
 
-	e := &executor{player: mocks.CommandSender{CDP: mockCDP}, logger: zaptest.NewLogger(t)}
+	e := &executor{player: mocks.CommandSender{Player: mockPlayer}, logger: zaptest.NewLogger(t)}
 	ctx := context.Background()
 	needsWake := PlayerCastWakeGate(e)
-	navBlocked := PlayerSleepGate(e)
 
 	assert.False(t, needsWake(), "a bare executor is awake: nothing to wake")
 
@@ -44,7 +41,6 @@ func TestPlayerCastWakeGate_FailedWakeKeepsCastEligible(t *testing.T) {
 
 	failNext = true
 	require.Error(t, e.applySleepTransition(ctx, sleepschedule.StateAwake, "wake-fails"))
-	assert.False(t, navBlocked(), "the navigation gate reads a failed wake as not blocked")
 	assert.True(t, needsWake(), "a display request after a failed wake must retry the wake, not forward into /sleep")
 
 	require.NoError(t, e.applySleepTransition(ctx, sleepschedule.StateAwake, "wake-retry"))

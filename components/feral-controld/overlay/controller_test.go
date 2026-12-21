@@ -206,7 +206,7 @@ func TestHide_SameHandleTwiceIsNotCurrentTheSecondTime(t *testing.T) {
 // that was already made — the overlay is current — is not rolled back. See
 // the package doc on decision versus delivery.
 func TestShow_FailedDeliveryStillCommitsAndIsNotRetried(t *testing.T) {
-	p := &fakePainter{failNext: errors.New("cdp send failed")}
+	p := &fakePainter{failNext: errors.New("player send failed")}
 	c := newController(t, p)
 	claim := &recordingListener{}
 
@@ -481,11 +481,11 @@ func TestResultWait_ReportsThePainterOutcome(t *testing.T) {
 	require.NoError(t, err)
 	assert.NoError(t, result.Wait(context.Background()))
 
-	failing := &fakePainter{failNext: errors.New("cdp send failed")}
+	failing := &fakePainter{failNext: errors.New("player send failed")}
 	c = New(failing)
 	_, result, err = c.Show(context.Background(), &recordingListener{}, Overlay{Kind: kindClaimQR}, Owner)
 	require.NoError(t, err)
-	assert.ErrorContains(t, result.Wait(context.Background()), "cdp send failed")
+	assert.ErrorContains(t, result.Wait(context.Background()), "player send failed")
 }
 
 // A delivery that coalescing replaces before the worker ever sends it

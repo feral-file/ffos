@@ -71,8 +71,8 @@ type PlayerStatus struct {
 	// feral-controld's shared overlay.Controller currently has on the
 	// player screen — mint pairing's pairing code / "request received" /
 	// "creating token", or setupui's narration (the claim QR among other
-	// states) — is a CDP evaluation painted over this same player page, not
-	// a navigation, so nothing else on this reply (Command, Playlist,
+	// states) — is an overlay the player draws over the work on screen, not
+	// a change of work, so nothing else on this reply (Command, Playlist,
 	// RenderStatus, displayURL on the sibling DeviceStatusResponse, ...)
 	// ever reflects it; this is the one field that does. One field, not one
 	// per owner: the controller's whole contract is that exactly one
@@ -271,7 +271,6 @@ type Poller interface {
 	Stop()
 	ForceRefresh()
 	FetchPlayerStatus(ctx context.Context) (*PlayerStatus, error)
-	SuppressPlayerNotifications(suppress bool)
 	// SetStampObserver registers the callback invoked with each round's
 	// observed document stamp (design doc §2.1 source 3: playersession bumps
 	// its generation on a mismatch against what IT last stamped). Called on
@@ -286,12 +285,14 @@ type Poller interface {
 	SetStampObserver(fn func(stamp string, present bool))
 	// SetVerificationLookup registers the function pollPlayerStatus asks for
 	// the on-screen playlist's signature verdict (see
-	// PlayerStatus.SignatureStatus). Called with the reply's playlist id and
-	// URL (either may be empty); a false return omits the field. Same
-	// set-once-before-Start, single-writer contract as SetStampObserver;
-	// nil is safe (no-op) and is what a build with verification disabled
-	// leaves it as.
-	SetVerificationLookup(fn func(id, url string) (string, bool))
+	// PlayerStatus.SignatureStatus). Called with the host instance, the
+	// presented occurrence's generation, and the presented playlist's id and
+	// URL (either may be empty); a false return omits the field. Trust is
+	// bound to the host cast: a playlist ID or URL alone cannot distinguish
+	// two casts. Same set-once-before-Start, single-writer contract as
+	// SetStampObserver; nil is safe (no-op) and is what a build with
+	// verification disabled leaves it as.
+	SetVerificationLookup(fn func(instance string, generation uint64, id, url string) (string, bool))
 	// SetOverlaySource registers the function pollPlayerStatus asks for
 	// whatever overlay is currently on screen, from whichever owner (see
 	// PlayerStatus.Overlay, issue #381). Called on every successful
@@ -326,10 +327,6 @@ type poller struct {
 	lastRelayerStatusHashes map[relayer.NotificationType]string
 	lastWSStatusHashes      map[relayer.NotificationType]string
 
-	// When true, pollPlayerStatus will still fetch but not send notifications.
-	// Used during OOM recovery to prevent persisting stale player state.
-	suppressPlayerNotifications bool
-
 	// Track playback state transitions for duration accumulation.
 	lastPlaybackSampleAt      time.Time
 	lastIsPlaying             bool
@@ -356,8 +353,7 @@ type poller struct {
 	// verificationLookup, when set (SetVerificationLookup), resolves the
 	// on-screen playlist's signature verdict. Same single-writer contract as
 	// stampObserver.
-	verificationLookup       func(id, url string) (string, bool)
-	nativeVerificationLookup func(instance string, generation uint64, id, url string) (string, bool)
+	verificationLookup func(instance string, generation uint64, id, url string) (string, bool)
 
 	// overlaySource, when set (SetOverlaySource), resolves whatever overlay
 	// is currently on screen, from whichever owner (issue #381). Same
@@ -466,7 +462,7 @@ func (s *poller) Start(ctx context.Context) {
 	}
 }
 
-// pollRound has no dependency on a browser document, page URL or CDP target.
+// pollRound has no dependency on a browser document, page URL or browser target.
 func (s *poller) pollRound(ctx context.Context) {
 	s.pollPlayerStatus(ctx)
 	s.pollDeviceStatus(ctx)
@@ -504,16 +500,8 @@ func SetItemHealthSource(p Poller, fn func(items []dp1playlist.PlaylistItem, ski
 	}
 }
 
-func (s *poller) SetVerificationLookup(fn func(id, url string) (string, bool)) {
+func (s *poller) SetVerificationLookup(fn func(instance string, generation uint64, id, url string) (string, bool)) {
 	s.verificationLookup = fn
-}
-
-// SetNativeVerificationLookup binds trust to the host instance and presented
-// generation. A playlist ID or URL alone cannot distinguish two casts.
-func SetNativeVerificationLookup(p Poller, fn func(string, uint64, string, string) (string, bool)) {
-	if s, ok := p.(*poller); ok {
-		s.nativeVerificationLookup = fn
-	}
 }
 
 func (s *poller) SetOverlaySource(fn func() *Overlay) {
@@ -531,13 +519,6 @@ func SetAutoUpdateSource(p Poller, fn func() *bool) {
 	if target, ok := p.(*poller); ok {
 		target.autoUpdateSource = fn
 	}
-}
-
-func (s *poller) SuppressPlayerNotifications(suppress bool) {
-	s.Lock()
-	s.suppressPlayerNotifications = suppress
-	s.Unlock()
-	s.logger.Info("Player notification suppression changed", zap.Bool("suppress", suppress))
 }
 
 // ForceRefresh triggers an immediate status poll
@@ -576,7 +557,7 @@ func (s *poller) pollPlayerStatus(ctx context.Context) {
 		return
 	}
 
-	// Handle nil playerStatus (CDP returned nil result when player is not playing in case showing QR code)
+	// A nil playerStatus means the player reported nothing to describe.
 	if s.playbackObserver != nil {
 		s.playbackObserver(playerStatus)
 		observed = true
@@ -592,10 +573,8 @@ func (s *poller) pollPlayerStatus(ctx context.Context) {
 		s.lastRuntimeInstance = playerStatus.Runtime.Instance
 	}
 
-	// Report the observed stamp regardless of notification suppression below:
-	// generation tracking is not a player-facing notification, and an
-	// OOM-recovery-suppressed round still reflects a real document. present
-	// carries the nil/""-vs-absent distinction through untouched — Stamp==nil
+	// Report the observed stamp on every round. present carries the
+	// nil/""-vs-absent distinction through untouched — Stamp==nil
 	// means the connected player omitted the field entirely (old player,
 	// source unavailable); Stamp!=nil (even pointing at "") means a new
 	// player answered and the observer must classify it as a real value.
@@ -609,13 +588,6 @@ func (s *poller) pollPlayerStatus(ctx context.Context) {
 	}
 
 	s.updateArtPlaybackMetrics(isArtworkPlaying(playerStatus), now)
-
-	s.RLock()
-	suppressed := s.suppressPlayerNotifications
-	s.RUnlock()
-	if suppressed {
-		return
-	}
 
 	// Annotate BEFORE lightweightPlayerStatus blanks Playlist: the lookup
 	// keys are the reply's playlist id and URL, and id lives on that struct.
@@ -659,6 +631,13 @@ func (s *poller) annotatePlaylistSummary(playerStatus *PlayerStatus) {
 // deliberately silent: reporting a verdict for a playlist controld did not
 // verify would be worse than reporting none.
 func (s *poller) annotateSignatureStatus(playerStatus *PlayerStatus) {
+	AnnotateSignatureStatus(playerStatus, s.verificationLookup)
+}
+
+// AnnotateSignatureStatus sets PlayerStatus.SignatureStatus from lookup (see
+// Poller.SetVerificationLookup), for the periodic player_status and the
+// checkStatus reply alike. A nil lookup leaves the field absent.
+func AnnotateSignatureStatus(playerStatus *PlayerStatus, lookup func(instance string, generation uint64, id, url string) (string, bool)) {
 	// The reply was decoded straight into PlayerStatus, so a player (or a
 	// spoofed reply) could have supplied this field. It is controld-owned:
 	// drop whatever arrived and set it only from the lookup below.
@@ -670,19 +649,14 @@ func (s *poller) annotateSignatureStatus(playerStatus *PlayerStatus) {
 	if playerStatus.PlaylistURL != nil {
 		url = *playerStatus.PlaylistURL
 	}
-	if runtime := playerStatus.Runtime; runtime != nil {
-		if s.nativeVerificationLookup != nil && runtime.Presented != nil {
-			if verdict, ok := s.nativeVerificationLookup(runtime.Instance, runtime.Presented.Generation, id, url); ok {
-				playerStatus.SignatureStatus = &verdict
-			}
-		}
+	// Only a presented occurrence can be attributed to a host cast: nothing
+	// on screen (loading, waiting for a source) has nothing to attest.
+	runtime := playerStatus.Runtime
+	if lookup == nil || runtime == nil || runtime.Presented == nil {
 		return
 	}
-	if s.verificationLookup == nil {
-		return
-	}
-	if status, ok := s.verificationLookup(id, url); ok {
-		playerStatus.SignatureStatus = &status
+	if verdict, ok := lookup(runtime.Instance, runtime.Presented.Generation, id, url); ok {
+		playerStatus.SignatureStatus = &verdict
 	}
 }
 
@@ -691,9 +665,9 @@ func (s *poller) annotateSignatureStatus(playerStatus *PlayerStatus) {
 // (issue #381). Same drop-then-set contract as annotateSignatureStatus: the
 // reply was decoded straight into PlayerStatus, so a player (or a spoofed
 // reply) could have supplied this field too — it is controld-owned, and
-// whatever overlay is current is the one thing on this page the player's
-// own checkStatus reply never describes (a CDP evaluation painted over the
-// page, not a navigation it would report).
+// whatever overlay is current is the one thing on screen the player's
+// own status never describes (an overlay drawn over the work, not a change
+// of work it would report).
 func (s *poller) annotateOverlay(playerStatus *PlayerStatus) {
 	playerStatus.Overlay = nil
 	if s.overlaySource == nil {

@@ -96,7 +96,7 @@ func DefaultGateConfig() GateConfig {
 		// ~1-per-5s cannot reject legitimate use.
 		commands.CMD_SET_DEVICE_NAME: disruptive,
 		// setContentPolicy is a persisted .state write (fsync'd file + parent
-		// dir) plus a CDP round trip taken under the policy-store lock, and it
+		// dir) plus a player round trip taken under the policy-store lock, and it
 		// is reachable from the unauthenticated LAN hub. Same persisted-write
 		// tier as setSleepSchedule and setDeviceName; changing the audience
 		// setting is a rare deliberate act, so ~1-per-5s cannot reject
@@ -106,7 +106,7 @@ func DefaultGateConfig() GateConfig {
 		commands.CMD_SET_CONTENT_POLICY: disruptive,
 
 		// setSeriesPlayback persists a small .state write (same durable-file
-		// pattern as setContentPolicy, no CDP round trip) but, when a series
+		// pattern as setContentPolicy, no player round trip) but, when a series
 		// is currently on screen, synchronously re-enters the
 		// CMD_DISPLAY_PLAYLIST path to re-narrow it under the new setting —
 		// the same accept-time preflight/resolution cost that path's own heavy
@@ -195,7 +195,7 @@ func DefaultGateConfig() GateConfig {
 		commands.CMD_DDC_PANEL_STATUS:         query,
 		commands.CMD_GET_OFFLINE_CACHE_STATUS: query,
 		commands.CMD_GET_RECENTLY_PLAYED:      query,
-		// getContentPolicy holds the content-policy store lock across a CDP
+		// getContentPolicy holds the content-policy store lock across a player
 		// round trip, so at the unlisted Default (10/s, burst 20, no dedupe) an
 		// unauthenticated LAN caller could park every global concurrency slot
 		// on policy reads while the player is slow. Dedupe is what makes the
@@ -205,17 +205,17 @@ func DefaultGateConfig() GateConfig {
 		// ({"a":1}, {"a":2}, ...) that each miss the dedupe and take a slot.
 		commands.CMD_GET_CONTENT_POLICY: query,
 		// getSeriesPlayback only reads the local store under its own lock —
-		// no CDP round trip — but is still deduped at the query tier for the
+		// no player round trip — but is still deduped at the query tier for the
 		// same unlisted-Default concurrency-slot reason as getContentPolicy.
 		commands.CMD_GET_SERIES_PLAYBACK: query,
 		commands.CMD_GET_AUTO_UPDATE:     query,
-		// getMediaHealth reads the local store plus one serialized CDP
-		// checkStatus round trip for the item list, so it is deduped at the
+		// getMediaHealth reads the local store plus one serialized player
+		// status round trip for the item list, so it is deduped at the
 		// query tier like getRecentlyPlayed; the handler rejects a non-empty
 		// request for the same dedupe-key reason.
 		commands.CMD_GET_MEDIA_HEALTH: query,
-		// getPlaylistItems reads one player snapshot (the whole document on a
-		// version 1 player) and the store for one page, so it is a query like
+		// getPlaylistItems reads one player snapshot (and its playlist
+		// document) and the store for one page, so it is a query like
 		// getMediaHealth; its request is parsed strictly for the same
 		// dedupe-key reason. setStatusForm is an in-memory write with no I/O
 		// and stays at the Default budget.
@@ -279,7 +279,7 @@ func NewGate(inner Handler, cfg GateConfig, logger *zap.Logger) Handler {
 // falls through to GateConfig.Default. Keying an unclassified type by its own
 // name would hand each attacker-chosen command string (unknown-1, unknown-2,
 // ...) a fresh burst budget AND allocate a token bucket per name without bound,
-// defeating storm protection for arbitrary CDP-forwarded names. A single fixed
+// defeating storm protection for arbitrary names that fall through to the player. A single fixed
 // key shares the default budget across all of them and caps limiter state at
 // one bucket. The leading NUL keeps it distinct from any real command type or
 // Group, which are printable identifiers.

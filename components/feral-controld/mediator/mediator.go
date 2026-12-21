@@ -714,12 +714,11 @@ func (m *mediator) handleDBusSignal(
 		)
 
 		// Update the mediator-owned connectivity cache and arm an async push
-		// through the native connectivity worker. The edge handler no longer sends
-		// to CDP directly: pushConnectivity reads this cache AT EXECUTION
-		// TIME (never a value snapshotted here) and waits for the player's
-		// command handler first, so an edge that fires before DevTools
-		// attaches is not lost — the host reconnect reconciler picks it up
-		// the moment a page connects instead.
+		// through the native connectivity worker. The edge handler never sends
+		// to the player directly: pushConnectivity reads this cache AT
+		// EXECUTION TIME (never a value snapshotted here), so an edge that
+		// fires while the player is away is not lost — the host reconnect
+		// picks it up the moment the player connects instead.
 		m.connMu.Lock()
 		m.connLevel = connected
 		m.connKnown = true

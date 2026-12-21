@@ -163,8 +163,8 @@ func (p Policy) Project(in *dp1playlist.Playlist, origin Context) (*dp1playlist.
 type Store struct {
 	mu   sync.Mutex
 	path string
-	// policy is the acknowledged admission policy: the one display requests, refreshes and
-	// scheduler cutovers are filtered against, and the only thing this file ever
+	// policy is the acknowledged admission policy: the one display requests and
+	// refreshes are filtered against, and the only thing this file ever
 	// holds. A value the player has not acknowledged is never written and never
 	// enforced, so there is no second state to keep, to persist, or to restore
 	// after a restart.

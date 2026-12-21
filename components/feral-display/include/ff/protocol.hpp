@@ -50,6 +50,9 @@ class Protocol {
   // admit_frame(); its document is held before the command runs.
   Json receive(Connection& connection, const Json& request, const Admission* admission = nullptr);
   void set_cache_clear(std::function<void()> clear) { clear_cache_ = std::move(clear); }
+  // The layout of the last submitted frame, for presentation.layout. Only a
+  // backend that composites frames itself can answer it.
+  void set_presentation_layout(std::function<Json()> layout) { presentation_layout_ = std::move(layout); }
   // See Playback::set_document_disposer; the socket server owns the thread.
   void set_document_disposer(std::function<void(std::vector<DocumentPtr>)> fn) { playback_.set_document_disposer(std::move(fn)); }
   std::optional<Json> event(Connection& connection);
@@ -59,6 +62,7 @@ class Protocol {
   const bool artwork_permissions_;
   const bool offline_capsules_;
   std::function<void()> clear_cache_;
+  std::function<Json()> presentation_layout_;
   struct Receipt { std::string fingerprint; Json response; };
   std::unordered_map<std::string, Receipt> receipts_;
   std::deque<std::string> receipt_order_;

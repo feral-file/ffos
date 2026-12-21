@@ -14,7 +14,7 @@ import (
 	"github.com/feral-file/ffos-user/components/feral-controld/sleepschedule"
 )
 
-// playerSleepState is the player (CDP) leg's four-value tracker record
+// playerSleepState is the player leg's four-value tracker record
 // (design doc §7). The zero value playerAwake preserves today's
 // pre-tracker nil semantics: a bare executor reports aligned whenever the
 // target is awake, with nothing to redrive.
@@ -30,8 +30,8 @@ const (
 	// holds the state that apply attempted; sleepLastGood is untouched.
 	// NEVER aligned — the actual player state is unknown.
 	playerUnknownFailed
-	// playerFreshDocument: invalidatePlayerSleepState ran (a CDP reconnect —
-	// the page reloaded awake). sleepDesiredAtInvalidate holds the schedule's
+	// playerFreshDocument: invalidatePlayerSleepState ran (a new player
+	// instance — it starts awake). sleepDesiredAtInvalidate holds the schedule's
 	// desired state at that moment. NEVER aligned — the tracker is stale by
 	// design, forcing a re-drive.
 	playerFreshDocument
@@ -169,7 +169,7 @@ func (e *executor) runSleepScheduleLoop(ctx context.Context) {
 
 		status, _ := sleepschedule.EffectiveStatus(now, normalized)
 		// Cache the schedule's desired state EVERY tick, under sleepApplyMu, so
-		// invalidatePlayerSleepState (called from the CDP-connect reconciler, a
+		// invalidatePlayerSleepState (called from the player-restart reconciler, a
 		// different goroutine) can read it without a fresh sleepschedule.Load()
 		// — see sleepScheduleDesiredCache's doc for why a fresh read there is
 		// unsafe (arch-final D1).
@@ -254,13 +254,13 @@ func (e *executor) wakeSleepScheduleLoop() {
 	}
 }
 
-// InvalidatePlayerSleepState marks the player (CDP) sleep leg as not applied and
-// wakes the schedule loop so it re-drives the player. Called on every CDP
-// (re)connect: controld now outlives Chromium, and a restarted kiosk reloads the
-// player web app awake — a tracker still recording "sleeping" would make
+// InvalidatePlayerSleepState marks the player sleep leg as not applied and
+// wakes the schedule loop so it re-drives the player. Called on every new
+// native player instance (the sleep-invalidate reconciler): controld outlives
+// the player, and a restarted player starts awake — a tracker still recording "sleeping" would make
 // applySleepTransitionIfChanged skip the re-drive until the next schedule
 // boundary, leaving the display playing all night. The panel (DDC) leg is
-// deliberately left alone: panel hardware power state survives a browser
+// deliberately left alone: panel hardware power state survives a player
 // restart, so re-driving it would be wrong, not just redundant.
 func InvalidatePlayerSleepState(exec Executor, logger *zap.Logger) {
 	inv, ok := exec.(interface{ invalidatePlayerSleepState() })
@@ -321,13 +321,13 @@ func (e *executor) invalidatePlayerSleepState() {
 	e.sleepPlayerState = playerFreshDocument
 	// desiredAtInvalidate MUST come from the schedule loop's own per-tick
 	// cache, never a fresh sleepschedule.Load() here (design doc §7):
-	// loading the schedule on this goroutine (the CDP
-	// connect callback) would nil-panic a bare executor, violate the
+	// loading the schedule on this goroutine (the
+	// reconciler) would nil-panic a bare executor, violate the
 	// sleepScheduleFileMu discipline (invalidate is called from
 	// wakeSleepScheduleLoop's caller, not the file-lock holder), and put file
-	// I/O on the connect loop. The cache's zero value "" is neither awake nor
-	// sleeping, so a bare executor (loop never started) yields no onAwake
-	// fire — exactly the pinned no-sleep-edge case.
+	// I/O on the reconcile loop. The cache's zero value "" is neither awake nor
+	// sleeping, so a bare executor (loop never started) never reads as
+	// sleeping (wasSleepingLocked).
 	e.sleepDesiredAtInvalidate = e.sleepScheduleDesiredCache
 	e.sleepApplyMu.Unlock()
 	// Safe before the loop starts (nil wake channel is a no-op) — the loop's first
@@ -382,10 +382,10 @@ func (e *executor) setSleepSchedule(ctx context.Context, args []byte) (interface
 	now := e.clock.Now().In(sleepschedule.LocalTimezone())
 	status, _ := sleepschedule.EffectiveStatus(now, record)
 	// Refresh the desired-state cache the same way the schedule
-	// loop does every tick (see its own doc) — playerSleepGateBlocked reads
+	// loop does every tick (see its own doc) — playerNeedsWakeForCast reads
 	// it, so a schedule update that flips the desired state must be visible
-	// to the navigation gate immediately, not only after the loop's next
-	// tick (up to sleepScheduleMaxTick later).
+	// to the display-request wake gate immediately, not only after the loop's
+	// next tick (up to sleepScheduleMaxTick later).
 	e.sleepApplyMu.Lock()
 	e.sleepScheduleDesiredCache = status.CurrentState
 	e.sleepApplyMu.Unlock()
@@ -456,47 +456,30 @@ func (e *executor) applyManualSleepOverride(ctx context.Context, state sleepsche
 }
 
 func (e *executor) applySleepTransition(ctx context.Context, state sleepschedule.State, reason string) error {
-	// Single entry point so schedule ticks and manual overrides cannot drift across CDP vs. DDC.
+	// Single entry point so schedule ticks and manual overrides cannot drift across player vs. DDC.
 	// Cross-subsystem contract (schedule loop + setSleepSchedule + sleepNow/wakeNow):
 	//
-	//   • Player sleep mode (CDP) is synchronous on ctx: failure returns to the
+	//   • Player sleep mode (playerlink) is synchronous on ctx: failure returns to the
 	//     caller; success means the FF1 player is driven to the requested mode.
 	//
 	//   • FFP panel power (DDC) is best-effort and asynchronous: it must not block
 	//     relayer deadlines. A single worker serializes ApplyControl and coalesces
 	//     rapid transitions; failures are logged only.
 	//
-	//   • Status refresh runs immediately after CDP succeeds. Notifications may
+	//   • Status refresh runs immediately after the player send succeeds. Notifications may
 	//     therefore show the new sleepSchedule / player sleep state while DDC-derived
 	//     panel fields (e.g. from ddcPanelStatus) are still catching up — eventual
 	//     consistency across hardware vs. player.
 	//
 	//   • Shutdown does not wait for queued or in-flight DDC alignment.
 	e.sleepApplyMu.Lock()
-	wasSleeping := e.onAwakeWasSleepingLocked()
 	err := e.applySleepTransitionLocked(ctx, state, reason)
-	onAwake := e.onAwake
 	e.sleepApplyMu.Unlock()
-	// Fire outside sleepApplyMu: displayAt recompute does its own CDP round-trip
-	// and must not serialize behind (or extend) the sleep-transition critical section.
-	// Fire only on the sleep→awake EDGE, never on a successful re-drive of an
-	// already-awake player: the hook's job is to catch a displayAt timer that
-	// fired while the player slept, and re-drives are routine (every CDP
-	// reconnect invalidates the tracker; wakeNow re-drives unconditionally).
-	// Firing on those would force-push — and visibly remount — a byte-identical
-	// active set on top of the on-connect RecomputeNow that already serves a
-	// reloaded page. A FAILED previous sleep apply still counts as the edge:
-	// the player state is unknown and a timer may have fired into it, so the
-	// recompute errs toward one redundant push over a stale playlist.
-	if err == nil && state == sleepschedule.StateAwake && wasSleeping && onAwake != nil {
-		onAwake(ctx)
-	}
 	// Swallow the generation-race sentinel specifically before
 	// returning to this function's RPC-facing caller (setSleepSchedule /
 	// sleepNow / wakeNow): the send itself did not fail, so a manual
 	// override must still report success — see
-	// errSleepTransitionGenerationRace's doc. The onAwake suppression above
-	// already happened correctly against the non-nil err.
+	// errSleepTransitionGenerationRace's doc.
 	if errors.Is(err, errSleepTransitionGenerationRace) {
 		return nil
 	}
@@ -524,10 +507,10 @@ func (e *executor) setSessionGeneration(fn func() uint64) {
 }
 
 // SetVerdictInvalidator injects the function the executor calls immediately
-// before its own player-replacing CDP send (the claim-time
+// before its own player-replacing send (the claim-time
 // displayDefaultPlaylist), if exec is the concrete executor — mirroring
 // SetSessionGeneration's contract. The one consumer is signature
-// verification's active-verdict slot (sigverify.Active.ClearCurrent); it
+// verification's active-verdict slot (sigverify.Active.Clear); it
 // is narrow on purpose so devicectl does not learn the slot's shape.
 func SetVerdictInvalidator(exec Executor, fn func(), logger *zap.Logger) {
 	setter, ok := exec.(interface{ setVerdictInvalidator(func()) })
@@ -580,15 +563,9 @@ func (e *executor) applySleepTransitionLocked(ctx context.Context, state sleepsc
 	// against whatever document is current now, rather than trusting a stale
 	// success.
 	//
-	// Returns errSleepTransitionGenerationRace, NOT nil: a nil
-	// return here reads as "applied" to applySleepTransition's onAwake edge
-	// check, which would fire onAwake for an UNCONFIRMED wake — and fire
-	// AGAIN when the schedule loop's next tick re-drives the (still
-	// playerUnknownFailed) tracker, double-recomputing displayAt. Returning
-	// this distinct, mirror-the-failed-apply error suppresses onAwake here
-	// (exactly like a real send failure) and skips applyFfpPowerStateAsync/
-	// ForceRefresh below, which is correct — nothing here was actually
-	// confirmed applied. applySleepTransition (the RPC-facing path) swallows
+	// Returns errSleepTransitionGenerationRace, NOT nil: like a real send
+	// failure it skips applyFfpPowerStateAsync/ForceRefresh below, which is
+	// correct — nothing here was actually confirmed applied. applySleepTransition (the RPC-facing path) swallows
 	// this SPECIFIC error before returning to its own caller: the send
 	// itself did not fail, so a manual override still reports success to the
 	// relayer — only the internal tracker's bookkeeping withholds "applied".
@@ -628,11 +605,9 @@ func (e *executor) applySleepTransitionLocked(ctx context.Context, state sleepsc
 	return nil
 }
 
-// onAwakeWasSleepingLocked evaluates the onAwake edge predicate (design doc
-// §7) against the CURRENT (pre-transition) tracker record; caller must
-// hold sleepApplyMu and call this BEFORE applySleepTransitionLocked
-// overwrites the record.
-func (e *executor) onAwakeWasSleepingLocked() bool {
+// wasSleepingLocked reports whether the player was last left sleeping
+// (design doc §7), from the tracker record; caller must hold sleepApplyMu.
+func (e *executor) wasSleepingLocked() bool {
 	switch e.sleepPlayerState {
 	case playerSleeping:
 		return true
@@ -643,49 +618,11 @@ func (e *executor) onAwakeWasSleepingLocked() bool {
 		return e.sleepAttempted == sleepschedule.StateSleeping || e.sleepLastGood == sleepschedule.StateSleeping
 	case playerFreshDocument:
 		// A restart while the schedule said sleeping, with the
-		// sleeping re-drive skipped/deferred, must still fire at the wake
-		// boundary — the displayAt recompute must not stay silent from boot
-		// to the wake edge.
+		// sleeping re-drive skipped/deferred, still counts as sleeping.
 		return e.sleepDesiredAtInvalidate == sleepschedule.StateSleeping
 	default:
 		return false
 	}
-}
-
-// SetOnAwake registers a callback invoked after a successful sleep→awake
-// transition (the edge, not every awake re-drive). Safe before or after the
-// sleep schedule loop starts.
-func SetOnAwake(exec Executor, fn func(context.Context), logger *zap.Logger) {
-	setter, ok := exec.(interface{ setOnAwake(func(context.Context)) })
-	if !ok {
-		logger.Warn("Executor does not support on-awake hook")
-		return
-	}
-	setter.setOnAwake(fn)
-}
-
-func (e *executor) setOnAwake(fn func(context.Context)) {
-	e.sleepApplyMu.Lock()
-	defer e.sleepApplyMu.Unlock()
-	e.onAwake = fn
-}
-
-// SetWithPlayerPush registers the playlist-write serialization hook shared with
-// displayAt scheduling. It intentionally serializes claim-time default fallback
-// writes without giving devicectl permission to clear scheduler-owned cache.
-func SetWithPlayerPush(exec Executor, fn func(func()), logger *zap.Logger) {
-	setter, ok := exec.(interface{ setWithPlayerPush(func(func())) })
-	if !ok {
-		logger.Warn("Executor does not support player-push serialization hook")
-		return
-	}
-	setter.setWithPlayerPush(fn)
-}
-
-func (e *executor) setWithPlayerPush(fn func(func())) {
-	e.sleepApplyMu.Lock()
-	defer e.sleepApplyMu.Unlock()
-	e.withPlayerPush = fn
 }
 
 // applySleepTransitionIfChanged drives a transition only when it is not already
@@ -694,7 +631,7 @@ func (e *executor) setWithPlayerPush(fn func(func())) {
 // explicit user action always re-drives the player.
 //
 // Two legs are tracked independently:
-//   - Player (CDP) not at the desired state -> full re-drive.
+//   - Player not at the desired state -> full re-drive.
 //   - Player already aligned but the best-effort panel (DDC) leg fell behind
 //     (a transient ddcutil failure) -> re-enqueue only the panel alignment,
 //     without a redundant player round-trip. The align worker's coalescing keeps
@@ -738,33 +675,24 @@ func (e *executor) applySleepTransitionIfChanged(ctx context.Context, state slee
 		return nil
 	}
 
-	// The player leg needs a full re-drive but CDP is down (headless boot with
-	// no monitor, or a kiosk/Chromium restart in progress). Attempting the send
-	// would fail with "CDP connection is not initialized" on every capped tick —
-	// an Error-level log flood that runs forever on headless devices. Defer
-	// quietly instead: the CDP (re)connect callback calls
+	// The player leg needs a full re-drive but the native player is not ready
+	// (still starting, or restarting). Attempting the send would fail on every
+	// capped tick — an Error-level log flood for as long as the player is
+	// away. Defer quietly instead: the new player instance's reconciler calls
 	// InvalidatePlayerSleepState, which wakes this loop, so the transition is
 	// re-driven the moment the player becomes reachable. Manual overrides
 	// (sleepNow/wakeNow/setSleepSchedule) go through applySleepTransition and
-	// still surface the CDP error to their caller.
+	// still surface the player error to their caller.
 	if e.player == nil || !e.player.Ready(ctx) {
-		e.logger.Debug("Deferring sleep schedule transition: CDP not connected",
+		e.logger.Debug("Deferring sleep schedule transition: player not ready",
 			zap.String("state", string(state)),
 			zap.String("reason", reason))
 		e.sleepApplyMu.Unlock()
 		return nil
 	}
 
-	wasSleeping := e.onAwakeWasSleepingLocked()
 	err := e.applySleepTransitionLocked(ctx, state, reason)
-	onAwake := e.onAwake
 	e.sleepApplyMu.Unlock()
-	// Sleep→awake edge only — see applySleepTransition for why re-drives
-	// (tracker invalidated on CDP reconnect, or a failed awake retry) must
-	// not re-fire the displayAt recompute.
-	if err == nil && state == sleepschedule.StateAwake && wasSleeping && onAwake != nil {
-		onAwake(ctx)
-	}
 	return err
 }
 
@@ -915,35 +843,16 @@ func (e *executor) applyFfpPowerState(ctx context.Context, state sleepschedule.S
 	return e.panelDDC.ApplyControl(ctx, ddc.DdcPanelActionPower, []byte(fmt.Sprintf("%q", powerState)))
 }
 
-// PlayerSleepGate returns the sleep-tracker predicate playersession.Session's
-// NavigateHome sleep gate consults (design doc §3.1 step 2, §7): navigate
-// is blocked when the desired/actual player state is sleeping (or unknown
-// with the last attempted state sleeping) — navigating would route a
-// sleeping wall out of /sleep. Executor implementations that don't support
-// the four-value tracker (test doubles) yield an always-false predicate:
-// never blocking navigation is the conservative default for a build without
-// the tracker.
-func PlayerSleepGate(exec Executor) func() bool {
-	g, ok := exec.(interface{ playerSleepGateBlocked() bool })
-	if !ok {
-		return func() bool { return false }
-	}
-	return g.playerSleepGateBlocked
-}
-
 // PlayerCastWakeGate returns the predicate commandrouter consults before a
-// controller's display request: does the player need waking first? It is deliberately
-// wider than PlayerSleepGate. The navigation gate asks whether navigating
-// would route a sleeping wall out of /sleep, so a FAILED wake (tracker
-// playerUnknownFailed, attempted awake, desired awake) reads as not
-// blocked. For a display request that answer is wrong: the player was last confirmed
-// sleeping and its page is still parked on /sleep, so the display request must retry
-// the wake rather than forward into it. The predicate therefore takes the
-// onAwake edge's own view of "was sleeping" (onAwakeWasSleepingLocked,
-// which keeps a failed wake eligible through sleepLastGood) OR the
-// schedule's desired state, so a page reloaded inside the sleep window is
-// woken by override before the loop can sleep it again. Executors without
-// the tracker (test doubles) yield an always-false predicate.
+// controller's display request: does the player need waking first? A FAILED
+// wake (tracker playerUnknownFailed, attempted awake, desired awake) still
+// needs one: the player was last confirmed sleeping, so the display request
+// must retry the wake rather than forward into it. The predicate therefore
+// takes the tracker's view of "was sleeping" (wasSleepingLocked, which keeps
+// a failed wake eligible through sleepLastGood) OR the schedule's desired
+// state, so a player restarted inside the sleep window is woken by override
+// before the loop can sleep it again. Executors without the tracker (test
+// doubles) yield an always-false predicate.
 func PlayerCastWakeGate(exec Executor) func() bool {
 	g, ok := exec.(interface{ playerNeedsWakeForCast() bool })
 	if !ok {
@@ -956,26 +865,5 @@ func PlayerCastWakeGate(exec Executor) func() bool {
 func (e *executor) playerNeedsWakeForCast() bool {
 	e.sleepApplyMu.Lock()
 	defer e.sleepApplyMu.Unlock()
-	return e.sleepScheduleDesiredCache == sleepschedule.StateSleeping || e.onAwakeWasSleepingLocked()
-}
-
-// playerSleepGateBlocked implements PlayerSleepGate's predicate.
-// Design doc §3.1 step 2 gates on the schedule's DESIRED state, not just the
-// last APPLIED one — so this also blocks when sleepScheduleDesiredCache
-// (refreshed every schedule-loop tick and by every desired-state write; see
-// its own doc) says sleeping, even if the tracker's last successful apply
-// was awake. This closes the fresh-document-inside-sleep-window window: a
-// kiosk restart mid sleep-window leaves the tracker at playerFreshDocument
-// (not playerSleeping) until the loop re-drives it, and without the desired
-// check a recovery navigation racing that gap would route a sleeping wall
-// out of /sleep. playerFreshDocument itself is still deliberately NOT
-// included as its own case (an invalidated tracker means "we don't yet know
-// if the reloaded page is sleeping or awake", not "assume sleeping" — the
-// desired-state check covers the one sub-case that actually matters here).
-func (e *executor) playerSleepGateBlocked() bool {
-	e.sleepApplyMu.Lock()
-	defer e.sleepApplyMu.Unlock()
-	return e.sleepPlayerState == playerSleeping ||
-		(e.sleepPlayerState == playerUnknownFailed && e.sleepAttempted == sleepschedule.StateSleeping) ||
-		e.sleepScheduleDesiredCache == sleepschedule.StateSleeping
+	return e.sleepScheduleDesiredCache == sleepschedule.StateSleeping || e.wasSleepingLocked()
 }

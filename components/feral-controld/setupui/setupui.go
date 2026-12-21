@@ -5,7 +5,6 @@ package setupui
 
 import (
 	"context"
-	"errors"
 	"strings"
 	"sync"
 	"time"
@@ -119,10 +118,6 @@ func (s *Service) CurrentNarrationState() (string, bool) {
 	return s.observed, s.observed != ""
 }
 
-// The native protocol requires connecting support. The old bundle-version
-// hide fallback has no place in this coordinated runtime/controld release.
-func (s *Service) ShowConnectingOrHide(message string) { s.ShowConnecting(message) }
-
 func (s *Service) trySend(ctx context.Context, req map[string]any) error {
 	state := stringField(req, "state")
 	fields := make(map[string]any, len(req))
@@ -142,12 +137,6 @@ func (s *Service) trySend(ctx context.Context, req map[string]any) error {
 		}
 	}
 	err := s.sender.SetOverlay(ctx, "setup", state, fields)
-	var refusal *playerlink.RemoteError
-	if fields["passive"] == true && errors.As(err, &refusal) && refusal.Code == "invalid_params" {
-		// A player that refuses `passive` still gets the full setup UI.
-		delete(fields, "passive")
-		err = s.sender.SetOverlay(ctx, "setup", state, fields)
-	}
 	if err != nil {
 		s.logger.Info("Setup narration delivery failed", zap.String("state", state), zap.Error(err))
 	}

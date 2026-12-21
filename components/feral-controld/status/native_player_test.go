@@ -101,12 +101,12 @@ func TestNativeStatusRetainsRecoveryFailureWhileReplacementLoads(t *testing.T) {
 func TestNativeVerificationRequiresPresentedGeneration(t *testing.T) {
 	got, err := NativePlayerStatus(nativeSnapshot())
 	require.NoError(t, err)
-	p := &poller{verificationLookup: func(string, string) (string, bool) { t.Fatal("unfenced legacy lookup used"); return "", false }}
+	p := &poller{}
 	spoofed := "valid"
 	got.SignatureStatus = &spoofed
 	p.annotateSignatureStatus(got)
 	require.Nil(t, got.SignatureStatus)
-	p.nativeVerificationLookup = func(instance string, generation uint64, id, url string) (string, bool) {
+	p.verificationLookup = func(instance string, generation uint64, id, url string) (string, bool) {
 		require.Equal(t, "host-a", instance)
 		require.Equal(t, uint64(1), generation)
 		require.Equal(t, "outgoing", id)
@@ -229,7 +229,8 @@ func TestNativePlayerDecodesADocumentOncePerDigest(t *testing.T) {
 }
 
 func TestNativePlayerWithoutAReferenceDecodesEveryTime(t *testing.T) {
-	// A version 1 player sends documents and no reference: nothing is memoized.
+	// A snapshot with a document and no reference (NativePlayerStatus callers
+	// build them) is decoded each time: nothing is memoized.
 	source := &scriptedSnapshots{next: playerlink.Snapshot{Instance: "host", Generation: 1, Revision: 1, Host: "responsive", Loop: "playlist",
 		Playlist: json.RawMessage(`{"id":"first","items":[{"source":"https://example.org/a"}]}`)}}
 	player := &NativePlayer{Source: source}
@@ -350,25 +351,17 @@ func TestNativePlanProvenanceFollowsPresentedDocumentAndPeer(t *testing.T) {
 	s.PresentedPlaylist = json.RawMessage(`{"id":"outgoing","ffPlanV1":{"version":1,"original":{"id":"poster","sha256":"` + digest + `","verification":"valid"}},"items":[{"source":"https://example.org/same"}]}`)
 	source := &scriptedSnapshots{next: s}
 	player := &NativePlayer{Source: source}
-	for _, supported := range []bool{false, true, false} {
-		source.next.PlaybackPlanV1 = supported
-		got, err := player.FetchPlayerStatus(t.Context())
-		require.NoError(t, err)
-		if supported {
-			require.NotNil(t, got.Playlist.Original)
-			require.Equal(t, digest, got.Playlist.Original.SHA256)
-			require.Equal(t, "poster", got.Playlist.Original.ID)
-			require.Equal(t, "valid", got.Playlist.Original.Verification)
-		} else {
-			require.Nil(t, got.Playlist.Original)
-		}
-		require.Nil(t, got.SignatureStatus)
-		encoded, err := json.Marshal(got)
-		require.NoError(t, err)
-		require.NotContains(t, string(encoded), "ffPlanV1")
-		require.NotContains(t, string(encoded), digest)
-	}
-	s.PlaybackPlanV1 = true
+	got, err := player.FetchPlayerStatus(t.Context())
+	require.NoError(t, err)
+	require.NotNil(t, got.Playlist.Original)
+	require.Equal(t, digest, got.Playlist.Original.SHA256)
+	require.Equal(t, "poster", got.Playlist.Original.ID)
+	require.Equal(t, "valid", got.Playlist.Original.Verification)
+	require.Nil(t, got.SignatureStatus)
+	encoded, err := json.Marshal(got)
+	require.NoError(t, err)
+	require.NotContains(t, string(encoded), "ffPlanV1")
+	require.NotContains(t, string(encoded), digest)
 	for _, replacement := range [][2]string{{"ffPlanV1", "FFPLANV1"}, {digest, "invalid-digest"}, {"valid", "unsupported"}, {`"version":1`, `"version":2`}} {
 		bad := s
 		bad.PresentedPlaylist = json.RawMessage(strings.Replace(string(s.PresentedPlaylist), replacement[0], replacement[1], 1))

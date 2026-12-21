@@ -9,15 +9,14 @@
 #
 #   1. Every user shell script parses (bash -n).
 #   2. feral-controld runs unconditionally: started --no-block by
-#      .start-services.sh and never tied to chromium-ready.target.
-#   3. chromium-ready.target stays a pure signal owned by the kiosk readiness probe.
-#   4. start-kiosk.sh keeps the rotation retry and its wait_for_display gate
+#      .start-services.sh and never tied to the kiosk's lifecycle.
+#   3. start-kiosk.sh keeps the rotation retry and its wait_for_display gate
 #      waits until some DRM connector reads "connected" — "unknown" counts as
 #      no-display (FF1's amdgpu reports it persistently on empty connectors;
 #      failing open on it caused the headless Chromium restart storm) and only
 #      a sysfs with no readable status at all fails open (mirrors the watchdog
 #      display gate; the two predicates must not diverge).
-#   5. start-kiosk.sh launches `cage -s` and waits for tty1 to be the active VT
+#   4. start-kiosk.sh launches `cage -s` and waits for tty1 to be the active VT
 #      (developer console on tty2, ffos#126) — same predicate as the watchdog's
 #      isKioskVTActive — and chromium-kiosk.service clears the watchdog's
 #      fallback screen unit before every launch.
@@ -62,10 +61,12 @@ done
 assert_contains "$start_services" 'systemctl --user start --no-block "feral-controld.service"'
 assert_contains "$units_dir/feral-controld.service" "Restart=always"
 
-# The old design tore controld down with every Chromium restart via
-# PartOf=chromium-ready.target, killing live recovery/provisioning sessions. It
-# must never be re-coupled to it in any dependency direction.
-assert_not_contains "$units_dir/feral-controld.service" "chromium-ready.target"
+# The old design tore controld down with every Chromium restart via PartOf= a
+# kiosk readiness target, killing live recovery/provisioning sessions. It must
+# never be re-coupled to the kiosk in any dependency direction.
+for coupling in PartOf= BindsTo= Requisite= chromium-kiosk; do
+  assert_not_contains "$units_dir/feral-controld.service" "$coupling"
+done
 
 # controld owns WiFi/SoftAP provisioning and LAN recovery, so its --no-block
 # start must precede any BLOCKING service start: .start-services.sh runs under
@@ -98,18 +99,7 @@ assert_contains "$ipfs_script" "set_json HTTPRetrieval.Enabled false"
 assert_contains "$ipfs_script" '\"Gateway\":[],\"Swarm\":[]'
 assert_contains "$ipfs_script" "set_json AutoConf.Enabled false"
 
-# --- 3. chromium-ready.target stays a pure signal -----------------------------
-
-[ -f "$units_dir/chromium-ready.target" ] || fail "chromium-ready.target unit missing"
-for unit in "$units_dir"/*; do
-  case "$(basename "$unit")" in
-    chromium-ready.target) continue ;;
-    chromium-kiosk.service) continue ;; # ExecStopPost stops the signal — allowed
-  esac
-  assert_not_contains "$unit" "chromium-ready.target"
-done
-
-# --- 4. start-kiosk.sh contract ------------------------------------------------
+# --- 3. start-kiosk.sh contract ------------------------------------------------
 
 # Rotation must be retried, then Chromium launched regardless (a wlr-randr error
 # may neither loop the kiosk nor leave the panel permanently unrotated).
@@ -181,8 +171,8 @@ echo disconnected > "$drm_root/card1-DP-1/status"
 expect_proceed "connected connector" "Display connected"
 
 # FF1's amdgpu reads "unknown" on empty connectors; failing open here launched
-# cage/Chromium with zero outputs on every headless boot (CDP timeout restart
-# storm, sustained high CPU temperature). "unknown" must hold the wait.
+# cage/Chromium with zero outputs on every headless boot (readiness timeout
+# restart storm, sustained high CPU temperature). "unknown" must hold the wait.
 echo unknown > "$drm_root/card0-HDMI-A-1/status"
 expect_waiting "unknown alongside disconnected waits"
 
@@ -206,7 +196,7 @@ rmdir "$drm_root/card0-HDMI-A-1/status"
 rm "$drm_root/card1-DP-1/status"
 expect_proceed "no readable status fails open" "fail open"
 
-# --- 4b. developer-console gate (ffos#126) -------------------------------------
+# --- 3b. developer-console gate (ffos#126) -------------------------------------
 
 # cage runs with -s so a developer can Ctrl+Alt+F2 to getty@tty2. seatd hands a
 # starting cage whichever VT is active, so start-kiosk.sh must wait until tty1
@@ -254,7 +244,6 @@ assert_contains "$units_dir/chromium-kiosk.service" \
 
 # The native runtime has no web app bundle cache to purge.
 assert_contains "$kiosk_script" '/usr/lib/feral-display/feral-display'
-assert_contains "$kiosk_script" 'signal_player_ready &'
 assert_not_contains "$kiosk_script" 'exec /usr/bin/chromium'
 assert_not_contains "$units_dir/chromium-kiosk.service" 'Requires=feral-player.service'
 assert_not_contains "$start_services" 'start "feral-player.service"'

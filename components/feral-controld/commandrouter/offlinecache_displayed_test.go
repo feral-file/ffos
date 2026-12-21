@@ -263,7 +263,7 @@ func TestCommandHandler_DownloadPlaylistItem_Displayed_StatusReadFailureIsRetrya
 	ts, mockOfflineCache := setupOfflineCache(t)
 	defer ts.teardown()
 
-	ts.mockStatusPoller.EXPECT().FetchPlayerStatus(ts.ctx).Return(nil, assertError("cdp not ready")).Times(1)
+	ts.mockStatusPoller.EXPECT().FetchPlayerStatus(ts.ctx).Return(nil, assertError("player not ready")).Times(1)
 	mockOfflineCache.EXPECT().DownloadItem(gomock.Any(), gomock.Any()).Times(0)
 
 	result, err := ts.handler.Process(ts.ctx, commands.Command{

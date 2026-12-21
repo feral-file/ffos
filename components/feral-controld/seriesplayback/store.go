@@ -13,7 +13,7 @@
 // is a one-shot Accept-time decision. Once a series is narrowed and sent, the
 // player holds an ordinary DP-1 playlist with no notion of a series and
 // nothing left to acknowledge. Folding this into Policy would require either
-// giving it Policy's CDP round trip for no reason, or special-casing it out
+// giving it Policy's player round trip for no reason, or special-casing it out
 // of Allows/Filter/Project — both worse than a second small file.
 package seriesplayback
 
@@ -71,7 +71,7 @@ type Store struct {
 	durabilityUnconfirmed bool
 	// snap is a lock-free copy for the one read path that must not take mu:
 	// the commandrouter's accept-time resolution, which already holds other
-	// locks across a CDP send and must not invert their order against this
+	// locks across a player send and must not invert their order against this
 	// store's own lock (mirrors contentpolicy.Store.snap).
 	snap atomic.Pointer[Setting]
 }

@@ -189,7 +189,7 @@ func TestLookahead_SweepSkipsOnWallRowsInsideTheQuery(t *testing.T) {
 
 // Regressions from the PR #438 review (feralfile-bot, round 2).
 
-// F1 (round 2): a generation bump that is a CDP reconnect to the SAME page
+// F1 (round 2): a generation bump that is a player restart to the SAME page
 // must not re-apply the ring the page still holds; one that is a new page
 // must. The drainer tells them apart by the identities it consumed.
 func TestDrainer_ReconnectToSamePageReappliesNothing(t *testing.T) {

@@ -16,8 +16,7 @@ const (
 	// role. These names exist on the device's internal paths (controld →
 	// player paint commands, router-internal resolution, the envelope
 	// carrier itself), and some of them would fall through to the player
-	// over CDP if a remote caller named them (commandrouter "Any other
-	// non-device command is forwarded").
+	// adapter if a remote caller named them.
 	TierInternal Tier = "internal"
 )
 
@@ -44,7 +43,8 @@ const CmdCaptureScreenshot = "captureScreenshot"
 // tier is decided. tiers_test.go cross-checks it against every command
 // constant in commands/types.go, every literal command name commandrouter
 // special-cases, and the player's CastCommand list (ff-player
-// src/models/cast_info.model.ts + CDPRequestHandler.ts), so a new command
+// src/models/cast_info.model.ts plus CDPRequestHandler.ts's special cases),
+// so a new command
 // cannot ship untiered.
 var commandTiers = map[string]Tier{
 	// --- owner: device ownership, setup, remote shell ---
@@ -81,8 +81,8 @@ var commandTiers = map[string]Tier{
 	CmdReleaseOwnership:   TierOwner,
 	CmdSetLanControl:      TierOwner,
 	CmdCaptureScreenshot:  TierOwner,
-	// A player CastCommand name that reaches the player over the CDP
-	// fallthrough: disconnect tears down the player's command session.
+	// A player CastCommand name that reaches the player through the
+	// router's player fallthrough: disconnect tears down the player's command session.
 	"disconnect": TierOwner,
 
 	// --- controller: playback, display, power, read-only status ---
@@ -146,28 +146,23 @@ var commandTiers = map[string]Tier{
 	string(commands.CMD_MOUSE_DRAG_EVENT):           TierController,
 	string(commands.CMD_MOUSE_CLICK_AND_DRAG_EVENT): TierController,
 	string(commands.CMD_ZOOM_GESTURE):               TierController,
-	"cursorUpdate":                                  TierController,
 	// uploadLogs changes nothing on the device; "Send log" must work for a
 	// phone without a grant and for a device nobody owns yet.
 	string(commands.CMD_UPLOAD_LOGS): TierController,
-	// Player CastCommand names forwarded over CDP.
+	// Player CastCommand names a controller may send.
 	"checkStatus":           TierController,
 	"moveToArtwork":         TierController,
-	"updateIndex":           TierController,
 	"setShuffle":            TierController,
 	"setLoop":               TierController,
 	"updateArtFraming":      TierController,
 	"updateDisplaySettings": TierController,
 	"updateDefaultDuration": TierController,
-	"refreshPlaylist":       TierController,
 
 	// --- internal: never from outside ---
 	string(commands.CMD_RESOLVE_RECENTLY_PLAYED): TierInternal,
 	string(commands.CMD_SET_MEDIA_HEALTH):        TierInternal, // refused; see commands
 	CmdEnvelope:                                  TierInternal,
-	"ping":                                       TierInternal, // controld → player liveness probe
 	"mintPairingDisplay":                         TierInternal, // controld → player mint-pairing paint
-	"setupDisplay":                               TierInternal, // controld → player setup narration paint
 }
 
 // TierOf returns cmd's tier. Unknown names are owner-only (§7.1).

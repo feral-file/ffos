@@ -2,7 +2,6 @@ package main
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -25,21 +24,17 @@ import (
 
 type defaultPlaylistSnapshot struct {
 	playercontrol.Player
-	playlist string
-	// ref, when set, is what a version 2 player sends instead of the document.
+	// ref is the current playlist's reference; nil means no playlist.
 	ref *playerlink.PlaylistRef
 	err error
 }
 
 func (s defaultPlaylistSnapshot) Snapshot(context.Context) (playerlink.Snapshot, error) {
-	if s.ref != nil {
-		return playerlink.Snapshot{PlaylistRef: s.ref}, s.err
-	}
-	return playerlink.Snapshot{Playlist: json.RawMessage(s.playlist)}, s.err
+	return playerlink.Snapshot{PlaylistRef: s.ref}, s.err
 }
 
-// A version 2 player sends a reference and no document: the count is read
-// from the reference, with no fetch (feral-file/feral-file#3597).
+// The player sends a reference and no document: the count is read from the
+// reference, with no fetch (feral-file/feral-file#3597).
 func TestConditionalDefaultReadsTheReferenceCount(t *testing.T) {
 	for _, tc := range []struct {
 		name  string
@@ -69,19 +64,20 @@ func (r *defaultRoute) Process(_ context.Context, c commands.Command) (any, erro
 
 func TestConditionalDefaultPreservesExistingArtwork(t *testing.T) {
 	for _, tc := range []struct {
-		name, playlist string
-		only           bool
-		readErr        error
-		route          bool
+		name    string
+		ref     *playerlink.PlaylistRef
+		only    bool
+		readErr error
+		route   bool
 	}{
-		{"playlist already installed", `{"items":[{"source":"https://example.org/edition"}]}`, true, nil, false},
-		{"empty playlist", `{"items":[]}`, true, nil, true},
-		{"missing playlist", "null", true, nil, true},
-		{"unavailable device", "", true, errors.New("offline"), false},
-		{"explicit default", `{"items":[{}]}`, false, nil, true},
+		{"playlist already installed", &playerlink.PlaylistRef{Digest: "d", ItemCount: 1}, true, nil, false},
+		{"empty playlist", &playerlink.PlaylistRef{Digest: "d", ItemCount: 0}, true, nil, true},
+		{"missing playlist", nil, true, nil, true},
+		{"unavailable device", nil, true, errors.New("offline"), false},
+		{"explicit default", &playerlink.PlaylistRef{Digest: "d", ItemCount: 1}, false, nil, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			player := &playercontrol.Native{Player: defaultPlaylistSnapshot{playlist: tc.playlist, err: tc.readErr}}
+			player := &playercontrol.Native{Player: defaultPlaylistSnapshot{ref: tc.ref, err: tc.readErr}}
 			router := &defaultRoute{}
 			wireNativeDefault(player, router, builtInDefault)
 			reply, err := player.Send(t.Context(), commands.Command{Type: commands.CMD_DISPLAY_DEFAULT_PLAYLIST, Arguments: map[string]any{"onlyIfNoPlaylist": tc.only}})
@@ -246,14 +242,14 @@ func TestDefaultPlaylistResolverFallsBackWhenUnreachable(t *testing.T) {
 func TestConditionalDefaultReadsConfigOnlyWhenItWillPush(t *testing.T) {
 	var reads atomic.Int32
 	resolve := func(context.Context) string { reads.Add(1); return "https://feed.feralfile.com/remote" }
-	player := &playercontrol.Native{Player: defaultPlaylistSnapshot{playlist: `{"items":[{"source":"https://example.org/a"}]}`}}
+	player := &playercontrol.Native{Player: defaultPlaylistSnapshot{ref: &playerlink.PlaylistRef{Digest: "d", ItemCount: 1}}}
 	router := &defaultRoute{}
 	wireNativeDefault(player, router, resolve)
 	_, err := player.Default(t.Context(), true)
 	require.NoError(t, err)
 	require.Zero(t, reads.Load())
 
-	player = &playercontrol.Native{Player: defaultPlaylistSnapshot{playlist: `{"items":[]}`}}
+	player = &playercontrol.Native{Player: defaultPlaylistSnapshot{ref: &playerlink.PlaylistRef{Digest: "d", ItemCount: 0}}}
 	wireNativeDefault(player, router, resolve)
 	_, err = player.Default(t.Context(), true)
 	require.NoError(t, err)

@@ -5,8 +5,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"net"
-	"net/url"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -64,7 +62,7 @@ type testSetup struct {
 	ctrl             *gomock.Controller
 	ctx              context.Context
 	cancel           context.CancelFunc
-	mockCDP          *mocks.MockCDP
+	mockPlayer       *mocks.MockPlayer
 	mockStatusPoller *mocks.MockStatusPoller
 	mockDP1          *mocks.MockDP1
 	mockClock        *mocks.MockClock
@@ -74,10 +72,10 @@ type testSetup struct {
 func setup(t *testing.T) *testSetup {
 	ts := setupWithLogger(t, zaptest.NewLogger(t, zaptest.Level(zap.FatalLevel)))
 
-	// Most tests exercise the connected-CDP paths, so default Initialized to
+	// Most tests exercise the ready-player paths, so default Ready to
 	// true. Headless tests build their own setup via setupWithLogger and stub
-	// Initialized themselves.
-	ts.mockCDP.EXPECT().Initialized().Return(true).AnyTimes()
+	// Ready themselves.
+	ts.mockPlayer.EXPECT().Ready().Return(true).AnyTimes()
 
 	return ts
 }
@@ -87,19 +85,19 @@ func setupWithLogger(t *testing.T, logger *zap.Logger) *testSetup {
 	ctx, cancel := context.WithCancel(context.Background())
 
 	// Dependencies
-	mockCDP := mocks.NewMockCDP(ctrl)
+	mockPlayer := mocks.NewMockPlayer(ctrl)
 	mockStatusPoller := mocks.NewMockStatusPoller(ctrl)
 	mockDP1 := mocks.NewMockDP1(ctrl)
 	stubPassthroughCastPlan(mockDP1)
 	mockClock := mocks.NewMockClock(ctrl)
 
-	refresher := refresher.New(ctx, mockDP1, mockStatusPoller, mocks.CommandSender{CDP: mockCDP}, nil, nil, wrapper.NewJSON(), nil, mockClock, logger)
+	refresher := refresher.New(ctx, mockDP1, mockStatusPoller, mocks.CommandSender{Player: mockPlayer}, nil, nil, wrapper.NewJSON(), nil, mockClock, logger)
 
 	return &testSetup{
 		ctrl:             ctrl,
 		ctx:              ctx,
 		cancel:           cancel,
-		mockCDP:          mockCDP,
+		mockPlayer:       mockPlayer,
 		mockStatusPoller: mockStatusPoller,
 		mockDP1:          mockDP1,
 		mockClock:        mockClock,
@@ -197,9 +195,12 @@ func float64Ptr(f float64) *float64 {
 	return &f
 }
 
-// playerOKResponse is the CDP body the player returns on an accepted refresh.
+// playerOKResponse is the reply the player returns on an accepted refresh.
+// playerOKResponse is an accepted native reply naming the host cast it made.
 func playerOKResponse() map[string]interface{} {
-	return map[string]interface{}{"message": map[string]interface{}{"ok": true}}
+	return map[string]interface{}{"message": map[string]interface{}{
+		"ok": true, "runtime": map[string]interface{}{"instance": "host-test", "generation": uint64(7)},
+	}}
 }
 
 // Helper function to set up common mock expectations for background goroutine
@@ -325,7 +326,7 @@ func TestRefresher_StopCancelsInitialRetryLoop(t *testing.T) {
 	ts := setupWithLogger(t, zaptest.NewLogger(t, zaptest.Level(zap.FatalLevel)))
 	defer ts.teardown()
 
-	ts.mockCDP.EXPECT().Initialized().Return(false).AnyTimes()
+	ts.mockPlayer.EXPECT().Ready().Return(false).AnyTimes()
 
 	enteredSleep := make(chan struct{})
 	sleepReturned := make(chan struct{})
@@ -442,14 +443,12 @@ func TestRefresher_ProcessPlayingPlaylist_PlaylistURL(t *testing.T) {
 		Return(mockPlaylist, nil).
 		AnyTimes()
 
-	// Expect CDP to send the playlist
-	ts.mockCDP.EXPECT().
-		Send(mocks.METHOD_EVALUATE, gomock.Any()).
-		DoAndReturn(func(method string, params map[string]interface{}) (interface{}, error) {
-			expression := params["expression"].(string)
-			assert.Contains(t, expression, "window.handleCDPRequest")
-			assert.Contains(t, expression, "dp1_call")
-			assert.Contains(t, expression, "refresh")
+	// Expect the player send of the playlist
+	ts.mockPlayer.EXPECT().
+		Send(gomock.Any()).
+		DoAndReturn(func(payload string) (interface{}, error) {
+			assert.Contains(t, payload, "dp1_call")
+			assert.Contains(t, payload, "refresh")
 			return playerOKResponse(), nil
 		}).
 		AnyTimes()
@@ -471,7 +470,7 @@ func TestRefresher_ProcessPlayingPlaylist_SyncsKioskReplayScope(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 
-	mockCDP := mocks.NewMockCDP(ctrl)
+	mockPlayer := mocks.NewMockPlayer(ctrl)
 	mockStatusPoller := mocks.NewMockStatusPoller(ctrl)
 	mockDP1 := mocks.NewMockDP1(ctrl)
 	stubPassthroughCastPlan(mockDP1)
@@ -481,7 +480,7 @@ func TestRefresher_ProcessPlayingPlaylist_SyncsKioskReplayScope(t *testing.T) {
 	mockKioskReplay.EXPECT().UnlockPlayback().AnyTimes()
 	mockKioskReplay.EXPECT().PlaybackGeneration().Return(uint64(0)).AnyTimes()
 	mockKioskReplay.EXPECT().MarkPlaybackChanged().AnyTimes()
-	mockCDP.EXPECT().Initialized().Return(true).AnyTimes()
+	mockPlayer.EXPECT().Ready().Return(true).AnyTimes()
 
 	mockTicker := mocks.NewMockTicker(ctrl)
 	mockTicker.EXPECT().C().Return(make(chan time.Time, 1)).AnyTimes()
@@ -510,12 +509,12 @@ func TestRefresher_ProcessPlayingPlaylist_SyncsKioskReplayScope(t *testing.T) {
 		SyncPlaylist(ctx, []string{"http://example.com/video1.mp4"}).
 		Return(1, nil).
 		MinTimes(1)
-	mockCDP.EXPECT().
-		Send(mocks.METHOD_EVALUATE, gomock.Any()).
+	mockPlayer.EXPECT().
+		Send(gomock.Any()).
 		Return(map[string]interface{}{"message": map[string]interface{}{"ok": true}}, nil).
 		AnyTimes()
 
-	r := refresher.New(ctx, mockDP1, mockStatusPoller, mocks.CommandSender{CDP: mockCDP}, mockKioskReplay, nil, wrapper.NewJSON(), nil, mockClock, logger)
+	r := refresher.New(ctx, mockDP1, mockStatusPoller, mocks.CommandSender{Player: mockPlayer}, mockKioskReplay, nil, wrapper.NewJSON(), nil, mockClock, logger)
 	r.Start()
 	time.Sleep(100 * time.Millisecond)
 	r.Stop()
@@ -535,7 +534,7 @@ func TestRefresher_ProcessPlayingPlaylist_SyncsKioskReplayScope(t *testing.T) {
 // step the token window spans — stands in for the concurrent display request by
 // bumping playlist authority (a real scheduler's PrepareWithSource)
 // before returning. The strict kiosk-replay mock then pins the fix: any
-// SyncPlaylist (or CDP send, also unexpected) fails the test, while the
+// SyncPlaylist (or player send, also unexpected) fails the test, while the
 // MinTimes(1) resolution expectation proves passes genuinely ran into
 // the guard rather than short-circuiting earlier.
 func TestRefresher_ProcessPlayingPlaylist_SkipsScopeSyncWhenAuthorityChangesMidResolution(t *testing.T) {
@@ -545,7 +544,7 @@ func TestRefresher_ProcessPlayingPlaylist_SkipsScopeSyncWhenAuthorityChangesMidR
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 
-	mockCDP := mocks.NewMockCDP(ctrl)
+	mockPlayer := mocks.NewMockPlayer(ctrl)
 	mockStatusPoller := mocks.NewMockStatusPoller(ctrl)
 	mockDP1 := mocks.NewMockDP1(ctrl)
 	stubPassthroughCastPlan(mockDP1)
@@ -555,8 +554,8 @@ func TestRefresher_ProcessPlayingPlaylist_SkipsScopeSyncWhenAuthorityChangesMidR
 	mockKioskReplay.EXPECT().UnlockPlayback().AnyTimes()
 	// No SyncPlaylist / MarkPlaybackChanged expectations: either call is an
 	// unexpected mock invocation and fails the test.
-	mockCDP.EXPECT().Initialized().Return(true).AnyTimes()
-	// No mockCDP.Send expectation either: the pass must not reach the send.
+	mockPlayer.EXPECT().Ready().Return(true).AnyTimes()
+	// No mockPlayer.Send expectation either: the pass must not reach the send.
 
 	mockTicker := mocks.NewMockTicker(ctrl)
 	mockTicker.EXPECT().C().Return(make(chan time.Time, 1)).AnyTimes()
@@ -565,7 +564,7 @@ func TestRefresher_ProcessPlayingPlaylist_SkipsScopeSyncWhenAuthorityChangesMidR
 	mockClock.EXPECT().SleepContext(gomock.Any(), gomock.Any()).Return(nil).AnyTimes()
 	mockClock.EXPECT().Now().Return(time.Date(2026, 7, 22, 12, 0, 0, 0, time.UTC)).AnyTimes()
 
-	sched := playlistschedule.New(ctx, mocks.CommandSender{CDP: mockCDP}, mockClock, func() *time.Location { return time.UTC }, logger)
+	sched := playlistschedule.New(func() *time.Location { return time.UTC }, logger)
 
 	playlistURL := "http://example.com/playlist.json"
 	mockPlaylist := createMockPlaylist()
@@ -578,7 +577,7 @@ func TestRefresher_ProcessPlayingPlaylist_SkipsScopeSyncWhenAuthorityChangesMidR
 		DoAndReturn(func(context.Context, string) (*dp1.Playlist, json.RawMessage, error) {
 			// The concurrent scheduler-owned display request: bumps AuthorityToken
 			// exactly inside the pass's sample→guard window.
-			sched.PrepareWithSource(mockPlaylist, playlistschedule.Source{})
+			sched.Prepare(mockPlaylist)
 			return mockPlaylist, nil, nil
 		}).
 		MinTimes(1)
@@ -587,7 +586,7 @@ func TestRefresher_ProcessPlayingPlaylist_SkipsScopeSyncWhenAuthorityChangesMidR
 		Return(mockPlaylist, nil).
 		AnyTimes()
 
-	r := refresher.New(ctx, mockDP1, mockStatusPoller, mocks.CommandSender{CDP: mockCDP}, mockKioskReplay, nil, wrapper.NewJSON(), sched, mockClock, logger)
+	r := refresher.New(ctx, mockDP1, mockStatusPoller, mocks.CommandSender{Player: mockPlayer}, mockKioskReplay, nil, wrapper.NewJSON(), sched, mockClock, logger)
 	r.Start()
 	time.Sleep(100 * time.Millisecond)
 	r.Stop()
@@ -598,7 +597,7 @@ func TestRefresher_ProcessPlayingPlaylist_SkipsScopeSyncWhenAuthorityChangesMidR
 // navigation are not serialized" hazard (its commandrouter twin lives in
 // handler_test.go). Rather than pin an exact InOrder sequence — the
 // refresher runs on a background goroutine that may take multiple passes —
-// it records lock depth around every scope sync and CDP send and asserts
+// it records lock depth around every scope sync and player send and asserts
 // the safety invariant directly: the playback lock (see
 // offlinecache.KioskReplay.LockPlayback) is ALWAYS held (depth == 1) while
 // this refresher pass syncs replay scope and re-sends the playlist, for
@@ -611,20 +610,20 @@ func TestRefresher_ProcessPlayingPlaylist_HoldsPlaybackLockAcrossSyncAndSend(t *
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 
-	mockCDP := mocks.NewMockCDP(ctrl)
+	mockPlayer := mocks.NewMockPlayer(ctrl)
 	mockStatusPoller := mocks.NewMockStatusPoller(ctrl)
 	mockDP1 := mocks.NewMockDP1(ctrl)
 	stubPassthroughCastPlan(mockDP1)
 	mockClock := mocks.NewMockClock(ctrl)
 	mockKioskReplay := mocks.NewMockOfflineCacheKioskReplay(ctrl)
-	// This test's CDP send returns a bare "success" string rather than a
+	// This test's player send returns a bare "success" string rather than a
 	// realistic {"message":{"ok":true}} envelope, which
 	// playerresponse.OK treats as NOT ok (fail-closed),
 	// so every pass here also exercises the corrective-resync path
 	// below; PlaybackGeneration just needs to answer, not assert
 	// anything about it.
 	mockKioskReplay.EXPECT().PlaybackGeneration().Return(uint64(0)).AnyTimes()
-	mockCDP.EXPECT().Initialized().Return(true).AnyTimes()
+	mockPlayer.EXPECT().Ready().Return(true).AnyTimes()
 
 	mockTicker := mocks.NewMockTicker(ctrl)
 	mockTicker.EXPECT().C().Return(make(chan time.Time, 1)).AnyTimes()
@@ -651,7 +650,7 @@ func TestRefresher_ProcessPlayingPlaylist_HoldsPlaybackLockAcrossSyncAndSend(t *
 		AnyTimes()
 
 	// held tracks the playback lock depth; violation records the first
-	// time a scope sync or CDP send observed the lock NOT held. Guarded
+	// time a scope sync or player send observed the lock NOT held. Guarded
 	// by mu because the assertion (in the main goroutine) reads them
 	// while the refresher goroutine's mock callbacks write them.
 	var mu sync.Mutex
@@ -687,27 +686,27 @@ func TestRefresher_ProcessPlayingPlaylist_HoldsPlaybackLockAcrossSyncAndSend(t *
 		MarkPlaybackChanged().
 		Do(func() { observeLockHeld("MarkPlaybackChanged") }).
 		MinTimes(1)
-	mockCDP.EXPECT().
-		Send(mocks.METHOD_EVALUATE, gomock.Any()).
-		Do(func(_ string, _ map[string]interface{}) { observeLockHeld("CDP send") }).
+	mockPlayer.EXPECT().
+		Send(gomock.Any()).
+		Do(func(_ string) { observeLockHeld("player send") }).
 		Return(map[string]interface{}{"message": map[string]interface{}{"ok": true}}, nil).
 		MinTimes(1)
 
-	r := refresher.New(ctx, mockDP1, mockStatusPoller, mocks.CommandSender{CDP: mockCDP}, mockKioskReplay, nil, wrapper.NewJSON(), nil, mockClock, logger)
+	r := refresher.New(ctx, mockDP1, mockStatusPoller, mocks.CommandSender{Player: mockPlayer}, mockKioskReplay, nil, wrapper.NewJSON(), nil, mockClock, logger)
 	r.Start()
 	time.Sleep(100 * time.Millisecond)
 	r.Stop()
 
 	mu.Lock()
 	defer mu.Unlock()
-	assert.Empty(t, violation, "scope sync and CDP send must both run under the playback lock")
+	assert.Empty(t, violation, "scope sync and player send must both run under the playback lock")
 	assert.Zero(t, held, "every LockPlayback must be balanced by an UnlockPlayback")
 }
 
 // TestRefresher_ForceRefresh_TriggersImmediateSyncBeforeNextTick is the
 // regression test pinning that offline-cache replay scope must not only
 // ever be re-synced by the next displayPlaylist command or the next
-// PLAYLIST_REFRESH_INTERVAL tick — up to 5 minutes after a kiosk/CDP
+// PLAYLIST_REFRESH_INTERVAL tick — up to 5 minutes after a player
 // reconnect (see main.go's onConnect hook). The ticker channel here never
 // fires on its own, so the only way a second sync pass can happen is via
 // ForceRefresh.
@@ -718,7 +717,7 @@ func TestRefresher_ForceRefresh_TriggersImmediateSyncBeforeNextTick(t *testing.T
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 
-	mockCDP := mocks.NewMockCDP(ctrl)
+	mockPlayer := mocks.NewMockPlayer(ctrl)
 	mockStatusPoller := mocks.NewMockStatusPoller(ctrl)
 	mockDP1 := mocks.NewMockDP1(ctrl)
 	stubPassthroughCastPlan(mockDP1)
@@ -728,7 +727,7 @@ func TestRefresher_ForceRefresh_TriggersImmediateSyncBeforeNextTick(t *testing.T
 	mockKioskReplay.EXPECT().UnlockPlayback().AnyTimes()
 	mockKioskReplay.EXPECT().PlaybackGeneration().Return(uint64(0)).AnyTimes()
 	mockKioskReplay.EXPECT().MarkPlaybackChanged().AnyTimes()
-	mockCDP.EXPECT().Initialized().Return(true).AnyTimes()
+	mockPlayer.EXPECT().Ready().Return(true).AnyTimes()
 
 	// A ticker channel that never delivers a tick: without ForceRefresh,
 	// only the one initial pass from background()'s own
@@ -756,8 +755,8 @@ func TestRefresher_ForceRefresh_TriggersImmediateSyncBeforeNextTick(t *testing.T
 		HydrateDynamicPlaylist(ctx, *mockPlaylist).
 		Return(mockPlaylist, nil).
 		AnyTimes()
-	mockCDP.EXPECT().
-		Send(mocks.METHOD_EVALUATE, gomock.Any()).
+	mockPlayer.EXPECT().
+		Send(gomock.Any()).
 		Return(map[string]interface{}{"message": map[string]interface{}{"ok": true}}, nil).
 		AnyTimes()
 
@@ -770,7 +769,7 @@ func TestRefresher_ForceRefresh_TriggersImmediateSyncBeforeNextTick(t *testing.T
 		}).
 		MinTimes(1)
 
-	r := refresher.New(ctx, mockDP1, mockStatusPoller, mocks.CommandSender{CDP: mockCDP}, mockKioskReplay, nil, wrapper.NewJSON(), nil, mockClock, logger)
+	r := refresher.New(ctx, mockDP1, mockStatusPoller, mocks.CommandSender{Player: mockPlayer}, mockKioskReplay, nil, wrapper.NewJSON(), nil, mockClock, logger)
 	r.Start()
 	defer r.Stop()
 
@@ -819,7 +818,7 @@ func TestRefresher_ProcessPlayingPlaylist_FallsBackToCachedPlaylistWhenOffline(t
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 
-	mockCDP := mocks.NewMockCDP(ctrl)
+	mockPlayer := mocks.NewMockPlayer(ctrl)
 	mockStatusPoller := mocks.NewMockStatusPoller(ctrl)
 	mockDP1 := mocks.NewMockDP1(ctrl)
 	stubPassthroughCastPlan(mockDP1)
@@ -830,7 +829,7 @@ func TestRefresher_ProcessPlayingPlaylist_FallsBackToCachedPlaylistWhenOffline(t
 	mockKioskReplay.EXPECT().PlaybackGeneration().Return(uint64(0)).AnyTimes()
 	mockKioskReplay.EXPECT().MarkPlaybackChanged().AnyTimes()
 	mockOfflineCache := mocks.NewMockOfflineCacheService(ctrl)
-	mockCDP.EXPECT().Initialized().Return(true).AnyTimes()
+	mockPlayer.EXPECT().Ready().Return(true).AnyTimes()
 
 	mockTicker := mocks.NewMockTicker(ctrl)
 	mockTicker.EXPECT().C().Return(make(chan time.Time, 1)).AnyTimes()
@@ -869,12 +868,12 @@ func TestRefresher_ProcessPlayingPlaylist_FallsBackToCachedPlaylistWhenOffline(t
 	// The device is offline (live resolution just failed), but the
 	// cached copy must still be pushed to the player, exactly as a live
 	// success would be.
-	mockCDP.EXPECT().
-		Send(mocks.METHOD_EVALUATE, gomock.Any()).
+	mockPlayer.EXPECT().
+		Send(gomock.Any()).
 		Return(map[string]interface{}{"message": map[string]interface{}{"ok": true}}, nil).
 		MinTimes(1)
 
-	r := refresher.New(ctx, mockDP1, mockStatusPoller, mocks.CommandSender{CDP: mockCDP}, mockKioskReplay, mockOfflineCache, wrapper.NewJSON(), nil, mockClock, logger)
+	r := refresher.New(ctx, mockDP1, mockStatusPoller, mocks.CommandSender{Player: mockPlayer}, mockKioskReplay, mockOfflineCache, wrapper.NewJSON(), nil, mockClock, logger)
 	r.Start()
 	time.Sleep(100 * time.Millisecond)
 	r.Stop()
@@ -884,7 +883,7 @@ func TestRefresher_ProcessPlayingPlaylist_FallsBackToCachedPlaylistWhenOffline(t
 // pins that when there is nothing to fall back to (offline caching
 // disabled, or this URL was never downloaded), processPlayingPlaylist
 // still surfaces the original live DP-1 error rather than a confusing
-// cache-lookup error, and never reaches SyncPlaylist/CDP for this pass.
+// cache-lookup error, and never reaches SyncPlaylist or the player for this pass.
 func TestRefresher_ProcessPlayingPlaylist_NoCachedFallbackReturnsOriginalError(t *testing.T) {
 	logger := zaptest.NewLogger(t, zaptest.Level(zap.FatalLevel))
 	ctrl := gomock.NewController(t)
@@ -892,13 +891,13 @@ func TestRefresher_ProcessPlayingPlaylist_NoCachedFallbackReturnsOriginalError(t
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 
-	mockCDP := mocks.NewMockCDP(ctrl)
+	mockPlayer := mocks.NewMockPlayer(ctrl)
 	mockStatusPoller := mocks.NewMockStatusPoller(ctrl)
 	mockDP1 := mocks.NewMockDP1(ctrl)
 	stubPassthroughCastPlan(mockDP1)
 	mockClock := mocks.NewMockClock(ctrl)
 	mockOfflineCache := mocks.NewMockOfflineCacheService(ctrl)
-	mockCDP.EXPECT().Initialized().Return(true).AnyTimes()
+	mockPlayer.EXPECT().Ready().Return(true).AnyTimes()
 
 	mockTicker := mocks.NewMockTicker(ctrl)
 	mockTicker.EXPECT().C().Return(make(chan time.Time, 1)).AnyTimes()
@@ -927,7 +926,7 @@ func TestRefresher_ProcessPlayingPlaylist_NoCachedFallbackReturnsOriginalError(t
 		Return(nil, errors.New("offline cache: no playlist saved for this url")).
 		AnyTimes()
 	// Neither must ever be called: with no cached fallback available,
-	// the pass must fail out before reaching sync or CDP resend.
+	// the pass must fail out before reaching sync or the player resend.
 
 	// The failing pass repeats via background()'s retry-until-success
 	// loop (see refresher.go), which sleeps between attempts.
@@ -936,7 +935,7 @@ func TestRefresher_ProcessPlayingPlaylist_NoCachedFallbackReturnsOriginalError(t
 	// retry pacing before the first success.
 	mockClock.EXPECT().SleepContext(gomock.Any(), gomock.Any()).Return(nil).AnyTimes()
 
-	r := refresher.New(ctx, mockDP1, mockStatusPoller, mocks.CommandSender{CDP: mockCDP}, nil, mockOfflineCache, wrapper.NewJSON(), nil, mockClock, logger)
+	r := refresher.New(ctx, mockDP1, mockStatusPoller, mocks.CommandSender{Player: mockPlayer}, nil, mockOfflineCache, wrapper.NewJSON(), nil, mockClock, logger)
 	r.Start()
 
 	select {
@@ -954,7 +953,7 @@ func TestRefresher_ProcessPlayingPlaylist_KioskReplaySyncFailureDoesNotBlockRefr
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 
-	mockCDP := mocks.NewMockCDP(ctrl)
+	mockPlayer := mocks.NewMockPlayer(ctrl)
 	mockStatusPoller := mocks.NewMockStatusPoller(ctrl)
 	mockDP1 := mocks.NewMockDP1(ctrl)
 	stubPassthroughCastPlan(mockDP1)
@@ -963,7 +962,7 @@ func TestRefresher_ProcessPlayingPlaylist_KioskReplaySyncFailureDoesNotBlockRefr
 	mockKioskReplay.EXPECT().LockPlayback().AnyTimes()
 	mockKioskReplay.EXPECT().UnlockPlayback().AnyTimes()
 	mockKioskReplay.EXPECT().PlaybackGeneration().Return(uint64(0)).AnyTimes()
-	mockCDP.EXPECT().Initialized().Return(true).AnyTimes()
+	mockPlayer.EXPECT().Ready().Return(true).AnyTimes()
 
 	mockTicker := mocks.NewMockTicker(ctrl)
 	mockTicker.EXPECT().C().Return(make(chan time.Time, 1)).AnyTimes()
@@ -1000,13 +999,13 @@ func TestRefresher_ProcessPlayingPlaylist_KioskReplaySyncFailureDoesNotBlockRefr
 	mockKioskReplay.EXPECT().
 		MarkPlaybackChanged().
 		MinTimes(1)
-	// The refresh must still proceed to CDP despite the sync failure.
-	mockCDP.EXPECT().
-		Send(mocks.METHOD_EVALUATE, gomock.Any()).
+	// The refresh must still proceed to the player despite the sync failure.
+	mockPlayer.EXPECT().
+		Send(gomock.Any()).
 		Return(map[string]interface{}{"message": map[string]interface{}{"ok": true}}, nil).
 		MinTimes(1)
 
-	r := refresher.New(ctx, mockDP1, mockStatusPoller, mocks.CommandSender{CDP: mockCDP}, mockKioskReplay, nil, wrapper.NewJSON(), nil, mockClock, logger)
+	r := refresher.New(ctx, mockDP1, mockStatusPoller, mocks.CommandSender{Player: mockPlayer}, mockKioskReplay, nil, wrapper.NewJSON(), nil, mockClock, logger)
 	r.Start()
 	time.Sleep(100 * time.Millisecond)
 	r.Stop()
@@ -1016,8 +1015,7 @@ func TestRefresher_ProcessPlayingPlaylist_KioskReplaySyncFailureDoesNotBlockRefr
 // the same name (kept as an independent copy — see
 // playerresponse.OK's doc for why commandrouter and
 // playlist-refresher do not share test helpers either): the shape
-// ff-player's window.handleCDPRequest replies with when it rejects a
-// command.
+// playercontrol.Native replies with when the player refuses a command.
 func playerNotOkResponse() map[string]interface{} {
 	return map[string]interface{}{
 		"messageID": "1",
@@ -1027,8 +1025,8 @@ func playerNotOkResponse() map[string]interface{} {
 	}
 }
 
-// TestRefresher_ProcessPlayingPlaylist_CDPSendFailureRevertsKioskReplayScope
-// is the regression test for the P1 finding that a CDP transport failure
+// TestRefresher_ProcessPlayingPlaylist_PlayerSendFailureRevertsKioskReplayScope
+// is the regression test for the P1 finding that a player transport failure
 // left replay's Fetch-interception scope pointed at whatever this pass had
 // just resolved (via the pre-send SyncPlaylist below), even though the
 // kiosk never actually received it. Since the refresher's retry loop keeps
@@ -1041,14 +1039,14 @@ func playerNotOkResponse() map[string]interface{} {
 // without pinning a specific call count against a loop that runs an
 // indeterminate number of times before the test observes success and
 // stops it.
-func TestRefresher_ProcessPlayingPlaylist_CDPSendFailureRevertsKioskReplayScope(t *testing.T) {
+func TestRefresher_ProcessPlayingPlaylist_PlayerSendFailureRevertsKioskReplayScope(t *testing.T) {
 	logger := zaptest.NewLogger(t, zaptest.Level(zap.FatalLevel))
 	ctrl := gomock.NewController(t)
 	defer ctrl.Finish()
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 
-	mockCDP := mocks.NewMockCDP(ctrl)
+	mockPlayer := mocks.NewMockPlayer(ctrl)
 	mockStatusPoller := mocks.NewMockStatusPoller(ctrl)
 	mockDP1 := mocks.NewMockDP1(ctrl)
 	stubPassthroughCastPlan(mockDP1)
@@ -1058,7 +1056,7 @@ func TestRefresher_ProcessPlayingPlaylist_CDPSendFailureRevertsKioskReplayScope(
 	mockKioskReplay.EXPECT().UnlockPlayback().AnyTimes()
 	mockKioskReplay.EXPECT().PlaybackGeneration().Return(uint64(0)).AnyTimes()
 	mockKioskReplay.EXPECT().MarkPlaybackChanged().AnyTimes()
-	mockCDP.EXPECT().Initialized().Return(true).AnyTimes()
+	mockPlayer.EXPECT().Ready().Return(true).AnyTimes()
 	// The retry loop's Sleep between failed attempts is mocked as an
 	// immediate no-op, so it spins as fast as the mocks allow rather
 	// than actually waiting PLAYER_STATUS_POLLING_INTERVAL each time.
@@ -1095,9 +1093,9 @@ func TestRefresher_ProcessPlayingPlaylist_CDPSendFailureRevertsKioskReplayScope(
 		}).
 		AnyTimes()
 
-	mockCDP.EXPECT().
-		Send(mocks.METHOD_EVALUATE, gomock.Any()).
-		Return(nil, errors.New("cdp send failed")).
+	mockPlayer.EXPECT().
+		Send(gomock.Any()).
+		Return(nil, errors.New("player send failed")).
 		AnyTimes()
 
 	mockKioskReplay.EXPECT().
@@ -1116,24 +1114,24 @@ func TestRefresher_ProcessPlayingPlaylist_CDPSendFailureRevertsKioskReplayScope(
 		}).
 		MinTimes(1)
 
-	r := refresher.New(ctx, mockDP1, mockStatusPoller, mocks.CommandSender{CDP: mockCDP}, mockKioskReplay, nil, wrapper.NewJSON(), nil, mockClock, logger)
+	r := refresher.New(ctx, mockDP1, mockStatusPoller, mocks.CommandSender{Player: mockPlayer}, mockKioskReplay, nil, wrapper.NewJSON(), nil, mockClock, logger)
 	r.Start()
 
 	select {
 	case <-reverted:
-		// The revert-to-"item-old" sync ran, proving the CDP send
+		// The revert-to-"item-old" sync ran, proving the player send
 		// failure triggered an independent re-sync rather than leaving
 		// scope pinned to the just-attempted "item-new".
 	case <-time.After(2 * time.Second):
-		t.Fatal("CDP send failure never triggered a revert sync to the player's currently-reported playlist")
+		t.Fatal("player send failure never triggered a revert sync to the player's currently-reported playlist")
 	}
 
 	r.Stop()
 }
 
 // TestRefresher_ProcessPlayingPlaylist_PlayerRejectionRevertsKioskReplayScope
-// mirrors the CDP-send-failure regression above for the other failure
-// shape: the CDP send itself succeeds at the transport level, but the
+// mirrors the player-send-failure regression above for the other failure
+// shape: the player send itself succeeds at the transport level, but the
 // player replies ok:false (rejecting the refreshed playlist), which must
 // revert scope the same way. Unlike the transport-failure test, err stays
 // nil here (see processPlayingPlaylist's doc), so background()'s
@@ -1147,7 +1145,7 @@ func TestRefresher_ProcessPlayingPlaylist_PlayerRejectionRevertsKioskReplayScope
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 
-	mockCDP := mocks.NewMockCDP(ctrl)
+	mockPlayer := mocks.NewMockPlayer(ctrl)
 	mockStatusPoller := mocks.NewMockStatusPoller(ctrl)
 	mockDP1 := mocks.NewMockDP1(ctrl)
 	stubPassthroughCastPlan(mockDP1)
@@ -1157,7 +1155,7 @@ func TestRefresher_ProcessPlayingPlaylist_PlayerRejectionRevertsKioskReplayScope
 	mockKioskReplay.EXPECT().UnlockPlayback().AnyTimes()
 	mockKioskReplay.EXPECT().PlaybackGeneration().Return(uint64(0)).AnyTimes()
 	mockKioskReplay.EXPECT().MarkPlaybackChanged().AnyTimes()
-	mockCDP.EXPECT().Initialized().Return(true).AnyTimes()
+	mockPlayer.EXPECT().Ready().Return(true).AnyTimes()
 
 	mockTicker := mocks.NewMockTicker(ctrl)
 	mockTicker.EXPECT().C().Return(make(chan time.Time, 1)).AnyTimes()
@@ -1189,8 +1187,8 @@ func TestRefresher_ProcessPlayingPlaylist_PlayerRejectionRevertsKioskReplayScope
 		mockKioskReplay.EXPECT().
 			SyncPlaylist(ctx, []string{"https://example.com/item-new"}).
 			Return(1, nil),
-		mockCDP.EXPECT().
-			Send(mocks.METHOD_EVALUATE, gomock.Any()).
+		mockPlayer.EXPECT().
+			Send(gomock.Any()).
 			Return(playerNotOkResponse(), nil),
 		// Only reached via the deferred revert: FetchPlayerStatus/
 		// ProcessPlaylistURL/SyncPlaylist run a SECOND time,
@@ -1206,7 +1204,7 @@ func TestRefresher_ProcessPlayingPlaylist_PlayerRejectionRevertsKioskReplayScope
 			Return(1, nil),
 	)
 
-	r := refresher.New(ctx, mockDP1, mockStatusPoller, mocks.CommandSender{CDP: mockCDP}, mockKioskReplay, nil, wrapper.NewJSON(), nil, mockClock, logger)
+	r := refresher.New(ctx, mockDP1, mockStatusPoller, mocks.CommandSender{Player: mockPlayer}, mockKioskReplay, nil, wrapper.NewJSON(), nil, mockClock, logger)
 	r.Start()
 	time.Sleep(150 * time.Millisecond)
 	r.Stop()
@@ -1232,9 +1230,9 @@ func TestRefresher_ProcessPlayingPlaylist_DynamicPlaylist(t *testing.T) {
 		Return(mockPlaylist, nil).
 		AnyTimes()
 
-	// Expect CDP to send the playlist
-	ts.mockCDP.EXPECT().
-		Send(mocks.METHOD_EVALUATE, gomock.Any()).
+	// Expect the player send of the playlist
+	ts.mockPlayer.EXPECT().
+		Send(gomock.Any()).
 		Return(playerOKResponse(), nil).
 		AnyTimes()
 
@@ -1263,8 +1261,8 @@ func TestRefresher_ProcessPlayingPlaylist_SpecDynamicQueryOnly(t *testing.T) {
 		HydrateDynamicPlaylist(ts.ctx, *mockPlaylist).
 		Return(mockPlaylist, nil).
 		AnyTimes()
-	ts.mockCDP.EXPECT().
-		Send(mocks.METHOD_EVALUATE, gomock.Any()).
+	ts.mockPlayer.EXPECT().
+		Send(gomock.Any()).
 		Return(playerOKResponse(), nil).
 		AnyTimes()
 	ts.refresher.Start()
@@ -1293,7 +1291,7 @@ func TestRefresher_ProcessPlayingPlaylist_NoDynamicQueries(t *testing.T) {
 		AnyTimes()
 
 	// Should not call DP1.ProcessDynamicPlaylist since there are no dynamic queries
-	// Should not call CDP.Send since there's nothing to process
+	// Should not send to the player since there's nothing to process
 
 	// Start the refresher
 	ts.refresher.Start()
@@ -1313,7 +1311,7 @@ func TestRefresher_ProcessPlayingPlaylist_NoDynamicQueries(t *testing.T) {
 // downloadPlaylist completes, or a cache gets cleared — the periodic
 // refresher is the only path that would otherwise notice that for a
 // playlist with nothing dynamic to re-resolve. This must still skip
-// ProcessDynamicPlaylist and the CDP resend (the original, intentional
+// ProcessDynamicPlaylist and the player resend (the original, intentional
 // "do not re-send an unchanged static playlist" behavior).
 //
 // Also pins round 2's regression: this branch expands series items
@@ -1329,7 +1327,7 @@ func TestRefresher_ProcessPlayingPlaylist_StaticInlinePlaylistStillSyncsKioskRep
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 
-	mockCDP := mocks.NewMockCDP(ctrl)
+	mockPlayer := mocks.NewMockPlayer(ctrl)
 	mockStatusPoller := mocks.NewMockStatusPoller(ctrl)
 	mockDP1 := mocks.NewMockDP1(ctrl)
 	stubPassthroughCastPlan(mockDP1)
@@ -1339,7 +1337,7 @@ func TestRefresher_ProcessPlayingPlaylist_StaticInlinePlaylistStillSyncsKioskRep
 	mockKioskReplay.EXPECT().UnlockPlayback().AnyTimes()
 	mockKioskReplay.EXPECT().PlaybackGeneration().Return(uint64(0)).AnyTimes()
 	mockKioskReplay.EXPECT().MarkPlaybackChanged().AnyTimes()
-	mockCDP.EXPECT().Initialized().Return(true).AnyTimes()
+	mockPlayer.EXPECT().Ready().Return(true).AnyTimes()
 
 	mockTicker := mocks.NewMockTicker(ctrl)
 	mockTicker.EXPECT().C().Return(make(chan time.Time, 1)).AnyTimes()
@@ -1363,10 +1361,10 @@ func TestRefresher_ProcessPlayingPlaylist_StaticInlinePlaylistStillSyncsKioskRep
 		Return(1, nil).
 		MinTimes(1)
 	// Neither must ever be called: a static playlist has nothing dynamic
-	// to re-resolve, and it must not be re-sent to CDP on every refresh
+	// to re-resolve, and it must not be re-sent to the player on every refresh
 	// pass (gomock fails the test if either occurs).
 
-	r := refresher.New(ctx, mockDP1, mockStatusPoller, mocks.CommandSender{CDP: mockCDP}, mockKioskReplay, nil, wrapper.NewJSON(), nil, mockClock, logger)
+	r := refresher.New(ctx, mockDP1, mockStatusPoller, mocks.CommandSender{Player: mockPlayer}, mockKioskReplay, nil, wrapper.NewJSON(), nil, mockClock, logger)
 	r.Start()
 	time.Sleep(100 * time.Millisecond)
 	r.Stop()
@@ -1384,7 +1382,7 @@ func TestRefresher_ProcessPlayingPlaylist_WrongCommand(t *testing.T) {
 		Return(createMockPlayerStatus(string(commands.CMD_SHUTDOWN), nil, nil), nil).
 		AnyTimes()
 
-	// Should not call DP1 or CDP since command is not CMD_DISPLAY_PLAYLIST
+	// Should not call DP1 or the player since command is not CMD_DISPLAY_PLAYLIST
 
 	// Start the refresher
 	ts.refresher.Start()
@@ -1408,7 +1406,7 @@ func TestRefresher_ProcessPlayingPlaylist_NoPlaylistData(t *testing.T) {
 		Return(createMockPlayerStatus(string(commands.CMD_DISPLAY_PLAYLIST), nil, nil), nil).
 		AnyTimes()
 
-	// Should not call DP1 or CDP since there's no playlist data
+	// Should not call DP1 or the player since there's no playlist data
 
 	// Start the refresher
 	ts.refresher.Start()
@@ -1432,7 +1430,7 @@ func TestRefresher_ProcessPlayingPlaylist_NilPlayerStatus(t *testing.T) {
 		Return(nil, nil).
 		AnyTimes()
 
-	// Should not call DP1 or CDP since player status is nil
+	// Should not call DP1 or the player since player status is nil
 
 	// Start the refresher
 	ts.refresher.Start()
@@ -1459,7 +1457,7 @@ func TestRefresher_ProcessPlayingPlaylist_StatusPollerError(t *testing.T) {
 		SleepContext(gomock.Any(), gomock.Any()).
 		AnyTimes()
 
-	// Should not call DP1 or CDP since status poller failed
+	// Should not call DP1 or the player since status poller failed
 
 	// Start the refresher
 	ts.refresher.Start()
@@ -1494,7 +1492,7 @@ func TestRefresher_ProcessPlayingPlaylist_DP1ProcessPlaylistURLError(t *testing.
 		SleepContext(gomock.Any(), gomock.Any()).
 		AnyTimes()
 
-	// Should not call CDP since DP1 failed
+	// Should not send to the player since DP1 failed
 
 	// Start the refresher
 	ts.refresher.Start()
@@ -1529,7 +1527,7 @@ func TestRefresher_ProcessPlayingPlaylist_DP1ProcessDynamicPlaylistError(t *test
 		SleepContext(gomock.Any(), gomock.Any()).
 		AnyTimes()
 
-	// Should not call CDP since DP1 failed
+	// Should not send to the player since DP1 failed
 
 	// Start the refresher
 	ts.refresher.Start()
@@ -1541,7 +1539,7 @@ func TestRefresher_ProcessPlayingPlaylist_DP1ProcessDynamicPlaylistError(t *test
 	ts.refresher.Stop()
 }
 
-func TestRefresher_ProcessPlayingPlaylist_CDPSendError(t *testing.T) {
+func TestRefresher_ProcessPlayingPlaylist_PlayerSendError(t *testing.T) {
 	ts := setup(t)
 	defer ts.teardown()
 
@@ -1564,10 +1562,10 @@ func TestRefresher_ProcessPlayingPlaylist_CDPSendError(t *testing.T) {
 		Return(mockPlaylist, nil).
 		AnyTimes()
 
-	// Expect CDP to fail sending
-	ts.mockCDP.EXPECT().
-		Send(mocks.METHOD_EVALUATE, gomock.Any()).
-		Return(nil, errors.New("cdp send error")).
+	// Expect the player send to fail
+	ts.mockPlayer.EXPECT().
+		Send(gomock.Any()).
+		Return(nil, errors.New("player send error")).
 		AnyTimes()
 
 	// Expect Sleep to be called during retry logic
@@ -1597,7 +1595,7 @@ func TestRefresher_ProcessPlayingPlaylist_InvalidPlayerStatus(t *testing.T) {
 		Return(createMockPlayerStatus(string(commands.CMD_DISPLAY_PLAYLIST), nil, nil), nil).
 		AnyTimes()
 
-	// Should not call DP1 or CDP since there's no valid playlist data
+	// Should not call DP1 or the player since there's no valid playlist data
 
 	// Start the refresher
 	ts.refresher.Start()
@@ -1609,7 +1607,7 @@ func TestRefresher_ProcessPlayingPlaylist_InvalidPlayerStatus(t *testing.T) {
 	ts.refresher.Stop()
 }
 
-func TestRefresher_SendCDPRequest_Success(t *testing.T) {
+func TestRefresher_SendPlayerCommand_Success(t *testing.T) {
 	ts := setup(t)
 	defer ts.teardown()
 
@@ -1634,18 +1632,12 @@ func TestRefresher_SendCDPRequest_Success(t *testing.T) {
 		Return(mockPlaylist, nil).
 		AnyTimes()
 
-	// Expect CDP to send the playlist with proper payload structure
-	ts.mockCDP.EXPECT().
-		Send(mocks.METHOD_EVALUATE, gomock.Any()).
-		DoAndReturn(func(method string, params map[string]interface{}) (interface{}, error) {
-			// Verify the method
-			assert.Equal(t, mocks.METHOD_EVALUATE, method)
-
-			// Verify the expression contains the expected structure
-			expression := params["expression"].(string)
-			assert.Contains(t, expression, "window.handleCDPRequest")
-			assert.Contains(t, expression, "dp1_call")
-			assert.Contains(t, expression, "refresh")
+	// Expect the player send of the playlist with the proper payload structure
+	ts.mockPlayer.EXPECT().
+		Send(gomock.Any()).
+		DoAndReturn(func(payload string) (interface{}, error) {
+			assert.Contains(t, payload, "dp1_call")
+			assert.Contains(t, payload, "refresh")
 
 			return playerOKResponse(), nil
 		}).
@@ -1716,9 +1708,9 @@ func TestRefresher_Background_ContextCancellation(t *testing.T) {
 		Return(createMockPlaylist(), nil).
 		AnyTimes()
 
-	// Expect CDP to send request (needed for processPlayingPlaylist to succeed)
-	ts.mockCDP.EXPECT().
-		Send(gomock.Any(), gomock.Any()).
+	// Expect a player send (needed for processPlayingPlaylist to succeed)
+	ts.mockPlayer.EXPECT().
+		Send(gomock.Any()).
 		Return(playerOKResponse(), nil).
 		AnyTimes()
 
@@ -1798,9 +1790,9 @@ func TestRefresher_Background_DoneChannel(t *testing.T) {
 		Return(createMockPlaylist(), nil).
 		AnyTimes()
 
-	// Expect CDP to send request (needed for processPlayingPlaylist to succeed)
-	ts.mockCDP.EXPECT().
-		Send(gomock.Any(), gomock.Any()).
+	// Expect a player send (needed for processPlayingPlaylist to succeed)
+	ts.mockPlayer.EXPECT().
+		Send(gomock.Any()).
 		Return(playerOKResponse(), nil).
 		AnyTimes()
 
@@ -1827,22 +1819,22 @@ func TestRefresher_Background_DoneChannel(t *testing.T) {
 	}
 }
 
-// TestRefresher_HeadlessBoot_CDPNotInitialized pins the headless expected-state
-// contract: with CDP uninitialized (headless boot, Chromium intentionally not
-// running) the refresher must not touch the status poller, DP1, or CDP.Send,
+// TestRefresher_HeadlessBoot_PlayerNotReady pins the headless expected-state
+// contract: with the player not ready (headless boot, no display connected)
+// the refresher must not touch the status poller, DP1, or the player,
 // and must not emit Error-level logs — it just retries quietly.
-func TestRefresher_HeadlessBoot_CDPNotInitialized(t *testing.T) {
+func TestRefresher_HeadlessBoot_PlayerNotReady(t *testing.T) {
 	core, observed := observer.New(zap.DebugLevel)
 	ts := setupWithLogger(t, zap.New(core))
 	defer ts.teardown()
 
-	// CDP stays down for the whole test. The channel is the synchronization
+	// The player stays not ready for the whole test. The channel is the synchronization
 	// point: the test must observe the guard actually running (twice) before
 	// stopping — a wall-clock sleep here was flaky on loaded CI runners,
 	// where the startup-loop goroutine could go unscheduled long enough to
 	// miss the MinTimes(2) expectation.
 	initCalls := make(chan struct{}, 2)
-	ts.mockCDP.EXPECT().Initialized().DoAndReturn(func() bool {
+	ts.mockPlayer.EXPECT().Ready().DoAndReturn(func() bool {
 		select {
 		case initCalls <- struct{}{}:
 		default:
@@ -1855,7 +1847,7 @@ func TestRefresher_HeadlessBoot_CDPNotInitialized(t *testing.T) {
 		SleepContext(gomock.Any(), refresher.PLAYER_STATUS_POLLING_INTERVAL).
 		AnyTimes()
 
-	// No expectations on FetchPlayerStatus / DP1 / CDP.Send: any such call is an
+	// No expectations on FetchPlayerStatus / DP1 / player Send: any such call is an
 	// unexpected-call failure, proving the guard short-circuits before them.
 
 	ts.refresher.Start()
@@ -1863,29 +1855,29 @@ func TestRefresher_HeadlessBoot_CDPNotInitialized(t *testing.T) {
 		select {
 		case <-initCalls:
 		case <-time.After(5 * time.Second):
-			t.Fatal("startup loop never reached the CDP guard twice")
+			t.Fatal("startup loop never reached the player-ready guard twice")
 		}
 	}
 	ts.refresher.Stop()
 
 	for _, entry := range observed.All() {
 		assert.Less(t, entry.Level, zap.ErrorLevel,
-			"headless CDP absence must not log at Error level: %s", entry.Message)
+			"headless player absence must not log at Error level: %s", entry.Message)
 	}
 }
 
-// TestRefresher_HeadlessBoot_CDPConnectsLater verifies the startup loop keeps
-// retrying while CDP is absent and performs the initial refresh as soon as the
+// TestRefresher_HeadlessBoot_PlayerReadyLater verifies the startup loop keeps
+// retrying while the player is absent and performs the initial refresh as soon as the
 // connection appears, rather than giving up or deferring to the 5-minute tick.
-func TestRefresher_HeadlessBoot_CDPConnectsLater(t *testing.T) {
+func TestRefresher_HeadlessBoot_PlayerReadyLater(t *testing.T) {
 	ts := setupWithLogger(t, zaptest.NewLogger(t, zaptest.Level(zap.FatalLevel)))
 	defer ts.teardown()
 
 	setupBackgroundMocks(ts)
 
 	gomock.InOrder(
-		ts.mockCDP.EXPECT().Initialized().Return(false).Times(2),
-		ts.mockCDP.EXPECT().Initialized().Return(true).AnyTimes(),
+		ts.mockPlayer.EXPECT().Ready().Return(false).Times(2),
+		ts.mockPlayer.EXPECT().Ready().Return(true).AnyTimes(),
 	)
 
 	ts.mockClock.EXPECT().
@@ -1916,8 +1908,8 @@ func TestRefresher_HeadlessBoot_CDPConnectsLater(t *testing.T) {
 		Return(mockPlaylist, nil).
 		AnyTimes()
 
-	ts.mockCDP.EXPECT().
-		Send(mocks.METHOD_EVALUATE, gomock.Any()).
+	ts.mockPlayer.EXPECT().
+		Send(gomock.Any()).
 		Return(playerOKResponse(), nil).
 		AnyTimes()
 
@@ -1925,9 +1917,9 @@ func TestRefresher_HeadlessBoot_CDPConnectsLater(t *testing.T) {
 
 	select {
 	case <-fetched:
-		// Initial refresh ran once CDP reported initialized.
+		// Initial refresh ran once the player reported ready.
 	case <-time.After(2 * time.Second):
-		t.Fatal("initial refresh never ran after CDP became initialized")
+		t.Fatal("initial refresh never ran after the player became ready")
 	}
 
 	ts.refresher.Stop()
@@ -1960,67 +1952,22 @@ func TestRefresher_Background_RetryLogic(t *testing.T) {
 
 type fakePlaylistScheduler struct {
 	mu              sync.Mutex
-	hasCache        bool
-	restoredPending bool
-	cacheOnPrepare  bool
 	token           uint64
-	recomputes      int
-	resumePersisted int
 	prepares        int
 	pushCalls       int
-	restores        int
-	commits         int
-	source          playlistschedule.Source
 	inlineDynamic   *dp1.Playlist
 	refreshSourceID string
 	refreshSource   playlistschedule.Source
-	restored        chan struct{}
 }
 
 func (f *fakePlaylistScheduler) Prepare(playlist *dp1.Playlist) *dp1.Playlist {
-	return f.PrepareWithSource(playlist, playlistschedule.Source{})
-}
-func (f *fakePlaylistScheduler) PrepareWithSource(playlist *dp1.Playlist, source playlistschedule.Source) *dp1.Playlist {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.prepares++
 	f.token++
-	f.source = source
-	if f.cacheOnPrepare {
-		f.hasCache = true
-	}
 	return playlist
 }
-func (f *fakePlaylistScheduler) RecomputeNow(context.Context) {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	f.recomputes++
-}
-func (f *fakePlaylistScheduler) ResumePersisted(context.Context) {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	f.resumePersisted++
-	f.recomputes++
-	f.restoredPending = false
-	f.token++
-}
-func (f *fakePlaylistScheduler) Clear() {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	f.hasCache = false
-	f.token++
-}
-func (f *fakePlaylistScheduler) ClearThenWithPlayerPush(fn func() bool) {
-	f.mu.Lock()
-	f.hasCache = false
-	f.token++
-	f.mu.Unlock()
-	fn()
-}
 
-// SetPushObserver satisfies the interface; the fake never pushes on its own,
-// so the observer is never called.
-func (f *fakePlaylistScheduler) SetPushObserver(func(playlistschedule.PushPhase)) {}
 func (f *fakePlaylistScheduler) SetInlineDynamicSource(p *dp1.Playlist) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -2057,55 +2004,12 @@ func (f *fakePlaylistScheduler) AuthorityToken() uint64 {
 	defer f.mu.Unlock()
 	return f.token
 }
-func (f *fakePlaylistScheduler) Commit() {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	f.commits++
-}
 func (f *fakePlaylistScheduler) AdvanceAuthority() {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.token++
 }
-func (f *fakePlaylistScheduler) Snapshot() playlistschedule.Snapshot {
-	return playlistschedule.Snapshot{}
-}
-func (f *fakePlaylistScheduler) Restore(playlistschedule.Snapshot) {
-	f.mu.Lock()
-	f.restores++
-	f.token++
-	restored := f.restored
-	f.mu.Unlock()
-	if restored != nil {
-		select {
-		case restored <- struct{}{}:
-		default:
-		}
-	}
-}
-func (f *fakePlaylistScheduler) SetProjector(playlistschedule.Projector) {}
 
-func (f *fakePlaylistScheduler) HasCache() bool {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	return f.hasCache
-}
-func (f *fakePlaylistScheduler) RestoredPending() bool {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	return f.restoredPending
-}
-func (f *fakePlaylistScheduler) SourceMatches(source playlistschedule.Source) bool {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	return f.source.Matches(source)
-}
-func (f *fakePlaylistScheduler) Source() playlistschedule.Source {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	return f.source
-}
-func (f *fakePlaylistScheduler) Stop() { f.Clear() }
 func (f *fakePlaylistScheduler) preparesCount() int {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -2129,250 +2033,12 @@ func (f *fakePlaylistScheduler) pushCallsCount() int {
 	defer f.mu.Unlock()
 	return f.pushCalls
 }
-func (f *fakePlaylistScheduler) recomputesCount() int {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	return f.recomputes
-}
-func (f *fakePlaylistScheduler) resumePersistedCount() int {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	return f.resumePersisted
-}
-func (f *fakePlaylistScheduler) restoresCount() int {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	return f.restores
-}
-
-func TestRefresher_TransientURLError_RecomputesFromDisplayAtCache(t *testing.T) {
-	ctrl := gomock.NewController(t)
-	defer ctrl.Finish()
-
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-
-	mockCDP := mocks.NewMockCDP(ctrl)
-	mockStatusPoller := mocks.NewMockStatusPoller(ctrl)
-	mockDP1 := mocks.NewMockDP1(ctrl)
-	stubPassthroughCastPlan(mockDP1)
-	mockClock := mocks.NewMockClock(ctrl)
-	playlistURL := "https://example.com/daily.json"
-	fakeSched := &fakePlaylistScheduler{
-		hasCache: true,
-		source:   playlistschedule.Source{PlaylistURL: playlistURL},
-	}
-
-	mockCDP.EXPECT().Initialized().Return(true).AnyTimes()
-	setupBackgroundMocks(&testSetup{ctrl: ctrl, mockClock: mockClock})
-
-	mockStatusPoller.EXPECT().
-		FetchPlayerStatus(ctx).
-		Return(createMockPlayerStatus(string(commands.CMD_DISPLAY_PLAYLIST), &playlistURL, nil), nil).
-		AnyTimes()
-	mockDP1.EXPECT().
-		FetchPlaylist(ctx, playlistURL).
-		Return(nil, json.RawMessage(nil), &url.Error{Op: "Get", URL: playlistURL, Err: &net.DNSError{Name: "example.com", IsTemporary: true}}).
-		AnyTimes()
-
-	r := refresher.New(ctx, mockDP1, mockStatusPoller, mocks.CommandSender{CDP: mockCDP}, nil, nil, wrapper.NewJSON(), fakeSched, mockClock,
-		zaptest.NewLogger(t, zaptest.Level(zap.FatalLevel)))
-	r.Start()
-	time.Sleep(200 * time.Millisecond)
-	r.Stop()
-
-	assert.GreaterOrEqual(t, fakeSched.recomputesCount(), 1, "transient fetch should recompute from cache")
-}
-
-func TestRefresher_SchedulerOwnedFutureSourceDoesNotUseStalePlayerStatus(t *testing.T) {
-	ctrl := gomock.NewController(t)
-	defer ctrl.Finish()
-
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-
-	mockCDP := mocks.NewMockCDP(ctrl)
-	mockStatusPoller := mocks.NewMockStatusPoller(ctrl)
-	mockDP1 := mocks.NewMockDP1(ctrl)
-	stubPassthroughCastPlan(mockDP1)
-	mockClock := mocks.NewMockClock(ctrl)
-	futureURL := "https://example.com/future.json"
-	now := time.Date(2026, 7, 29, 12, 0, 0, 0, time.UTC)
-	mockClock.EXPECT().Now().Return(now).AnyTimes()
-	mockClock.EXPECT().SleepContext(gomock.Any(), gomock.Any()).DoAndReturn(
-		func(timerCtx context.Context, _ time.Duration) error {
-			<-timerCtx.Done()
-			return timerCtx.Err()
-		},
-	).AnyTimes()
-	scheduler := playlistschedule.New(ctx, mocks.CommandSender{CDP: mockCDP}, mockClock, func() *time.Location { return time.UTC },
-		zaptest.NewLogger(t, zaptest.Level(zap.FatalLevel)))
-	// Seed B exactly as the accepted display path does. Its first item is future-only,
-	// so the player remains on stale A and the scheduler owns B's source.
-	require.Empty(t, scheduler.PrepareWithSource(futureOnlyPlaylist(now.Add(time.Hour)), playlistschedule.Source{PlaylistURL: futureURL}).Items)
-
-	mockCDP.EXPECT().Initialized().Return(true).AnyTimes()
-	setupBackgroundMocks(&testSetup{ctrl: ctrl, mockClock: mockClock})
-
-	// The accepted future-only schedule is B, while the player is still
-	// displaying A. Its status must not be consulted: B is scheduler-owned
-	// authority until a newer display request/default replaces it.
-	mockStatusPoller.EXPECT().FetchPlayerStatus(gomock.Any()).Times(0)
-	resolved := make(chan struct{}, 1)
-	mockDP1.EXPECT().
-		FetchPlaylist(ctx, futureURL).
-		DoAndReturn(func(context.Context, string) (*dp1.Playlist, json.RawMessage, error) {
-			select {
-			case resolved <- struct{}{}:
-			default:
-			}
-			return futureOnlyPlaylist(now.Add(time.Hour)), nil, nil
-		}).
-		AnyTimes()
-	mockCDP.EXPECT().Send(gomock.Any(), gomock.Any()).Times(0)
-
-	r := refresher.New(ctx, mockDP1, mockStatusPoller, mocks.CommandSender{CDP: mockCDP}, nil, nil, wrapper.NewJSON(), scheduler, mockClock,
-		zaptest.NewLogger(t, zaptest.Level(zap.FatalLevel)))
-	r.Start()
-	select {
-	case <-resolved:
-	case <-time.After(time.Second):
-		t.Fatal("scheduler-owned future source was not refreshed")
-	}
-	require.Eventually(t, func() bool {
-		return scheduler.HasCache() && scheduler.Source().PlaylistURL == futureURL
-	}, time.Second, 10*time.Millisecond)
-	r.Stop()
-	scheduler.Stop()
-
-	assert.Equal(t, futureURL, scheduler.Source().PlaylistURL, "stale player status must not replace the future schedule")
-}
-
-func TestRefresher_MalformedPlaylistError_DoesNotUseDisplayAtCache(t *testing.T) {
-	ctrl := gomock.NewController(t)
-	defer ctrl.Finish()
-
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-
-	mockCDP := mocks.NewMockCDP(ctrl)
-	mockStatusPoller := mocks.NewMockStatusPoller(ctrl)
-	mockDP1 := mocks.NewMockDP1(ctrl)
-	stubPassthroughCastPlan(mockDP1)
-	mockClock := mocks.NewMockClock(ctrl)
-	fakeSched := &fakePlaylistScheduler{hasCache: true}
-
-	mockCDP.EXPECT().Initialized().Return(true).AnyTimes()
-	setupBackgroundMocks(&testSetup{ctrl: ctrl, mockClock: mockClock})
-
-	playlistURL := "https://example.com/daily.json"
-	mockStatusPoller.EXPECT().
-		FetchPlayerStatus(ctx).
-		Return(createMockPlayerStatus(string(commands.CMD_DISPLAY_PLAYLIST), &playlistURL, nil), nil).
-		AnyTimes()
-	mockDP1.EXPECT().
-		FetchPlaylist(ctx, playlistURL).
-		Return(nil, json.RawMessage(nil), errors.New("invalid character 'x' looking for beginning of value")).
-		AnyTimes()
-	mockClock.EXPECT().SleepContext(gomock.Any(), gomock.Any()).AnyTimes()
-
-	r := refresher.New(ctx, mockDP1, mockStatusPoller, mocks.CommandSender{CDP: mockCDP}, nil, nil, wrapper.NewJSON(), fakeSched, mockClock,
-		zaptest.NewLogger(t, zaptest.Level(zap.FatalLevel)))
-	r.Start()
-	time.Sleep(200 * time.Millisecond)
-	r.Stop()
-
-	assert.Equal(t, 0, fakeSched.recomputesCount(), "data/parse errors must not degrade to cache")
-}
-
-func TestRefresher_TransientURLError_WithoutCache_SurfacesError(t *testing.T) {
-	ctrl := gomock.NewController(t)
-	defer ctrl.Finish()
-
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-
-	mockCDP := mocks.NewMockCDP(ctrl)
-	mockStatusPoller := mocks.NewMockStatusPoller(ctrl)
-	mockDP1 := mocks.NewMockDP1(ctrl)
-	stubPassthroughCastPlan(mockDP1)
-	mockClock := mocks.NewMockClock(ctrl)
-	fakeSched := &fakePlaylistScheduler{hasCache: false}
-
-	mockCDP.EXPECT().Initialized().Return(true).AnyTimes()
-	setupBackgroundMocks(&testSetup{ctrl: ctrl, mockClock: mockClock})
-
-	playlistURL := "https://example.com/daily.json"
-	mockStatusPoller.EXPECT().
-		FetchPlayerStatus(ctx).
-		Return(createMockPlayerStatus(string(commands.CMD_DISPLAY_PLAYLIST), &playlistURL, nil), nil).
-		AnyTimes()
-	mockDP1.EXPECT().
-		FetchPlaylist(ctx, playlistURL).
-		Return(nil, json.RawMessage(nil), &url.Error{Op: "Get", URL: playlistURL, Err: &net.DNSError{Name: "example.com", IsTemporary: true}}).
-		AnyTimes()
-	mockClock.EXPECT().SleepContext(gomock.Any(), gomock.Any()).AnyTimes()
-
-	r := refresher.New(ctx, mockDP1, mockStatusPoller, mocks.CommandSender{CDP: mockCDP}, nil, nil, wrapper.NewJSON(), fakeSched, mockClock,
-		zaptest.NewLogger(t, zaptest.Level(zap.FatalLevel)))
-	r.Start()
-	time.Sleep(200 * time.Millisecond)
-	r.Stop()
-
-	assert.Equal(t, 0, fakeSched.recomputesCount(), "without cache, transient errors must not recompute")
-}
-
-func TestRefresher_TransientURLError_RestoredPendingDoesNotResumeCache(t *testing.T) {
-	ctrl := gomock.NewController(t)
-	defer ctrl.Finish()
-
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-
-	mockCDP := mocks.NewMockCDP(ctrl)
-	mockStatusPoller := mocks.NewMockStatusPoller(ctrl)
-	mockDP1 := mocks.NewMockDP1(ctrl)
-	stubPassthroughCastPlan(mockDP1)
-	mockClock := mocks.NewMockClock(ctrl)
-	playlistURL := "https://example.com/plain.json"
-	fakeSched := &fakePlaylistScheduler{
-		hasCache:        true,
-		restoredPending: true,
-		source:          playlistschedule.Source{PlaylistURL: playlistURL},
-	}
-
-	mockCDP.EXPECT().Initialized().Return(true).AnyTimes()
-	setupBackgroundMocks(&testSetup{ctrl: ctrl, mockClock: mockClock})
-
-	mockStatusPoller.EXPECT().
-		FetchPlayerStatus(ctx).
-		Return(createMockPlayerStatus(string(commands.CMD_DISPLAY_PLAYLIST), &playlistURL, nil), nil).
-		AnyTimes()
-	mockDP1.EXPECT().
-		FetchPlaylist(ctx, playlistURL).
-		Return(nil, json.RawMessage(nil), &url.Error{Op: "Get", URL: playlistURL, Err: &net.DNSError{Name: "example.com", IsTemporary: true}}).
-		AnyTimes()
-	mockClock.EXPECT().SleepContext(gomock.Any(), gomock.Any()).AnyTimes()
-
-	r := refresher.New(ctx, mockDP1, mockStatusPoller, mocks.CommandSender{CDP: mockCDP}, nil, nil, wrapper.NewJSON(), fakeSched, mockClock,
-		zaptest.NewLogger(t, zaptest.Level(zap.FatalLevel)))
-	r.Start()
-	time.Sleep(200 * time.Millisecond)
-	r.Stop()
-
-	assert.Equal(t, 0, fakeSched.resumePersistedCount(), "pending source must wait for a successful fetch before scheduler resumes")
-	assert.Equal(t, 0, fakeSched.recomputesCount(), "fetch failure should leave current player artwork unchanged")
-}
 
 // TestRefresher_StartupLoop_EscalatesToForceCastAfterRepeatedPlayerRejection
 // pins the fix for a soft refresh that is permanently rejected because the
-// player has no active playlist to refresh, while the scheduler cache is
-// already warm. PrepareWithSource's own force-display escape
-// (scheduler.HasCache() && (!hadDisplayAtCache || hadRestoredPending)) does
-// not fire in that state (the cache was warm both before and after
-// PrepareWithSource), so without escalation the startup loop would retry the
-// same rejected soft refresh at PLAYER_STATUS_POLLING_INTERVAL forever
-// instead of ever reaching the ticker.
+// player has no active playlist to refresh: without escalation the startup
+// loop would retry the same rejected soft refresh at
+// PLAYER_STATUS_POLLING_INTERVAL forever instead of ever reaching the ticker.
 func TestRefresher_StartupLoop_EscalatesToForceCastAfterRepeatedPlayerRejection(t *testing.T) {
 	ctrl := gomock.NewController(t)
 	defer ctrl.Finish()
@@ -2380,22 +2046,21 @@ func TestRefresher_StartupLoop_EscalatesToForceCastAfterRepeatedPlayerRejection(
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 
-	mockCDP := mocks.NewMockCDP(ctrl)
+	mockPlayer := mocks.NewMockPlayer(ctrl)
 	mockStatusPoller := mocks.NewMockStatusPoller(ctrl)
 	mockDP1 := mocks.NewMockDP1(ctrl)
 	stubPassthroughCastPlan(mockDP1)
 	mockClock := mocks.NewMockClock(ctrl)
 	playlistURL := "https://example.com/daily.json"
 	mockPlaylist := createMockPlaylist()
-	fakeSched := &fakePlaylistScheduler{
-		hasCache: true,
-		source:   playlistschedule.Source{PlaylistURL: playlistURL},
-	}
+	fakeSched := &fakePlaylistScheduler{}
 
-	mockCDP.EXPECT().Initialized().Return(true).AnyTimes()
+	mockPlayer.EXPECT().Ready().Return(true).AnyTimes()
 	setupBackgroundMocks(&testSetup{ctrl: ctrl, mockClock: mockClock})
 
-	mockStatusPoller.EXPECT().FetchPlayerStatus(gomock.Any()).Times(0)
+	mockStatusPoller.EXPECT().FetchPlayerStatus(gomock.Any()).
+		Return(createMockPlayerStatus(string(commands.CMD_DISPLAY_PLAYLIST), &playlistURL, nil), nil).
+		AnyTimes()
 	mockDP1.EXPECT().
 		FetchPlaylist(ctx, playlistURL).
 		Return(mockPlaylist, json.RawMessage(nil), nil).
@@ -2413,11 +2078,10 @@ func TestRefresher_StartupLoop_EscalatesToForceCastAfterRepeatedPlayerRejection(
 	var rejectedSends int32
 	forceCastSucceeded := make(chan struct{})
 	var forceCastOnce sync.Once
-	mockCDP.EXPECT().
-		Send(mocks.METHOD_EVALUATE, gomock.Any()).
-		DoAndReturn(func(_ string, params map[string]interface{}) (interface{}, error) {
-			expr := params["expression"].(string)
-			if strings.Contains(expr, `"action":"now_display"`) {
+	mockPlayer.EXPECT().
+		Send(gomock.Any()).
+		DoAndReturn(func(payload string) (interface{}, error) {
+			if strings.Contains(payload, `"action":"now_display"`) {
 				forceCastOnce.Do(func() { close(forceCastSucceeded) })
 				return map[string]interface{}{"ok": true}, nil
 			}
@@ -2426,7 +2090,7 @@ func TestRefresher_StartupLoop_EscalatesToForceCastAfterRepeatedPlayerRejection(
 		}).
 		AnyTimes()
 
-	r := refresher.New(ctx, mockDP1, mockStatusPoller, mocks.CommandSender{CDP: mockCDP}, nil, nil, wrapper.NewJSON(), fakeSched, mockClock,
+	r := refresher.New(ctx, mockDP1, mockStatusPoller, mocks.CommandSender{Player: mockPlayer}, nil, nil, wrapper.NewJSON(), fakeSched, mockClock,
 		zaptest.NewLogger(t, zaptest.Level(zap.FatalLevel)))
 	r.Start()
 
@@ -2448,14 +2112,14 @@ func TestRefresher_URLRefresh_PreparesAndUsesWithPlayerPush(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 
-	mockCDP := mocks.NewMockCDP(ctrl)
+	mockPlayer := mocks.NewMockPlayer(ctrl)
 	mockStatusPoller := mocks.NewMockStatusPoller(ctrl)
 	mockDP1 := mocks.NewMockDP1(ctrl)
 	stubPassthroughCastPlan(mockDP1)
 	mockClock := mocks.NewMockClock(ctrl)
-	fakeSched := &fakePlaylistScheduler{hasCache: false}
+	fakeSched := &fakePlaylistScheduler{}
 
-	mockCDP.EXPECT().Initialized().Return(true).AnyTimes()
+	mockPlayer.EXPECT().Ready().Return(true).AnyTimes()
 	setupBackgroundMocks(&testSetup{ctrl: ctrl, mockClock: mockClock})
 
 	playlistURL := "https://example.com/daily.json"
@@ -2472,12 +2136,12 @@ func TestRefresher_URLRefresh_PreparesAndUsesWithPlayerPush(t *testing.T) {
 		HydrateDynamicPlaylist(ctx, *pl).
 		Return(pl, nil).
 		AnyTimes()
-	mockCDP.EXPECT().
-		Send(mocks.METHOD_EVALUATE, gomock.Any()).
+	mockPlayer.EXPECT().
+		Send(gomock.Any()).
 		Return(map[string]interface{}{"message": map[string]interface{}{"ok": true}}, nil).
 		AnyTimes()
 
-	r := refresher.New(ctx, mockDP1, mockStatusPoller, mocks.CommandSender{CDP: mockCDP}, nil, nil, wrapper.NewJSON(), fakeSched, mockClock,
+	r := refresher.New(ctx, mockDP1, mockStatusPoller, mocks.CommandSender{Player: mockPlayer}, nil, nil, wrapper.NewJSON(), fakeSched, mockClock,
 		zaptest.NewLogger(t, zaptest.Level(zap.FatalLevel)))
 	r.Start()
 	time.Sleep(300 * time.Millisecond)
@@ -2494,14 +2158,14 @@ func TestRefresher_URLRefresh_SkipsObsoleteResultAfterAuthorityChange(t *testing
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 
-	mockCDP := mocks.NewMockCDP(ctrl)
+	mockPlayer := mocks.NewMockPlayer(ctrl)
 	mockStatusPoller := mocks.NewMockStatusPoller(ctrl)
 	mockDP1 := mocks.NewMockDP1(ctrl)
 	stubPassthroughCastPlan(mockDP1)
 	mockClock := mocks.NewMockClock(ctrl)
 	fakeSched := &fakePlaylistScheduler{}
 
-	mockCDP.EXPECT().Initialized().Return(true).AnyTimes()
+	mockPlayer.EXPECT().Ready().Return(true).AnyTimes()
 	setupBackgroundMocks(&testSetup{ctrl: ctrl, mockClock: mockClock})
 
 	playlistURL := "https://example.com/daily.json"
@@ -2528,9 +2192,9 @@ func TestRefresher_URLRefresh_SkipsObsoleteResultAfterAuthorityChange(t *testing
 		HydrateDynamicPlaylist(ctx, *pl).
 		Return(pl, nil).
 		AnyTimes()
-	mockCDP.EXPECT().Send(gomock.Any(), gomock.Any()).Times(0)
+	mockPlayer.EXPECT().Send(gomock.Any()).Times(0)
 
-	r := refresher.New(ctx, mockDP1, mockStatusPoller, mocks.CommandSender{CDP: mockCDP}, nil, nil, wrapper.NewJSON(), fakeSched, mockClock,
+	r := refresher.New(ctx, mockDP1, mockStatusPoller, mocks.CommandSender{Player: mockPlayer}, nil, nil, wrapper.NewJSON(), fakeSched, mockClock,
 		zaptest.NewLogger(t, zaptest.Level(zap.FatalLevel)))
 	r.Start()
 	<-resolveStarted
@@ -2555,14 +2219,14 @@ func TestRefresher_URLRefresh_SkipsObsoleteStatusAfterAuthorityChange(t *testing
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 
-	mockCDP := mocks.NewMockCDP(ctrl)
+	mockPlayer := mocks.NewMockPlayer(ctrl)
 	mockStatusPoller := mocks.NewMockStatusPoller(ctrl)
 	mockDP1 := mocks.NewMockDP1(ctrl)
 	stubPassthroughCastPlan(mockDP1)
 	mockClock := mocks.NewMockClock(ctrl)
 	fakeSched := &fakePlaylistScheduler{}
 
-	mockCDP.EXPECT().Initialized().Return(true).AnyTimes()
+	mockPlayer.EXPECT().Ready().Return(true).AnyTimes()
 	setupBackgroundMocks(&testSetup{ctrl: ctrl, mockClock: mockClock})
 
 	playlistURL := "https://example.com/daily.json"
@@ -2588,9 +2252,9 @@ func TestRefresher_URLRefresh_SkipsObsoleteStatusAfterAuthorityChange(t *testing
 		HydrateDynamicPlaylist(ctx, *createMockPlaylist()).
 		Return(createMockPlaylist(), nil).
 		AnyTimes()
-	mockCDP.EXPECT().Send(gomock.Any(), gomock.Any()).Times(0)
+	mockPlayer.EXPECT().Send(gomock.Any()).Times(0)
 
-	r := refresher.New(ctx, mockDP1, mockStatusPoller, mocks.CommandSender{CDP: mockCDP}, nil, nil, wrapper.NewJSON(), fakeSched, mockClock,
+	r := refresher.New(ctx, mockDP1, mockStatusPoller, mocks.CommandSender{Player: mockPlayer}, nil, nil, wrapper.NewJSON(), fakeSched, mockClock,
 		zaptest.NewLogger(t, zaptest.Level(zap.FatalLevel)))
 	r.Start()
 	<-statusReadStarted
@@ -2608,563 +2272,18 @@ func TestRefresher_URLRefresh_SkipsObsoleteStatusAfterAuthorityChange(t *testing
 	assert.GreaterOrEqual(t, fakeSched.pushCallsCount(), 1, "obsolete status must re-check under the push lock")
 }
 
-func TestRefresher_DisplayAtCacheRebuild_ForceCasts(t *testing.T) {
-	ctrl := gomock.NewController(t)
-	defer ctrl.Finish()
-
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-
-	mockCDP := mocks.NewMockCDP(ctrl)
-	mockStatusPoller := mocks.NewMockStatusPoller(ctrl)
-	mockDP1 := mocks.NewMockDP1(ctrl)
-	stubPassthroughCastPlan(mockDP1)
-	mockClock := mocks.NewMockClock(ctrl)
-	fakeSched := &fakePlaylistScheduler{cacheOnPrepare: true, restored: make(chan struct{}, 1)}
-
-	mockCDP.EXPECT().Initialized().Return(true).AnyTimes()
-	setupBackgroundMocks(&testSetup{ctrl: ctrl, mockClock: mockClock})
-
-	playlistURL := "https://example.com/daily.json"
-	pl := createMockPlaylist()
-	mockStatusPoller.EXPECT().
-		FetchPlayerStatus(ctx).
-		Return(createMockPlayerStatus(string(commands.CMD_DISPLAY_PLAYLIST), &playlistURL, nil), nil).
-		AnyTimes()
-	mockDP1.EXPECT().
-		FetchPlaylist(ctx, playlistURL).
-		Return(pl, json.RawMessage(nil), nil).
-		AnyTimes()
-	mockDP1.EXPECT().
-		HydrateDynamicPlaylist(ctx, *pl).
-		Return(pl, nil).
-		AnyTimes()
-	mockCDP.EXPECT().
-		Send(mocks.METHOD_EVALUATE, gomock.Any()).
-		DoAndReturn(func(_ string, params map[string]interface{}) (interface{}, error) {
-			expr, _ := params["expression"].(string)
-			assert.Contains(t, expr, `"action":"now_display"`)
-			assert.Contains(t, expr, `"playlistUrl":"`+playlistURL+`"`)
-			assert.NotContains(t, expr, `"refresh":true`)
-			return map[string]interface{}{"message": map[string]interface{}{"ok": true}}, nil
-		}).
-		AnyTimes()
-
-	r := refresher.New(ctx, mockDP1, mockStatusPoller, mocks.CommandSender{CDP: mockCDP}, nil, nil, wrapper.NewJSON(), fakeSched, mockClock,
-		zaptest.NewLogger(t, zaptest.Level(zap.FatalLevel)))
-	r.Start()
-	time.Sleep(300 * time.Millisecond)
-	r.Stop()
-
-	assert.GreaterOrEqual(t, fakeSched.preparesCount(), 1, "refresh must rebuild scheduler cache")
-	assert.GreaterOrEqual(t, fakeSched.pushCallsCount(), 1, "refresh must still serialize the send")
-}
-
-func TestRefresher_DisplayAtRestoredPending_ForceCastsFirstValidatedRefresh(t *testing.T) {
-	ctrl := gomock.NewController(t)
-	defer ctrl.Finish()
-
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-
-	mockCDP := mocks.NewMockCDP(ctrl)
-	mockStatusPoller := mocks.NewMockStatusPoller(ctrl)
-	mockDP1 := mocks.NewMockDP1(ctrl)
-	stubPassthroughCastPlan(mockDP1)
-	mockClock := mocks.NewMockClock(ctrl)
-	now := time.Date(2026, 7, 29, 12, 0, 0, 0, time.UTC)
-	boundary := now.Add(time.Minute)
-	var clockMu sync.Mutex
-	clockNow := now
-	timerWake := make(chan struct{})
-	mockClock.EXPECT().Now().DoAndReturn(func() time.Time {
-		clockMu.Lock()
-		defer clockMu.Unlock()
-		return clockNow
-	}).AnyTimes()
-	mockClock.EXPECT().SleepContext(gomock.Any(), gomock.Any()).DoAndReturn(
-		func(timerCtx context.Context, _ time.Duration) error {
-			select {
-			case <-timerWake:
-				return nil
-			case <-timerCtx.Done():
-				return timerCtx.Err()
-			}
-		},
-	).AnyTimes()
-
-	mockCDP.EXPECT().Initialized().Return(true).AnyTimes()
-	setupBackgroundMocks(&testSetup{ctrl: ctrl, mockClock: mockClock})
-
-	persistedURL := "https://example.com/persisted-b.json"
-	store := &sourceStore{source: playlistschedule.Source{PlaylistURL: persistedURL}}
-	scheduler := playlistschedule.NewWithStore(ctx, mocks.CommandSender{CDP: mockCDP}, mockClock, func() *time.Location { return time.UTC }, store,
-		zaptest.NewLogger(t, zaptest.Level(zap.FatalLevel)))
-	require.True(t, scheduler.RestoredPending())
-	require.False(t, scheduler.HasCache(), "restored startup state has a source but no in-memory full playlist")
-	// On restart the player can still report stale A. The persisted B source
-	// must be selected before status is read, so A cannot replace it.
-	mockStatusPoller.EXPECT().FetchPlayerStatus(gomock.Any()).Times(0)
-	mockDP1.EXPECT().
-		FetchPlaylist(ctx, persistedURL).
-		Return(futureOnlyPlaylist(boundary), json.RawMessage(nil), nil).
-		AnyTimes()
-	pushed := make(chan struct{}, 1)
-	mockCDP.EXPECT().
-		Send(mocks.METHOD_EVALUATE, gomock.Any()).
-		DoAndReturn(func(_ string, params map[string]interface{}) (interface{}, error) {
-			expr, _ := params["expression"].(string)
-			assert.Contains(t, expr, `"action":"now_display"`)
-			assert.Contains(t, expr, `"playlistUrl":"`+persistedURL+`"`)
-			assert.NotContains(t, expr, `"refresh":true`)
-			pushed <- struct{}{}
-			return map[string]interface{}{"message": map[string]interface{}{"ok": true}}, nil
-		}).
-		Times(1)
-
-	r := refresher.New(ctx, mockDP1, mockStatusPoller, mocks.CommandSender{CDP: mockCDP}, nil, nil, wrapper.NewJSON(), scheduler, mockClock,
-		zaptest.NewLogger(t, zaptest.Level(zap.FatalLevel)))
-	r.Start()
-	require.Eventually(t, func() bool {
-		return scheduler.HasCache() && !scheduler.RestoredPending()
-	}, time.Second, 10*time.Millisecond)
-	clockMu.Lock()
-	clockNow = boundary
-	clockMu.Unlock()
-	close(timerWake)
-	select {
-	case <-pushed:
-	case <-time.After(2 * time.Second):
-		t.Fatal("restored future-only schedule was not pushed at its displayAt boundary")
-	}
-	r.Stop()
-	scheduler.Stop()
-
-	assert.Equal(t, persistedURL, scheduler.Source().PlaylistURL, "restart recovery must keep the persisted schedule armed")
-}
-
-func futureOnlyPlaylist(displayAt time.Time) *dp1.Playlist {
-	value := displayAt.UTC().Format(time.RFC3339)
-	return &dp1.Playlist{Playlist: dp1playlist.Playlist{Items: []dp1playlist.PlaylistItem{{
-		ID:        "future-b",
-		Title:     "Future B",
-		Source:    "https://example.com/future-b.html",
-		DisplayAt: &value,
-	}}}}
-}
-
-type sourceStore struct {
-	source playlistschedule.Source
-}
-
-func (s *sourceStore) Load() (*playlistschedule.Source, error) {
-	if s.source.IsZero() {
-		return nil, nil
-	}
-	source := s.source
-	return &source, nil
-}
-
-func (s *sourceStore) Save(source playlistschedule.Source) error {
-	s.source = source
-	return nil
-}
-
-func (s *sourceStore) Clear() error {
-	s.source = playlistschedule.Source{}
-	return nil
-}
-
-func TestRefresher_StaticInlineDisplayAt_DoesNotOverwriteSchedulerCache(t *testing.T) {
-	ctrl := gomock.NewController(t)
-	defer ctrl.Finish()
-
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-
-	mockCDP := mocks.NewMockCDP(ctrl)
-	mockStatusPoller := mocks.NewMockStatusPoller(ctrl)
-	mockDP1 := mocks.NewMockDP1(ctrl)
-	stubPassthroughCastPlan(mockDP1)
-	mockClock := mocks.NewMockClock(ctrl)
-	fakeSched := &fakePlaylistScheduler{hasCache: true, cacheOnPrepare: true}
-
-	mockCDP.EXPECT().Initialized().Return(true).AnyTimes()
-	setupBackgroundMocks(&testSetup{ctrl: ctrl, mockClock: mockClock})
-
-	displayAt := "2026-07-22T00:00:00Z"
-	pl := &dp1.Playlist{
-		Playlist: dp1playlist.Playlist{
-			Title: "Daily",
-			Items: []dp1playlist.PlaylistItem{
-				{
-					ID:        "active",
-					Title:     "Active",
-					Source:    "https://example.com/active.html",
-					DisplayAt: &displayAt,
-				},
-			},
-		},
-	}
-	mockStatusPoller.EXPECT().
-		FetchPlayerStatus(ctx).
-		Return(createMockPlayerStatus(string(commands.CMD_DISPLAY_PLAYLIST), nil, pl), nil).
-		AnyTimes()
-	mockDP1.EXPECT().
-		ExpandSeriesItems(deadlinedWithin(dp1.DefensiveSeriesExpansionTimeout), *pl, 0).
-		Return(*pl).
-		AnyTimes()
-	mockDP1.EXPECT().
-		HydrateDynamicPlaylist(gomock.Any(), gomock.Any()).
-		Times(0)
-	mockCDP.EXPECT().Send(gomock.Any(), gomock.Any()).Times(0)
-
-	r := refresher.New(ctx, mockDP1, mockStatusPoller, mocks.CommandSender{CDP: mockCDP}, nil, nil, wrapper.NewJSON(), fakeSched, mockClock,
-		zaptest.NewLogger(t, zaptest.Level(zap.FatalLevel)))
-	r.Start()
-	time.Sleep(300 * time.Millisecond)
-	r.Stop()
-
-	assert.Zero(t, fakeSched.preparesCount(), "player status only has the filtered active set and must not replace the full cache")
-	assert.Zero(t, fakeSched.resumePersistedCount(), "steady-state inline displayAt status must not force-display on every refresh tick")
-	assert.Zero(t, fakeSched.pushCallsCount(), "static inline status must not trigger a refresher send")
-}
-
-func TestRefresher_StaticInlineRestoredPending_DoesNotResumeWithoutPlayerIdentity(t *testing.T) {
-	ctrl := gomock.NewController(t)
-	defer ctrl.Finish()
-
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-
-	mockCDP := mocks.NewMockCDP(ctrl)
-	mockStatusPoller := mocks.NewMockStatusPoller(ctrl)
-	mockDP1 := mocks.NewMockDP1(ctrl)
-	stubPassthroughCastPlan(mockDP1)
-	mockClock := mocks.NewMockClock(ctrl)
-	fakeSched := &fakePlaylistScheduler{hasCache: true, restoredPending: true}
-
-	mockCDP.EXPECT().Initialized().Return(true).AnyTimes()
-	setupBackgroundMocks(&testSetup{ctrl: ctrl, mockClock: mockClock})
-
-	displayAt := "2026-07-22T00:00:00Z"
-	pl := &dp1.Playlist{
-		Playlist: dp1playlist.Playlist{
-			Title: "Daily",
-			Items: []dp1playlist.PlaylistItem{
-				{
-					ID:        "active",
-					Title:     "Active",
-					Source:    "https://example.com/active.html",
-					DisplayAt: &displayAt,
-				},
-			},
-		},
-	}
-	mockStatusPoller.EXPECT().
-		FetchPlayerStatus(ctx).
-		Return(createMockPlayerStatus(string(commands.CMD_DISPLAY_PLAYLIST), nil, pl), nil).
-		AnyTimes()
-	mockDP1.EXPECT().
-		ExpandSeriesItems(deadlinedWithin(dp1.DefensiveSeriesExpansionTimeout), *pl, 0).
-		Return(*pl).
-		AnyTimes()
-	mockDP1.EXPECT().
-		HydrateDynamicPlaylist(gomock.Any(), gomock.Any()).
-		Times(0)
-	mockCDP.EXPECT().Send(gomock.Any(), gomock.Any()).Times(0)
-
-	r := refresher.New(ctx, mockDP1, mockStatusPoller, mocks.CommandSender{CDP: mockCDP}, nil, nil, wrapper.NewJSON(), fakeSched, mockClock,
-		zaptest.NewLogger(t, zaptest.Level(zap.FatalLevel)))
-	r.Start()
-	time.Sleep(300 * time.Millisecond)
-	r.Stop()
-
-	assert.Zero(t, fakeSched.preparesCount(), "player status only has the filtered active set and must not replace the full cache")
-	assert.Zero(t, fakeSched.resumePersistedCount(), "static inline status has no refreshable source identity and must not validate persisted scheduler ownership")
-	assert.Zero(t, fakeSched.pushCallsCount(), "static inline status must not trigger a refresher send")
-}
-
-func TestRefresher_StaticInlineRestoredPending_DoesNotResumeEmptyActiveSet(t *testing.T) {
-	ctrl := gomock.NewController(t)
-	defer ctrl.Finish()
-
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-
-	mockCDP := mocks.NewMockCDP(ctrl)
-	mockStatusPoller := mocks.NewMockStatusPoller(ctrl)
-	mockDP1 := mocks.NewMockDP1(ctrl)
-	stubPassthroughCastPlan(mockDP1)
-	mockClock := mocks.NewMockClock(ctrl)
-	fakeSched := &fakePlaylistScheduler{hasCache: true, restoredPending: true}
-
-	mockCDP.EXPECT().Initialized().Return(true).AnyTimes()
-	setupBackgroundMocks(&testSetup{ctrl: ctrl, mockClock: mockClock})
-
-	emptyActive := &dp1.Playlist{
-		Playlist: dp1playlist.Playlist{
-			Title: "Daily",
-			Items: nil,
-		},
-	}
-	mockStatusPoller.EXPECT().
-		FetchPlayerStatus(ctx).
-		Return(createMockPlayerStatus(string(commands.CMD_DISPLAY_PLAYLIST), nil, emptyActive), nil).
-		AnyTimes()
-	mockDP1.EXPECT().
-		ExpandSeriesItems(deadlinedWithin(dp1.DefensiveSeriesExpansionTimeout), *emptyActive, 0).
-		Return(*emptyActive).
-		AnyTimes()
-	mockDP1.EXPECT().
-		HydrateDynamicPlaylist(gomock.Any(), gomock.Any()).
-		Times(0)
-	mockCDP.EXPECT().Send(gomock.Any(), gomock.Any()).Times(0)
-
-	r := refresher.New(ctx, mockDP1, mockStatusPoller, mocks.CommandSender{CDP: mockCDP}, nil, nil, wrapper.NewJSON(), fakeSched, mockClock,
-		zaptest.NewLogger(t, zaptest.Level(zap.FatalLevel)))
-	r.Start()
-	time.Sleep(300 * time.Millisecond)
-	r.Stop()
-
-	assert.Zero(t, fakeSched.preparesCount(), "empty active status cannot rebuild scheduler state from persisted source")
-	assert.Zero(t, fakeSched.resumePersistedCount(), "empty active status has no refreshable source identity and must not validate persisted scheduler ownership")
-	assert.Zero(t, fakeSched.pushCallsCount(), "static inline status must not trigger a refresher send")
-}
-
-func TestRefresher_StaticInlineRestoredPending_DoesNotOverwriteNewerAcceptedCast(t *testing.T) {
-	ctrl := gomock.NewController(t)
-	defer ctrl.Finish()
-
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-
-	mockCDP := mocks.NewMockCDP(ctrl)
-	mockStatusPoller := mocks.NewMockStatusPoller(ctrl)
-	mockDP1 := mocks.NewMockDP1(ctrl)
-	stubPassthroughCastPlan(mockDP1)
-	mockClock := mocks.NewMockClock(ctrl)
-	fakeSched := &fakePlaylistScheduler{hasCache: true, restoredPending: true}
-
-	mockCDP.EXPECT().Initialized().Return(true).AnyTimes()
-	setupBackgroundMocks(&testSetup{ctrl: ctrl, mockClock: mockClock})
-
-	displayAt := "2026-07-22T00:00:00Z"
-	newerActive := &dp1.Playlist{
-		Playlist: dp1playlist.Playlist{
-			Title: "Newer accepted display request",
-			Items: []dp1playlist.PlaylistItem{
-				{
-					ID:        "newer-active",
-					Title:     "Newer Active",
-					Source:    "https://example.com/newer.html",
-					DisplayAt: &displayAt,
-				},
-			},
-		},
-	}
-	mockStatusPoller.EXPECT().
-		FetchPlayerStatus(ctx).
-		Return(createMockPlayerStatus(string(commands.CMD_DISPLAY_PLAYLIST), nil, newerActive), nil).
-		AnyTimes()
-	mockDP1.EXPECT().
-		ExpandSeriesItems(deadlinedWithin(dp1.DefensiveSeriesExpansionTimeout), *newerActive, 0).
-		Return(*newerActive).
-		AnyTimes()
-	mockDP1.EXPECT().
-		HydrateDynamicPlaylist(gomock.Any(), gomock.Any()).
-		Times(0)
-	mockCDP.EXPECT().Send(gomock.Any(), gomock.Any()).Times(0)
-
-	r := refresher.New(ctx, mockDP1, mockStatusPoller, mocks.CommandSender{CDP: mockCDP}, nil, nil, wrapper.NewJSON(), fakeSched, mockClock,
-		zaptest.NewLogger(t, zaptest.Level(zap.FatalLevel)))
-	r.Start()
-	time.Sleep(300 * time.Millisecond)
-	r.Stop()
-
-	assert.Zero(t, fakeSched.preparesCount(), "filtered static status cannot rebuild scheduler state from persisted source")
-	assert.Zero(t, fakeSched.resumePersistedCount(), "persisted source must not be force-displayed over a newer accepted static display request")
-	assert.Zero(t, fakeSched.pushCallsCount())
-}
-
-func TestRefresher_StaticInlineRestoredPending_IgnoresNonScheduledStatus(t *testing.T) {
-	ctrl := gomock.NewController(t)
-	defer ctrl.Finish()
-
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-
-	mockCDP := mocks.NewMockCDP(ctrl)
-	mockStatusPoller := mocks.NewMockStatusPoller(ctrl)
-	mockDP1 := mocks.NewMockDP1(ctrl)
-	stubPassthroughCastPlan(mockDP1)
-	mockClock := mocks.NewMockClock(ctrl)
-	fakeSched := &fakePlaylistScheduler{hasCache: true, restoredPending: true}
-
-	mockCDP.EXPECT().Initialized().Return(true).AnyTimes()
-	setupBackgroundMocks(&testSetup{ctrl: ctrl, mockClock: mockClock})
-
-	plain := &dp1.Playlist{
-		Playlist: dp1playlist.Playlist{
-			Title: "Plain",
-			Items: []dp1playlist.PlaylistItem{
-				{
-					ID:     "plain",
-					Title:  "Plain",
-					Source: "https://example.com/plain.html",
-				},
-			},
-		},
-	}
-	mockStatusPoller.EXPECT().
-		FetchPlayerStatus(ctx).
-		Return(createMockPlayerStatus(string(commands.CMD_DISPLAY_PLAYLIST), nil, plain), nil).
-		AnyTimes()
-	mockDP1.EXPECT().
-		ExpandSeriesItems(deadlinedWithin(dp1.DefensiveSeriesExpansionTimeout), *plain, 0).
-		Return(*plain).
-		AnyTimes()
-	mockDP1.EXPECT().
-		HydrateDynamicPlaylist(gomock.Any(), gomock.Any()).
-		Times(0)
-	mockCDP.EXPECT().Send(gomock.Any(), gomock.Any()).Times(0)
-
-	r := refresher.New(ctx, mockDP1, mockStatusPoller, mocks.CommandSender{CDP: mockCDP}, nil, nil, wrapper.NewJSON(), fakeSched, mockClock,
-		zaptest.NewLogger(t, zaptest.Level(zap.FatalLevel)))
-	r.Start()
-	time.Sleep(300 * time.Millisecond)
-	r.Stop()
-
-	assert.Zero(t, fakeSched.preparesCount(), "static player status cannot rebuild scheduler state from persisted source")
-	assert.Zero(t, fakeSched.resumePersistedCount(), "non-scheduled status must not validate persisted schedule ownership")
-	assert.Zero(t, fakeSched.pushCallsCount())
-}
-
-func TestRefresher_PrepareSendFailure_RestoresSchedulerCache(t *testing.T) {
-	ctrl := gomock.NewController(t)
-	defer ctrl.Finish()
-
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-
-	mockCDP := mocks.NewMockCDP(ctrl)
-	mockStatusPoller := mocks.NewMockStatusPoller(ctrl)
-	mockDP1 := mocks.NewMockDP1(ctrl)
-	stubPassthroughCastPlan(mockDP1)
-	mockClock := mocks.NewMockClock(ctrl)
-	fakeSched := &fakePlaylistScheduler{cacheOnPrepare: true}
-
-	mockCDP.EXPECT().Initialized().Return(true).AnyTimes()
-	setupBackgroundMocks(&testSetup{ctrl: ctrl, mockClock: mockClock})
-
-	playlistURL := "https://example.com/daily.json"
-	pl := createMockPlaylist()
-	mockStatusPoller.EXPECT().
-		FetchPlayerStatus(ctx).
-		Return(createMockPlayerStatus(string(commands.CMD_DISPLAY_PLAYLIST), &playlistURL, nil), nil).
-		AnyTimes()
-	mockDP1.EXPECT().
-		FetchPlaylist(ctx, playlistURL).
-		Return(pl, json.RawMessage(nil), nil).
-		AnyTimes()
-	mockDP1.EXPECT().
-		HydrateDynamicPlaylist(ctx, *pl).
-		Return(pl, nil).
-		AnyTimes()
-	mockCDP.EXPECT().
-		Send(mocks.METHOD_EVALUATE, gomock.Any()).
-		Return(nil, assert.AnError).
-		AnyTimes()
-	mockClock.EXPECT().SleepContext(gomock.Any(), gomock.Any()).AnyTimes()
-
-	r := refresher.New(ctx, mockDP1, mockStatusPoller, mocks.CommandSender{CDP: mockCDP}, nil, nil, wrapper.NewJSON(), fakeSched, mockClock,
-		zaptest.NewLogger(t, zaptest.Level(zap.FatalLevel)))
-	r.Start()
-	time.Sleep(300 * time.Millisecond)
-	r.Stop()
-
-	assert.GreaterOrEqual(t, fakeSched.restoresCount(), 1, "failed send must restore scheduler snapshot")
-}
-
-func TestRefresher_PlayerReject_RestoresSchedulerCache(t *testing.T) {
-	retryStarted := make(chan struct{})
-	ctrl := gomock.NewController(t)
-	defer ctrl.Finish()
-
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-
-	mockCDP := mocks.NewMockCDP(ctrl)
-	mockStatusPoller := mocks.NewMockStatusPoller(ctrl)
-	mockDP1 := mocks.NewMockDP1(ctrl)
-	stubPassthroughCastPlan(mockDP1)
-	mockClock := mocks.NewMockClock(ctrl)
-	fakeSched := &fakePlaylistScheduler{cacheOnPrepare: true, restored: make(chan struct{}, 1)}
-
-	mockCDP.EXPECT().Initialized().Return(true).AnyTimes()
-	// Reject must stay on the startup fast-retry loop (Sleep), not settle into
-	// the 5m ticker as if the pass succeeded.
-	mockClock.EXPECT().
-		SleepContext(gomock.Any(), refresher.PLAYER_STATUS_POLLING_INTERVAL).
-		DoAndReturn(func(ctx context.Context, _ time.Duration) error {
-			close(retryStarted)
-			<-ctx.Done()
-			return ctx.Err()
-		}).
-		MinTimes(1)
-	setupBackgroundMocks(&testSetup{ctrl: ctrl, mockClock: mockClock})
-
-	playlistURL := "https://example.com/daily.json"
-	pl := createMockPlaylist()
-	mockStatusPoller.EXPECT().
-		FetchPlayerStatus(ctx).
-		Return(createMockPlayerStatus(string(commands.CMD_DISPLAY_PLAYLIST), &playlistURL, nil), nil).
-		AnyTimes()
-	mockDP1.EXPECT().
-		FetchPlaylist(ctx, playlistURL).
-		Return(pl, json.RawMessage(nil), nil).
-		AnyTimes()
-	mockDP1.EXPECT().
-		HydrateDynamicPlaylist(ctx, *pl).
-		Return(pl, nil).
-		AnyTimes()
-	mockCDP.EXPECT().
-		Send(mocks.METHOD_EVALUATE, gomock.Any()).
-		Return(map[string]interface{}{"message": map[string]interface{}{"ok": false}}, nil).
-		AnyTimes()
-
-	r := refresher.New(ctx, mockDP1, mockStatusPoller, mocks.CommandSender{CDP: mockCDP}, nil, nil, wrapper.NewJSON(), fakeSched, mockClock,
-		zaptest.NewLogger(t, zaptest.Level(zap.FatalLevel)))
-	r.Start()
-	select {
-	case <-fakeSched.restored:
-	case <-time.After(2 * time.Second):
-		t.Fatal("player rejection did not restore the scheduler cache")
-	}
-	// Restore fires inside the refresh pass, before the retry sleep. Wait for
-	// both observations so teardown cannot verify the mock before its call.
-	select {
-	case <-retryStarted:
-	case <-time.After(2 * time.Second):
-		t.Fatal("player rejection did not enter the startup retry wait")
-	}
-	r.Stop()
-
-	assert.GreaterOrEqual(t, fakeSched.restoresCount(), 1, "player rejection must restore scheduler snapshot")
-}
-
 func TestRefresher_DefaultPlaylistReconcilesCacheWithoutRecasting(t *testing.T) {
 	ctrl := gomock.NewController(t)
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	cdpClient := mocks.NewMockCDP(ctrl)
+	playerFake := mocks.NewMockPlayer(ctrl)
 	poller := mocks.NewMockStatusPoller(ctrl)
 	dp := mocks.NewMockDP1(ctrl)
 	clock := mocks.NewMockClock(ctrl)
 	replay := mocks.NewMockOfflineCacheKioskReplay(ctrl)
 	setupBackgroundMocks(&testSetup{ctrl: ctrl, mockClock: clock})
-	cdpClient.EXPECT().Initialized().Return(true).AnyTimes()
-	cdpClient.EXPECT().Send(gomock.Any(), gomock.Any()).Times(0)
+	playerFake.EXPECT().Ready().Return(true).AnyTimes()
+	playerFake.EXPECT().Send(gomock.Any()).Times(0)
 	pl := createMockPlaylist()
 	pl.DynamicQueries = nil
 	poller.EXPECT().FetchPlayerStatus(ctx).Return(createMockPlayerStatus(string(commands.CMD_DISPLAY_DEFAULT_PLAYLIST), nil, pl), nil).AnyTimes()
@@ -3182,7 +2301,7 @@ func TestRefresher_DefaultPlaylistReconcilesCacheWithoutRecasting(t *testing.T) 
 		close(synced)
 		return 1, nil
 	})
-	r := refresher.New(ctx, dp, poller, mocks.CommandSender{CDP: cdpClient}, replay, nil, wrapper.NewJSON(), nil, clock, zaptest.NewLogger(t, zaptest.Level(zap.FatalLevel)))
+	r := refresher.New(ctx, dp, poller, mocks.CommandSender{Player: playerFake}, replay, nil, wrapper.NewJSON(), nil, clock, zaptest.NewLogger(t, zaptest.Level(zap.FatalLevel)))
 	r.Start()
 	defer r.Stop()
 	select {
@@ -3192,64 +2311,16 @@ func TestRefresher_DefaultPlaylistReconcilesCacheWithoutRecasting(t *testing.T) 
 	}
 }
 
-func TestRefresher_MalformedPlayerResponse_RestoresSchedulerCache(t *testing.T) {
-	ctrl := gomock.NewController(t)
-	defer ctrl.Finish()
-
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-
-	mockCDP := mocks.NewMockCDP(ctrl)
-	mockStatusPoller := mocks.NewMockStatusPoller(ctrl)
-	mockDP1 := mocks.NewMockDP1(ctrl)
-	stubPassthroughCastPlan(mockDP1)
-	mockClock := mocks.NewMockClock(ctrl)
-	fakeSched := &fakePlaylistScheduler{cacheOnPrepare: true}
-
-	mockCDP.EXPECT().Initialized().Return(true).AnyTimes()
-	mockClock.EXPECT().
-		SleepContext(gomock.Any(), refresher.PLAYER_STATUS_POLLING_INTERVAL).
-		MinTimes(1)
-	setupBackgroundMocks(&testSetup{ctrl: ctrl, mockClock: mockClock})
-
-	playlistURL := "https://example.com/daily.json"
-	pl := createMockPlaylist()
-	mockStatusPoller.EXPECT().
-		FetchPlayerStatus(ctx).
-		Return(createMockPlayerStatus(string(commands.CMD_DISPLAY_PLAYLIST), &playlistURL, nil), nil).
-		AnyTimes()
-	mockDP1.EXPECT().
-		FetchPlaylist(ctx, playlistURL).
-		Return(pl, json.RawMessage(nil), nil).
-		AnyTimes()
-	mockDP1.EXPECT().
-		HydrateDynamicPlaylist(ctx, *pl).
-		Return(pl, nil).
-		AnyTimes()
-	mockCDP.EXPECT().
-		Send(mocks.METHOD_EVALUATE, gomock.Any()).
-		Return("success", nil).
-		AnyTimes()
-
-	r := refresher.New(ctx, mockDP1, mockStatusPoller, mocks.CommandSender{CDP: mockCDP}, nil, nil, wrapper.NewJSON(), fakeSched, mockClock,
-		zaptest.NewLogger(t, zaptest.Level(zap.FatalLevel)))
-	r.Start()
-	time.Sleep(300 * time.Millisecond)
-	r.Stop()
-
-	assert.GreaterOrEqual(t, fakeSched.restoresCount(), 1, "missing ok must restore scheduler snapshot")
-}
-
 // TestRefresher_ProcessPlayingPlaylist_EmptyPlayerIsNotAnError: a fresh-boot
 // player reports displayPlaylist with neither a playlist URL nor an inline
 // playlist (nothing assigned yet). That is a normal state, not a failure: no
-// Error logs, no DP1/CDP traffic, and the startup loop must settle into the
+// Error logs, no DP1 or player traffic, and the startup loop must settle into the
 // refresh ticker instead of spinning at the 5-second polling cadence forever.
 func TestRefresher_ProcessPlayingPlaylist_EmptyPlayerIsNotAnError(t *testing.T) {
 	core, observed := observer.New(zap.ErrorLevel)
 	ts := setupWithLogger(t, zap.New(core))
 	defer ts.teardown()
-	ts.mockCDP.EXPECT().Initialized().Return(true).AnyTimes()
+	ts.mockPlayer.EXPECT().Ready().Return(true).AnyTimes()
 
 	// Ticker mocks only: no clock.Sleep expectation, so a regression to the
 	// error-and-retry path fails the test on the unexpected Sleep call.
@@ -3259,7 +2330,7 @@ func TestRefresher_ProcessPlayingPlaylist_EmptyPlayerIsNotAnError(t *testing.T) 
 		FetchPlayerStatus(ts.ctx).
 		Return(createMockPlayerStatus(string(commands.CMD_DISPLAY_PLAYLIST), nil, nil), nil).
 		AnyTimes()
-	// No DP1 or CDP Send expectations: nothing must be processed or sent.
+	// No DP1 or player send expectations: nothing must be processed or sent.
 
 	ts.refresher.Start()
 	time.Sleep(100 * time.Millisecond)
@@ -3322,7 +2393,7 @@ func TestRefresher_StaticInlineFallbackKeepsDisplayedReplayScope(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 
-	mockCDP := mocks.NewMockCDP(ctrl)
+	mockPlayer := mocks.NewMockPlayer(ctrl)
 	mockStatusPoller := mocks.NewMockStatusPoller(ctrl)
 	mockDP1 := mocks.NewMockDP1(ctrl)
 	stubPassthroughCastPlan(mockDP1)
@@ -3332,7 +2403,7 @@ func TestRefresher_StaticInlineFallbackKeepsDisplayedReplayScope(t *testing.T) {
 	mockKioskReplay.EXPECT().UnlockPlayback().AnyTimes()
 	mockKioskReplay.EXPECT().PlaybackGeneration().Return(uint64(0)).AnyTimes()
 	mockKioskReplay.EXPECT().MarkPlaybackChanged().AnyTimes()
-	mockCDP.EXPECT().Initialized().Return(true).AnyTimes()
+	mockPlayer.EXPECT().Ready().Return(true).AnyTimes()
 
 	mockTicker := mocks.NewMockTicker(ctrl)
 	mockTicker.EXPECT().C().Return(make(chan time.Time, 1)).AnyTimes()
@@ -3384,7 +2455,7 @@ func TestRefresher_StaticInlineFallbackKeepsDisplayedReplayScope(t *testing.T) {
 	// And nothing is re-sent, which is why the scope had to come from the
 	// player in the first place (gomock fails the test on an unexpected Send).
 
-	r := refresher.New(ctx, mockDP1, mockStatusPoller, mocks.CommandSender{CDP: mockCDP}, mockKioskReplay, nil, wrapper.NewJSON(), nil, mockClock, logger)
+	r := refresher.New(ctx, mockDP1, mockStatusPoller, mocks.CommandSender{Player: mockPlayer}, mockKioskReplay, nil, wrapper.NewJSON(), nil, mockClock, logger)
 	r.Start()
 	waitForReplaySync(t, synced)
 	r.Stop()
@@ -3405,7 +2476,7 @@ func TestRefresher_ResyncScopeToCurrentDisplayKeepsDisplayedReplayScope(t *testi
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 
-	mockCDP := mocks.NewMockCDP(ctrl)
+	mockPlayer := mocks.NewMockPlayer(ctrl)
 	mockStatusPoller := mocks.NewMockStatusPoller(ctrl)
 	mockDP1 := mocks.NewMockDP1(ctrl)
 	stubPassthroughCastPlan(mockDP1)
@@ -3415,7 +2486,7 @@ func TestRefresher_ResyncScopeToCurrentDisplayKeepsDisplayedReplayScope(t *testi
 	mockKioskReplay.EXPECT().UnlockPlayback().AnyTimes()
 	mockKioskReplay.EXPECT().PlaybackGeneration().Return(uint64(0)).AnyTimes()
 	mockKioskReplay.EXPECT().MarkPlaybackChanged().AnyTimes()
-	mockCDP.EXPECT().Initialized().Return(true).AnyTimes()
+	mockPlayer.EXPECT().Ready().Return(true).AnyTimes()
 
 	mockTicker := mocks.NewMockTicker(ctrl)
 	mockTicker.EXPECT().C().Return(make(chan time.Time, 1)).AnyTimes()
@@ -3458,7 +2529,7 @@ func TestRefresher_ResyncScopeToCurrentDisplayKeepsDisplayedReplayScope(t *testi
 		}).
 		MinTimes(1)
 
-	r := refresher.New(ctx, mockDP1, mockStatusPoller, mocks.CommandSender{CDP: mockCDP}, mockKioskReplay, nil, wrapper.NewJSON(), nil, mockClock, logger)
+	r := refresher.New(ctx, mockDP1, mockStatusPoller, mocks.CommandSender{Player: mockPlayer}, mockKioskReplay, nil, wrapper.NewJSON(), nil, mockClock, logger)
 	r.Start()
 	waitForReplaySync(t, synced)
 	r.Stop()

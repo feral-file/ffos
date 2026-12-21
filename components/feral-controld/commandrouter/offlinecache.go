@@ -18,8 +18,8 @@ import (
 )
 
 // offlineCacheCommands is deliberately separate from deviceCtlCommands: these
-// are controld-owned, pre-CDP commands (same precedent as mint pairing in
-// handler.go) and must never be forwarded to window.handleCDPRequest.
+// are controld-owned commands answered before the player fallthrough (same
+// precedent as mint pairing in handler.go) and are never forwarded to the player.
 var offlineCacheCommands = map[commands.Type]bool{
 	commands.CMD_DOWNLOAD_PLAYLIST_ITEM:    true,
 	commands.CMD_DOWNLOAD_PLAYLIST:         true,
@@ -392,9 +392,9 @@ func (h *handler) handleClearPlaylistCache(ctx context.Context, args map[string]
 //     request for it is a miss instead of either serving correctly or
 //     falling back to the network cleanly.
 //   - Process's CMD_DISPLAY_PLAYLIST branch, when the display command
-//     itself fails (CDP send error) or is rejected (player replies
+//     itself fails (player send error) or is rejected (player replies
 //     ok:false). That branch calls SyncPlaylist for the NEW playlist
-//     before asking CDP to display it (see that call site's own doc for
+//     before asking the player to display it (see that call site's own doc for
 //     why), so a failure there leaves replay's scope pointed at a
 //     playlist the player never actually switched to while the kiosk is
 //     still genuinely showing the old one. Re-querying and re-syncing to

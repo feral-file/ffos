@@ -5,13 +5,11 @@ import (
 	"errors"
 	"io"
 	"net/http"
-	"slices"
 	"strings"
 	"sync"
 	"testing"
 	"time"
 
-	dp1playlist "github.com/display-protocol/dp1-go/playlist"
 	"github.com/golang/mock/gomock"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -20,10 +18,8 @@ import (
 
 	"github.com/feral-file/ffos-user/components/feral-controld/commands"
 	constants "github.com/feral-file/ffos-user/components/feral-controld/constant"
-	"github.com/feral-file/ffos-user/components/feral-controld/dp1"
 	"github.com/feral-file/ffos-user/components/feral-controld/mocks"
 	"github.com/feral-file/ffos-user/components/feral-controld/otagate"
-	"github.com/feral-file/ffos-user/components/feral-controld/playlistschedule"
 	"github.com/feral-file/ffos-user/components/feral-controld/provisioning"
 	"github.com/feral-file/ffos-user/components/feral-controld/state"
 	"github.com/feral-file/ffos-user/components/feral-controld/wrapper"
@@ -781,7 +777,7 @@ func TestFactoryReset_UnitFailureReleasesResetLatch(t *testing.T) {
 // the half that matters most: without the arming line the latch never lifts.
 // The clock returns from every sleep immediately, so the detached watchdog
 // goroutine runs its full path (including the real setupui.Service, which
-// no-ops before touching the nil CDP because no player manifest exists here).
+// no-ops before touching the nil player because no player manifest exists here).
 func TestFactoryReset_StuckResetWatchdogArms(t *testing.T) {
 	ctrl := gomock.NewController(t)
 	defer ctrl.Finish()
@@ -1120,24 +1116,23 @@ func TestConnectClaimTransitionHidesOverlay(t *testing.T) {
 	// while a native default-playlist fetch can take the full HTTP timeout).
 	release := make(chan struct{})
 	sent := make(chan struct{})
-	mockCDP := mocks.NewMockCDP(ctrl)
-	mockCDP.EXPECT().
-		Send(mocks.METHOD_EVALUATE, gomock.Any()).
-		DoAndReturn(func(method string, params map[string]any) (interface{}, error) {
+	mockPlayer := mocks.NewMockPlayer(ctrl)
+	mockPlayer.EXPECT().
+		Send(gomock.Any()).
+		DoAndReturn(func(payload string) (interface{}, error) {
 			defer close(sent)
 			<-release
-			expr, _ := params["expression"].(string)
-			assert.Contains(t, expr, string(commands.CMD_DISPLAY_DEFAULT_PLAYLIST))
+			assert.Contains(t, payload, string(commands.CMD_DISPLAY_DEFAULT_PLAYLIST))
 			// The claim push must be conditional — the player's own fallback
 			// pull may already have artwork up, and only OOM recovery is
 			// allowed to force-replace playing content.
-			assert.Contains(t, expr, `"onlyIfNoPlaylist":true`)
+			assert.Contains(t, payload, `"onlyIfNoPlaylist":true`)
 			return nil, nil
 		}).
 		Times(1)
 
 	spy := &narratorSpy{}
-	e := &executor{logger: zap.NewNop(), setupNarrator: spy, json: wrapper.NewJSON(), player: mocks.CommandSender{CDP: mockCDP}}
+	e := &executor{logger: zap.NewNop(), setupNarrator: spy, json: wrapper.NewJSON(), player: mocks.CommandSender{Player: mockPlayer}}
 
 	args := []byte(`{"clientDevice":{"device_id":"phone-1","device_name":"Phone","platform":1},"primaryAddress":"192.168.1.50"}`)
 
@@ -1173,16 +1168,16 @@ func TestConnectClaimTransitionPlayerDownDoesNotFailClaim(t *testing.T) {
 	sm.EXPECT().SetConnectedDevice(gomock.Any()).Return(nil)
 
 	sent := make(chan struct{})
-	mockCDP := mocks.NewMockCDP(ctrl)
-	mockCDP.EXPECT().
-		Send(mocks.METHOD_EVALUATE, gomock.Any()).
-		DoAndReturn(func(string, map[string]any) (interface{}, error) {
+	mockPlayer := mocks.NewMockPlayer(ctrl)
+	mockPlayer.EXPECT().
+		Send(gomock.Any()).
+		DoAndReturn(func(string) (interface{}, error) {
 			defer close(sent)
 			return nil, errors.New("player not connected")
 		})
 
 	spy := &narratorSpy{}
-	e := &executor{logger: zap.NewNop(), setupNarrator: spy, json: wrapper.NewJSON(), player: mocks.CommandSender{CDP: mockCDP}}
+	e := &executor{logger: zap.NewNop(), setupNarrator: spy, json: wrapper.NewJSON(), player: mocks.CommandSender{Player: mockPlayer}}
 
 	res, err := e.connect(context.Background(), []byte(`{"clientDevice":{"device_id":"phone-1","device_name":"Phone","platform":1},"primaryAddress":"192.168.1.50"}`))
 	require.NoError(t, err)
@@ -1193,119 +1188,6 @@ func TestConnectClaimTransitionPlayerDownDoesNotFailClaim(t *testing.T) {
 	case <-time.After(2 * time.Second):
 		t.Fatal("claim-time default playlist was never attempted")
 	}
-}
-
-func TestConnectClaimTransitionDefaultPlaybackDoesNotClearDisplayAtCache(t *testing.T) {
-	ctrl := gomock.NewController(t)
-	defer ctrl.Finish()
-
-	sm := mocks.NewMockStateManager(ctrl)
-	state.InjectStateManagerForTesting(sm)
-	sm.EXPECT().GetState().Return(&state.State{}).AnyTimes()
-	sm.EXPECT().ClaimSnapshot().Return(state.ClaimInfo{}).AnyTimes()
-	sm.EXPECT().SetConnectedDevice(gomock.Any()).Return(nil)
-
-	mockClock := mocks.NewMockClock(ctrl)
-	now := time.Date(2026, 7, 22, 12, 0, 0, 0, time.UTC)
-	mockClock.EXPECT().Now().Return(now).AnyTimes()
-	mockClock.EXPECT().SleepContext(gomock.Any(), gomock.Any()).DoAndReturn(
-		func(ctx context.Context, _ time.Duration) error {
-			<-ctx.Done()
-			return ctx.Err()
-		},
-	).AnyTimes()
-
-	enteredOldPush := make(chan struct{})
-	releaseOldPush := make(chan struct{})
-	var enteredOnce sync.Once
-	var mu sync.Mutex
-	var pushed []string
-
-	mockCDP := mocks.NewMockCDP(ctrl)
-	mockCDP.EXPECT().Initialized().Return(true).AnyTimes()
-	mockCDP.EXPECT().Send(mocks.METHOD_EVALUATE, gomock.Any()).DoAndReturn(
-		func(_ string, params map[string]interface{}) (interface{}, error) {
-			expr, _ := params["expression"].(string)
-			switch {
-			case strings.Contains(expr, `"id":"old"`):
-				mu.Lock()
-				pushed = append(pushed, "old")
-				mu.Unlock()
-				enteredOnce.Do(func() { close(enteredOldPush) })
-				<-releaseOldPush
-			case strings.Contains(expr, string(commands.CMD_DISPLAY_DEFAULT_PLAYLIST)):
-				assert.Contains(t, expr, `"onlyIfNoPlaylist":true`)
-				mu.Lock()
-				pushed = append(pushed, "default")
-				mu.Unlock()
-			default:
-				mu.Lock()
-				pushed = append(pushed, "other")
-				mu.Unlock()
-			}
-			return map[string]interface{}{"message": map[string]interface{}{"ok": true}}, nil
-		},
-	).AnyTimes()
-
-	scheduler := playlistschedule.New(context.Background(), mocks.CommandSender{CDP: mockCDP}, mockClock, func() *time.Location {
-		return time.UTC
-	}, zap.NewNop())
-	_ = scheduler.Prepare(&dp1.Playlist{
-		Playlist: dp1playlist.Playlist{
-			Title: "Daily",
-			Items: []dp1playlist.PlaylistItem{
-				{
-					ID:        "old",
-					Title:     "old",
-					Source:    "https://example.com/old.html",
-					DisplayAt: strPtr("2026-07-22T00:00:00Z"),
-				},
-			},
-		},
-	})
-	require.True(t, scheduler.HasCache())
-
-	go scheduler.RecomputeNow(context.Background())
-	<-enteredOldPush
-
-	spy := &narratorSpy{}
-	e := &executor{
-		logger:        zap.NewNop(),
-		setupNarrator: spy,
-		json:          wrapper.NewJSON(),
-		player:        mocks.CommandSender{CDP: mockCDP},
-	}
-	SetWithPlayerPush(e, scheduler.WithPlayerPush, zap.NewNop())
-
-	doneConnect := make(chan struct{})
-	go func() {
-		res, err := e.connect(context.Background(), []byte(`{"clientDevice":{"device_id":"phone-1","device_name":"Phone","platform":1},"primaryAddress":"192.168.1.50"}`))
-		require.NoError(t, err)
-		assert.Equal(t, CmdOK, res)
-		close(doneConnect)
-	}()
-
-	time.Sleep(50 * time.Millisecond)
-	mu.Lock()
-	assert.NotContains(t, pushed, "default", "claim-time fallback must wait for the in-flight scheduler push lock")
-	mu.Unlock()
-	close(releaseOldPush)
-
-	select {
-	case <-doneConnect:
-	case <-time.After(2 * time.Second):
-		t.Fatal("connect did not finish")
-	}
-
-	require.Eventually(t, func() bool {
-		mu.Lock()
-		defer mu.Unlock()
-		return slices.Contains(pushed, "default")
-	}, 2*time.Second, 10*time.Millisecond, "claim-time default is still sent as conditional player fallback")
-	assert.True(t, scheduler.HasCache())
-	mu.Lock()
-	defer mu.Unlock()
-	assert.Contains(t, pushed, "old", "existing displayAt schedule remains authoritative in this branch")
 }
 
 // TestMaybeShowClaimQROnOnline_NoTopicWithholds: without a relayer topic the

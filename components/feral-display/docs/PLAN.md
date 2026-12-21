@@ -4,7 +4,7 @@ Owner: Anh. Started 2026-11-17. Status: implementation in progress; not release 
 
 ## Current system and constraints
 
-The current player is a Next/React application driven by controld's CDP evaluations. It owns browser-storage playback and UI state. Controld also resolves and refreshes DP1, applies content policy, schedules item displayAt cohorts, owns encrypted external control, provisioning, pairing, cache capture, media-health observations, and series resolution. Watchdog owns process/device escalation. The supplied initial ffos-user checkout was older than develop; `evidence/baseline.json` records both revisions. Uncommitted ff-player changes remain untouched.
+When this record started, the player was a Next/React application driven by controld's CDP evaluations (that path is now deleted; controld sends typed operations over the native socket). It owns browser-storage playback and UI state. Controld also resolves and refreshes DP1, applies content policy, schedules item displayAt cohorts, owns encrypted external control, provisioning, pairing, cache capture, media-health observations, and series resolution. Watchdog owns process/device escalation. The supplied initial ffos-user checkout was older than develop; `evidence/baseline.json` records both revisions. Uncommitted ff-player changes remain untouched.
 
 Read the proposal and its complete discussion and prototype report (retained in evidence). The prototype's error-free navigation log is not visual validation of every work. No native replacement is established by that prototype.
 

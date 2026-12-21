@@ -14,7 +14,7 @@ Audit against revisions in `evidence/baseline.json`. This inventory is not an im
 | `clickAndDragGesture` | ffos-user/components/feral-controld/commands/types.go:195 | Native input state; preserved gesture adapter in controld | Go coordinator tests; FF1 controller-input.json and input-after-cutover.json. Installed normal-daemon cutover; see CUTOVER.md |
 | `closeMintPairingSession` | ffos-user/components/feral-controld/commands/types.go:244 | Controld/device service; preserved external contract, audit adapter dependency | Pending migration/behavior fixture |
 | `connect` | ff-player/src/models/cast_info.model.ts:12<br>ffos-user/components/feral-controld/commands/types.go:187 | Native host; redesigned typed operation preserving external adapter | Pending migration/behavior fixture |
-| `cursorUpdate` | ff-player/src/models/cast_info.model.ts:20 | Native host; redesigned typed operation preserving external adapter | Pending migration/behavior fixture |
+| `cursorUpdate` | ff-player/src/models/cast_info.model.ts:20 | Retired: no controller sends it (ff-app uses `dragGesture`/`tapGesture`); removed from the controld tier table | Not dispatched by the native adapter |
 | `ddcPanelControl` | ffos-user/components/feral-controld/commands/types.go:248 | Controld/device service; preserved external contract, audit adapter dependency | Pending migration/behavior fixture |
 | `ddcPanelStatus` | ffos-user/components/feral-controld/commands/types.go:250 | Controld/device service; preserved external contract, audit adapter dependency | Pending migration/behavior fixture |
 | `deviceMetrics` | ffos-user/components/feral-controld/commands/types.go:189<br>ffos-user/components/feral-controld/commands/types.go:197 | Controld/device service; preserved external contract, audit adapter dependency | Pending migration/behavior fixture |
@@ -41,11 +41,11 @@ Audit against revisions in `evidence/baseline.json`. This inventory is not an im
 | `mintPairingApprovalDecision` | ffos-user/components/feral-controld/commands/types.go:245 | Controld/device service; preserved external contract, audit adapter dependency | Pending migration/behavior fixture |
 | `mintPairingDisplay` | ff-player/src/services/cdp-handler/CDPRequestHandler.ts; ffos-user/components/feral-controld/mediahealth_wiring.go | Native host; redesigned typed operation preserving external adapter | Pending migration/behavior fixture |
 | `moveToArtwork` | ff-player/src/models/cast_info.model.ts:15 | Native host; redesigned typed operation preserving external adapter | Pending migration/behavior fixture |
-| `ping` | ff-player/src/services/cdp-handler/CDPRequestHandler.ts; ffos-user/components/feral-controld/mediahealth_wiring.go | Native host; redesigned typed operation preserving external adapter | Pending migration/behavior fixture |
+| `ping` | ff-player/src/services/cdp-handler/CDPRequestHandler.ts; ffos-user/components/feral-controld/mediahealth_wiring.go | Retired: liveness is the native socket hello/health; removed from the controld tier table | Not dispatched by the native adapter |
 | `playRecentlyPlayed` | ffos-user/components/feral-controld/commands/types.go:217 | Controld/device service; preserved external contract, audit adapter dependency | Native lookup plus existing policy/source admission tests; typed native cast transport active |
 | `reboot` | ffos-user/components/feral-controld/commands/types.go:200 | Controld/device service; preserved external contract, audit adapter dependency | Pending migration/behavior fixture |
 | `refreshArtwork` | ff-player/src/models/cast_info.model.ts:17<br>ffos-user/components/feral-controld/commands/types.go:212 | Host creates a fresh occurrence; removed global CDP cache purge/page navigation because control no longer lives in the document | Native controller and recovery tests; empty selection rejects `no_artwork` |
-| `refreshPlaylist` | ff-player/src/models/cast_info.model.ts:22 | Removed internal enum-only command: not handled by CanvasService; use explicit selection/source refresh | Pending migration/behavior fixture |
+| `refreshPlaylist` | ff-player/src/models/cast_info.model.ts:22 | Retired: ff-player never accepted it (CanvasService default); removed from the controld tier table | Not dispatched by the native adapter |
 | `resolveRecentlyPlayed` | ff-player/src/models/cast_info.model.ts:32<br>ffos-user/components/feral-controld/commands/types.go:220 | Native host; redesigned typed operation preserving external adapter | Internal history.resolve only; matching record ID validated; external resolver rejected |
 | `rotate` | ffos-user/components/feral-controld/commands/types.go:198 | Controld/device service; preserved external contract, audit adapter dependency | Pending migration/behavior fixture |
 | `runNetworkDiagnostics` | ffos-user/components/feral-controld/commands/types.go:258 | Controld/device service; preserved external contract, audit adapter dependency | Pending migration/behavior fixture |
@@ -59,7 +59,7 @@ Audit against revisions in `evidence/baseline.json`. This inventory is not an im
 | `setSleepMode` | ff-player/src/models/cast_info.model.ts:23<br>ffos-user/components/feral-controld/commands/types.go:224 | Native host; redesigned typed operation preserving external adapter | Pending migration/behavior fixture |
 | `setSleepSchedule` | ffos-user/components/feral-controld/commands/types.go:221 | Controld/device service; preserved external contract, audit adapter dependency | Pending migration/behavior fixture |
 | `setVolume` | ffos-user/components/feral-controld/commands/types.go:208 | Controld/device service; preserved external contract, audit adapter dependency | Pending migration/behavior fixture |
-| `setupDisplay` | ff-player/src/services/cdp-handler/CDPRequestHandler.ts; ffos-user/components/feral-controld/mediahealth_wiring.go | Native host; redesigned typed operation preserving external adapter | Pending migration/behavior fixture |
+| `setupDisplay` | ff-player/src/services/cdp-handler/CDPRequestHandler.ts; ffos-user/components/feral-controld/mediahealth_wiring.go | Replaced by the native `overlay.set` operation; removed from the controld tier table | Not dispatched by the native adapter |
 | `showPairingQRCode` | ffos-user/components/feral-controld/commands/types.go:188 | Controld/device service; preserved external contract, audit adapter dependency | Pending migration/behavior fixture |
 | `shutdown` | ffos-user/components/feral-controld/commands/types.go:199 | Controld/device service; preserved external contract, audit adapter dependency | Pending migration/behavior fixture |
 | `sleepNow` | ffos-user/components/feral-controld/commands/types.go:222 | Controld/device service; preserved external contract, audit adapter dependency | Pending migration/behavior fixture |
@@ -71,7 +71,7 @@ Audit against revisions in `evidence/baseline.json`. This inventory is not an im
 | `updateArtFraming` | ff-player/src/models/cast_info.model.ts:18 | Native host; redesigned typed operation preserving external adapter | Pending migration/behavior fixture |
 | `updateDefaultDuration` | ff-player/src/models/cast_info.model.ts:27 | Native host; redesigned typed operation preserving external adapter | Pending migration/behavior fixture |
 | `updateDisplaySettings` | ff-player/src/models/cast_info.model.ts:19 | Native host; typed saved defaults and occurrence-bound preview | Native controller tests and FF1 controller-controls.json; legacy per-side/token/autoplay flags remain unsupported |
-| `updateIndex` | ff-player/src/models/cast_info.model.ts:16 | Removed internal enum-only command: not handled by CanvasService; use explicit selection/source refresh | Pending migration/behavior fixture |
+| `updateIndex` | ff-player/src/models/cast_info.model.ts:16 | Retired: ff-player never accepted it (CanvasService default); removed from the controld tier table | Not dispatched by the native adapter |
 | `updateToLatestVersion` | ffos-user/components/feral-controld/commands/types.go:204 | Controld/device service; preserved external contract, audit adapter dependency | Pending migration/behavior fixture |
 | `uploadLogs` | ffos-user/components/feral-controld/commands/types.go:207 | Controld/device service; preserved external contract, audit adapter dependency | Pending migration/behavior fixture |
 | `wakeNow` | ffos-user/components/feral-controld/commands/types.go:223 | Controld/device service; preserved external contract, audit adapter dependency | Pending migration/behavior fixture |
@@ -129,7 +129,7 @@ Audit against revisions in `evidence/baseline.json`. This inventory is not an im
 | Reconnect after player failure | playerlink/reconcile.go, main.go | Runtime-instance replay of device intent; removed page-navigation recovery | FF1 controld restart retains exact occurrence; KILL/STOP restore playlist |
 | Watchdog events | feral-watchdog/player_health.go, thermal.go, systemd_service.go | Typed transient health levels; removed browser navigation | Host STOP recovery, thermal hold/release, race/policy tests |
 | Screenshot | screenshot/native.go, hub/control.go | Compositor capture; enrolled-device protection preserved | Native capture 607×1080; enrolled HTTP endpoint refuses with 403 |
-| Readiness and OOM | player-ready-check.sh, ffos earlyoom-hook.sh | Native command-loop readiness; native process accounting | Active target, startup contract tests; OOM names inspected |
+| Readiness and OOM | player-ready-check.sh, ffos earlyoom override.conf | Native command-loop readiness; earlyoom prefers native renderer names | Active target, startup contract tests; OOM names inspected |
 
 Device admission/signature checks remain in controld. No renderer may supply
 trusted annotations. Offline resource replay/onchfs and full portfolio acceptance

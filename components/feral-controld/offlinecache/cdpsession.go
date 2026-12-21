@@ -16,16 +16,11 @@ import (
 )
 
 // defaultSendTimeout bounds how long Send will wait for a reply beyond
-// whatever deadline the caller's ctx already carries. Several production
-// callers (replay's per-request goroutine in replay.go, playlist-
-// refresher's periodic SyncPlaylist call, main.go's CDP onConnect hook)
-// pass a long-lived daemon/background context with no deadline of its
-// own, so without an internal ceiling, a kiosk DevTools socket that
-// accepts the write but never replies (a nonresponsive/wedged target)
-// would wedge Send, and therefore its caller, forever. Unlike
-// cdp.CDP.Send (which serializes one write+read at a time behind a
-// single mutex and can safely poison the whole connection via
-// socket-level read/write deadlines), cdpSession multiplexes many
+// whatever deadline the caller's ctx already carries. A caller may pass a
+// long-lived background context with no deadline of its own, so without
+// an internal ceiling, a capture Chromium DevTools socket that accepts
+// the write but never replies (a nonresponsive/wedged target) would wedge
+// Send, and therefore its caller, forever. cdpSession multiplexes many
 // concurrent in-flight calls over one connection keyed by request ID,
 // so the reply-wait bound must be per-call via context rather than a
 // shared socket read deadline — setting one here would spuriously fail
@@ -33,7 +28,7 @@ import (
 // just the stuck one. (This does not rule out a socket WRITE deadline:
 // Send below also sets one immediately before its own WriteMessage
 // call, which is safe precisely because writes are already fully
-// serialized by writeMu — see that call site's doc.) 15s mirrors cdp.go's sendRequestTimeout:
+// serialized by writeMu — see that call site's doc.) 15s is
 // generous relative to real CDP replies (these answer in milliseconds)
 // so it only fires on a genuinely dead/nonresponsive target.
 const defaultSendTimeout = 15 * time.Second
@@ -41,26 +36,23 @@ const defaultSendTimeout = 15 * time.Second
 // CDPSession is a minimal event-driven Chrome DevTools Protocol client: it
 // supports both blocking request/response calls AND delivery of unsolicited
 // events (Network.*, Fetch.*, Target.*) to registered handlers via a
-// background read pump. The daemon's existing synchronous client
-// (components/feral-controld/cdp) cannot receive events at all — see its
-// mutex-held, one-write-then-one-read Send — which is why offline
-// capture/replay, both driven primarily by CDP events rather than RPC
-// replies, need this separate session type. It intentionally does not
-// reuse cdp.CDP's reconnect supervisor: capture/replay sessions are
-// short-lived (one per download job, one per displayed cached item) and
-// own their own dial/teardown lifecycle in downloader.go/replay.go.
+// background read pump. It drives only controld's own headless capture
+// browser (offline capture and the L1 media-health render), never the
+// player: capture is driven primarily by CDP events rather than RPC
+// replies. Sessions are short-lived (one per capture or render) and their
+// callers own the dial/teardown lifecycle (downloader.go, capture.go,
+// mediahealth_renderer.go).
 //
 // Flat-mode multi-target: one dialed connection can carry several CDP
 // targets (the directly-connected top-level page PLUS any child targets
-// auto-attached via Target.setAutoAttach{flatten:true} — e.g. a kiosk
+// auto-attached via Target.setAutoAttach{flatten:true} — e.g. a captured
 // page's cross-origin, out-of-process iframes). Every such child target
 // has its own opaque CDP sessionId; the top-level target this connection
 // was dialed against is addressed with the empty sessionId. ForSession
 // returns a view scoped to one target's sessionId so callers can Send
 // commands to, and On-subscribe to events from, exactly that target —
-// see kiosktargets.go for the attach/detach lifecycle that drives it.
-//
-//go:generate mockgen -source=cdpsession.go -destination=../mocks/offlinecache_cdpsession.go -package=mocks -mock_names=CDPSession=MockCDPSession
+// see capture.go's enableGuardedAutoAttach for the attach lifecycle that
+// drives it.
 type CDPSession interface {
 	// Send issues a CDP command against this session's target and blocks
 	// for its matching response, or until ctx is done or the session
@@ -107,9 +99,7 @@ type CDPSession interface {
 // connection.
 var ErrCDPTransport = errors.New("offline cache: cdp session transport failure")
 
-// cdpRemoteError is a CDP JSON-RPC error reply (distinct from
-// cdp.RemoteError in the synchronous client since the wire shapes are
-// intentionally decoupled between the two clients).
+// cdpRemoteError is a CDP JSON-RPC error reply.
 type cdpRemoteError struct {
 	Code    int    `json:"code"`
 	Message string `json:"message"`
@@ -142,16 +132,16 @@ type cdpSession struct {
 
 	// sendTimeout is defaultSendTimeout in production; overridable only
 	// by newCDPSessionWithTimeout (test-only) to exercise the
-	// wedged-target path deterministically and fast, mirroring
-	// cdp.go's cdp.sendTimeout field/send_wedge_test.go convention.
+	// wedged-target path deterministically and fast.
 	sendTimeout time.Duration
 
 	nextID int64 // atomic, next outbound request id
 
 	// writeMu serializes conn.WriteMessage calls. gorilla/websocket's
 	// Conn is not safe for concurrent writes from multiple goroutines
-	// (only Close/WriteControl are); replay.go deliberately spawns one
-	// goroutine per Fetch.requestPaused event (see its On doc), so
+	// (only Close/WriteControl are); the capture source guard hands each
+	// Fetch.requestPaused event to its own goroutine (see capture.go's
+	// "Handler discipline" doc), so
 	// multiple in-flight Sends racing on the same session's write side
 	// is an expected, not a rare, occurrence and must be serialized here
 	// rather than left to the caller.
@@ -172,11 +162,8 @@ type cdpSession struct {
 }
 
 // NewCDPSession wraps an already-dialed CDP websocket connection and starts
-// its background read pump immediately. Callers own dialing: capture dials
-// the headless downloader's target (downloader.go), replay dials the kiosk
-// page target (replay.go) — the discovery/target-selection logic differs
-// enough between the two that sharing a dialer here would not simplify
-// either caller.
+// its background read pump immediately. Callers own dialing (see
+// DialPageSession in dial.go).
 func NewCDPSession(conn wrapper.WebSocketConn, jsonWrapper wrapper.JSON, logger *zap.Logger) CDPSession {
 	return newCDPSessionWithTimeout(conn, jsonWrapper, logger, defaultSendTimeout)
 }
@@ -374,11 +361,10 @@ func (s *cdpSession) Close() error {
 
 // flatSession is a CDPSession view scoped to one flat-mode child target,
 // sharing the parent connection's read pump, write serialization, and
-// pending-call machinery. It exists so replay.go can keep threading a
-// single CDPSession per intercepted target (one per attached iframe)
-// through its per-request fulfill/continue/fail helpers unchanged — each
-// target just gets its own flatSession whose Send/On carry that target's
-// sessionId automatically.
+// pending-call machinery. It lets a caller thread a single CDPSession per
+// attached child target (one per iframe or worker) through its per-request
+// helpers unchanged — each target just gets its own flatSession whose
+// Send/On carry that target's sessionId automatically.
 type flatSession struct {
 	parent    *cdpSession
 	sessionID string

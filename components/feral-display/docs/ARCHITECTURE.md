@@ -113,14 +113,12 @@ occurrence retains its own playlist metadata while its replacement loads. If it
 fails, it is retired and reported separately without charging the incoming
 selection's recovery budget. Status/history use occurrence identity, not URL.
 
-Status polling and setup narration now use the native socket. The host implements
-durable source refresh; its external refresher adapter is still pending. Normal
-command routing, mint pairing, session recovery, screenshots, offline replay and
-watchdog/session activation remain incomplete. The old runtime is intentionally
-retained for rollback/testing until those paths are verified together. This is a
-development migration boundary, not permanent dual ownership or an implicit CDP
-fallback. Full-image activation, release declarations and promotion instructions
-must land in the owning FFOS repositories before rollout.
+Controld reaches the host only through this socket: command routing, playlist
+refresh, sleep, input, status, pairing and setup overlays are typed operations
+(`playercontrol.Native`, `playerlink`), and watchdog probes the same socket for
+health. Controld's CDP client, page session, kiosk Fetch replay and static
+server are deleted; there is no CDP fallback. Returning to the web player means
+installing an older FFOS image.
 
 The offline design and the legacy response-metadata gaps are recorded in
 OFFLINE.md. Existing cache coverage must not be advertised as native offline

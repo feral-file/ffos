@@ -80,7 +80,6 @@ type testSetup struct {
 	mockRelayer      *mocks.MockRelayer
 	mockDBus         *mocks.MockDBus
 	mockMediator     *mocks.MockMediator
-	mockOOMRecoverer *mocks.MockOOMRecoverer
 	mockExecutor     *mocks.MockExecutor
 	mockDeviceStatus *mocks.MockDeviceStatus
 	mockStatusPoller *mocks.MockStatusPoller
@@ -117,7 +116,6 @@ func setup(t *testing.T) *testSetup {
 		mockRelayer:      mocks.NewMockRelayer(ctrl),
 		mockDBus:         mocks.NewMockDBus(ctrl),
 		mockMediator:     mocks.NewMockMediator(ctrl),
-		mockOOMRecoverer: mocks.NewMockOOMRecoverer(ctrl),
 		mockExecutor:     mocks.NewMockExecutor(ctrl),
 		mockDeviceStatus: mocks.NewMockDeviceStatus(ctrl),
 		mockStatusPoller: mocks.NewMockStatusPoller(ctrl),
@@ -165,7 +163,6 @@ func setup(t *testing.T) *testSetup {
 		ts.mockStatusPoller,
 		ts.mockWatchdog,
 		ts.mockMediator,
-		ts.mockOOMRecoverer,
 		ts.mockExecutor,
 		ts.mockRefresher,
 		nil,
@@ -227,7 +224,7 @@ func TestApp_Run_Success(t *testing.T) {
 					Return(state.ClaimInfo{TopicID: "test-topic-123", TopicReady: true}).
 					AnyTimes()
 
-				// CDP now connects in the background and never gates startup: run() calls
+				// The player connects in the background and never gates startup: run() calls
 				// Start (fire-and-forget) and Close on shutdown.
 				// Mock Watchdog start and stop
 				ts.mockWatchdog.EXPECT().Start(gomock.Any())
@@ -522,7 +519,7 @@ func TestApp_Run_Success(t *testing.T) {
 					Return(state.ClaimInfo{TopicID: "", TopicReady: false}).
 					AnyTimes()
 
-				// CDP now connects in the background and never gates startup: run() calls
+				// The player connects in the background and never gates startup: run() calls
 				// Start (fire-and-forget) and Close on shutdown.
 				// Mock Watchdog start and stop
 				ts.mockWatchdog.EXPECT().Start(gomock.Any())
@@ -592,7 +589,7 @@ func expectSuccessfulRunWithoutRelayer(ts *testSetup) {
 		Return(state.ClaimInfo{TopicID: "", TopicReady: false}).
 		AnyTimes()
 
-	// CDP now connects in the background and never gates startup: run() calls
+	// The player connects in the background and never gates startup: run() calls
 	// Start (fire-and-forget) and Close on shutdown.
 	// Mock Watchdog start and stop
 	ts.mockWatchdog.EXPECT().Start(gomock.Any())
@@ -691,19 +688,6 @@ func TestApp_Run_StartsAndStopsOfflineCacheWhenEnabled(t *testing.T) {
 	assert.NoError(t, err)
 }
 
-// TestApp_Run_OnConnectAttachesOfflineCacheReplay pins the INLINE half of
-// the reconnect resync: AttachOnReconnect must run straight off the CDP
-// connect callback, because it arms Fetch interception on offlinecache's own
-// socket and needs no page JS.
-//
-// Its companion half — re-applying the item scope, which does need a hydrated
-// page — is deliberately NOT here: it is the "replay-scope-resync"
-// reconciler, covered by TestReplayScopeResyncReconciler. Asserting
-// PlaylistRefresher.ForceRefresh on this callback is what the old version of
-// this test did, and it pinned a resync that could not actually work at this
-// point in the lifecycle (the status fetch it depends on evaluates
-// window.handleCDPRequest against a document that has not hydrated yet).
-
 func TestReplayScopeResyncReconciler(t *testing.T) {
 	ctrl := gomock.NewController(t)
 	defer ctrl.Finish()
@@ -716,8 +700,8 @@ func TestReplayScopeResyncReconciler(t *testing.T) {
 
 // TestStatusForceRefreshReconciler covers the status poller half of what this
 // branch's merge moved OFF the connect callback (it is develop's reconciler
-// now). Deleting the inline call removed the repo's only assertion that a CDP
-// connect force-refreshes status, so without this the regression would be
+// now). Deleting the inline call removed the repo's only assertion that a new
+// player generation force-refreshes status, so without this the regression would be
 // uncovered on both sides of the move.
 //
 // Setup narration instead observes native host snapshots; its reconnect
@@ -847,7 +831,7 @@ func TestApp_Run_Errors(t *testing.T) {
 					Return(state.ClaimInfo{TopicID: "", TopicReady: false}).
 					AnyTimes()
 
-				// CDP connects in the background; run() reaches Start + Close here.
+				// the player becomes ready in the background; run() reaches Start + Close here.
 				// Mock Watchdog start and stop
 				ts.mockWatchdog.EXPECT().Start(gomock.Any())
 				ts.mockWatchdog.EXPECT().Stop()
@@ -912,7 +896,7 @@ func TestApp_Run_Errors(t *testing.T) {
 					Return(state.ClaimInfo{TopicID: "", TopicReady: false}).
 					AnyTimes()
 
-				// CDP connects in the background; run() reaches Start + Close here.
+				// the player becomes ready in the background; run() reaches Start + Close here.
 				// Mock Watchdog start and stop
 				ts.mockWatchdog.EXPECT().Start(gomock.Any())
 				ts.mockWatchdog.EXPECT().Stop()
@@ -1076,17 +1060,11 @@ func TestInitializeApp(t *testing.T) {
 		logger,
 		"wss://test.relay.com",
 		"test-api-key",
-		"",
-		"test-log-key",
-		"test",
-		1,
 		nil,
 		nil,
 		// Gateway User-Agent config: absent, which is the fielded default
 		// and resolves to ENABLED — so this also asserts the wiring builds
-		// its interceptor with no config present. Constructing it performs
-		// no I/O; it dials only from AttachOnReconnect, which this test
-		// never reaches.
+		// with no config present.
 		nil,
 		// Netlog config: disabled so the wiring test never touches the real
 		// ring directory (buildNetlogRecorder would otherwise attempt
@@ -1129,7 +1107,6 @@ func TestInitializeApp(t *testing.T) {
 	assert.NotNil(t, app.Relayer)
 	assert.NotNil(t, app.DBus)
 	assert.NotNil(t, app.Mediator)
-	assert.NotNil(t, app.OOMRecoverer)
 	assert.NotNil(t, app.Executor)
 	assert.NotNil(t, app.DeviceStatus)
 	assert.NotNil(t, app.StatusPoller)
@@ -1164,10 +1141,6 @@ func TestInitializeApp_OfflineCacheEnabled(t *testing.T) {
 		logger,
 		"wss://test.relay.com",
 		"test-api-key",
-		"",
-		"test-log-key",
-		"test",
-		1,
 		nil,
 		&config.OfflineCacheConfig{Enabled: true, RootDir: t.TempDir()},
 		nil,
@@ -1195,7 +1168,6 @@ func TestInitializeTestApp(t *testing.T) {
 	mockRelayer := mocks.NewMockRelayer(ctrl)
 	mockDBus := mocks.NewMockDBus(ctrl)
 	mockMediator := mocks.NewMockMediator(ctrl)
-	mockOOMRecoverer := mocks.NewMockOOMRecoverer(ctrl)
 	mockExecutor := mocks.NewMockExecutor(ctrl)
 	mockDeviceStatus := mocks.NewMockDeviceStatus(ctrl)
 	mockStatusPoller := mocks.NewMockStatusPoller(ctrl)
@@ -1234,7 +1206,6 @@ func TestInitializeTestApp(t *testing.T) {
 		mockStatusPoller,
 		mockWatchdog,
 		mockMediator,
-		mockOOMRecoverer,
 		mockExecutor,
 		mockRefresher,
 		nil,
@@ -1247,7 +1218,6 @@ func TestInitializeTestApp(t *testing.T) {
 	assert.Equal(t, mockRelayer, app.Relayer)
 	assert.Equal(t, mockDBus, app.DBus)
 	assert.Equal(t, mockMediator, app.Mediator)
-	assert.Equal(t, mockOOMRecoverer, app.OOMRecoverer)
 	assert.Equal(t, mockExecutor, app.Executor)
 	assert.Equal(t, mockDeviceStatus, app.DeviceStatus)
 	assert.Equal(t, mockStatusPoller, app.StatusPoller)
@@ -1345,8 +1315,8 @@ func TestApp_Run_StartupOrdering(t *testing.T) {
 }
 
 // An explicit "enabled": false is the documented off switch, and it must
-// actually leave the interceptor unbuilt — otherwise the daemon still opens
-// a CDP session and arms Fetch on a device whose operator disabled it.
+// actually leave the gateway User-Agent policy unbuilt on a device whose
+// operator disabled it.
 func TestInitializeAppGatewayUserAgentDisabled(t *testing.T) {
 	logger := zaptest.NewLogger(t)
 	disabled := false
@@ -1355,10 +1325,6 @@ func TestInitializeAppGatewayUserAgentDisabled(t *testing.T) {
 		logger,
 		"wss://test.relay.com",
 		"test-api-key",
-		"",
-		"test-log-key",
-		"test",
-		1,
 		nil,
 		nil,
 		&config.GatewayUserAgentConfig{Enabled: &disabled},
@@ -1387,10 +1353,6 @@ func TestInitializeAppGatewayUserAgentInvalidHostsDegrades(t *testing.T) {
 		logger,
 		"wss://test.relay.com",
 		"test-api-key",
-		"",
-		"test-log-key",
-		"test",
-		1,
 		nil,
 		nil,
 		&config.GatewayUserAgentConfig{Hosts: []string{"https://"}},
@@ -1422,10 +1384,6 @@ func TestInitializeAppGatewayUserAgentKeepsUsableHosts(t *testing.T) {
 		logger,
 		"wss://test.relay.com",
 		"test-api-key",
-		"",
-		"test-log-key",
-		"test",
-		1,
 		nil,
 		nil,
 		&config.GatewayUserAgentConfig{
@@ -1458,7 +1416,7 @@ type fakePolicyRefresher struct{ forced int }
 func (f *fakePolicyRefresher) ForceRefresh() { f.forced++ }
 
 // The refresher does not wait for the policy reconciler — it sends as soon as
-// CDP reports initialized — so a restarted player can render a refresh under
+// the player reports ready — so a restarted player can render a refresh under
 // ITS defaults before the owner's policy lands, with nothing re-sending
 // afterwards. After a successful sync the current playlist is re-sent, but ONLY
 // when the policy differs from the defaults the player already has: an

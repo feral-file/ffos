@@ -12,7 +12,6 @@ State: `/home/feralfile/.state/player/state.sqlite`.
 Socket: `/run/user/1000/ff-player/player.sock`.
 `chromium-kiosk.service` now launches Cage and the native host, preserving its
 name for watchdog/sudoers. Controld/watchdog are independent of renderer health.
-`chromium-ready.target` observes the native socket, not CDP.
 
 Run normal FF-CLI from Anh's ff1-cli checkout (enrolled alias `office`):
 
@@ -33,9 +32,8 @@ profile files remain untouched. Rollback over authorized SSH:
 That directory contains system.tar, legacy-export.json and hashes. Rollback
 restores original binaries/session, starts the old services and retains native
 state for diagnosis. It does not silently back-port new native preferences or
-history. Old server/CDP readiness paths are rollback-only; remove them after
-portfolio/offline/upgrade acceptance moves rollback to the previous FFOS image.
-No normal playback code depends on them. Leave the display on for Anh's tests.
+history. The old server and CDP readiness paths have since been deleted from
+controld; rollback is now the previous FFOS image. Leave the display on for Anh's tests.
 
 ## Historical preview evidence (superseded deployment)
 

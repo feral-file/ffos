@@ -110,8 +110,8 @@ type Resource struct {
 	// convention capture and replay both share).
 	//
 	// Method (not just URL) is part of this resource's identity —
-	// resourceKey combines both into the map key both capture.go's
-	// tracker and replay.go's replayer index by. Without it, an XHR/
+	// resourceKey combines both into the map key capture.go's
+	// tracker indexes by. Without it, an XHR/
 	// fetch() CORS preflight (OPTIONS) and its paired actual request
 	// (POST/PUT/...) to the identical URL would collide on a single
 	// map entry, and a captured GET response could later be replayed
@@ -148,8 +148,8 @@ func (r Resource) EffectiveMethod() string {
 	return r.Method
 }
 
-// resourceKey is the identity capture.go's tracker and replay.go's
-// replayer both index resources by: method+URL, never URL alone (see
+// resourceKey is the identity capture.go's tracker indexes resources
+// by: method+URL, never URL alone (see
 // Resource.Method's doc for the collision/mis-replay this closes).
 // Normalizing the empty method to GET here, in one place, is what lets
 // every pre-existing GET-only Resource (on disk or in a test fixture that
@@ -401,8 +401,8 @@ type ItemRecord struct {
 }
 
 // ResourceByURL returns the captured resource for url, if any. Method-
-// oblivious (unlike resourceKey, which capture.go/replay.go actually
-// index by): if url was captured under more than one method, this
+// oblivious (unlike resourceKey, which capture.go actually
+// indexes by): if url was captured under more than one method, this
 // returns whichever one appears first in Resources. Test-only helper
 // today — production replay/capture matching always goes through
 // resourceKey instead, precisely because that ambiguity would be a

@@ -181,7 +181,7 @@ type service struct {
 	joiner         brokerJoiner
 	sessionCreator sessionCreator
 	relayer        relayer.Relayer
-	cdp            playercontrol.Sender
+	player         playercontrol.Sender
 	json           wrapper.JSON
 	logger         *zap.Logger
 
@@ -549,7 +549,7 @@ type activePairing struct {
 	// overridden is set (under s.mu) by endOverridden the moment a newer
 	// overlay replaces this pairing's code — even while its own start is
 	// still waiting on the painter (showPairingCode's result.Wait can block
-	// up to the CDP send timeout, and the decision that it lost the screen
+	// up to the player send deadline, and the decision that it lost the screen
 	// commits well before that returns). s.active == this pairing is not yet
 	// true at that point — publishUnlessCanceled only sets it after
 	// showPairingCode returns — so endOverridden has to record the override
@@ -651,7 +651,7 @@ type approvalRPCError struct {
 func New(
 	opts Options,
 	relayerClient relayer.Relayer,
-	cdpClient playercontrol.Sender,
+	player playercontrol.Sender,
 	httpClient wrapper.HTTPClient,
 	relayerAPIKey string,
 	json wrapper.JSON,
@@ -659,7 +659,7 @@ func New(
 ) Service {
 	brokerHTTPClient := &http.Client{Timeout: wrapper.HTTPClientTimeout}
 	brokerClient := minter.NewClient(brokerHTTPClient)
-	svc := newService(opts, realBrokerStarter{client: brokerClient}, NewRelayerSessionCreator(opts.RelayerBaseURL, relayerAPIKey, httpClient, json), relayerClient, cdpClient, json, logger).(*service)
+	svc := newService(opts, realBrokerStarter{client: brokerClient}, NewRelayerSessionCreator(opts.RelayerBaseURL, relayerAPIKey, httpClient, json), relayerClient, player, json, logger).(*service)
 	svc.joiner = realBrokerJoiner{client: brokerClient}
 	return svc
 }
@@ -669,7 +669,7 @@ func newService(
 	broker brokerStarter,
 	sessionCreator sessionCreator,
 	relayerClient relayer.Relayer,
-	cdpClient playercontrol.Sender,
+	player playercontrol.Sender,
 	json wrapper.JSON,
 	logger *zap.Logger,
 ) Service {
@@ -681,7 +681,7 @@ func newService(
 		broker:         broker,
 		sessionCreator: sessionCreator,
 		relayer:        relayerClient,
-		cdp:            cdpClient,
+		player:         player,
 		json:           json,
 		logger:         logger,
 		pending:        make(map[string]*pendingApproval),
@@ -1525,7 +1525,7 @@ func (s *service) waitForBrowserAndApproval(ctx context.Context, active *activeP
 		// Automatic show could race it and find this session's own, already-dead
 		// overlay still "current" — rejected as if something else legitimately
 		// owned the screen, with no retry (round 2 review, F-race). hideSession's
-		// own work is a fast, in-memory decision; only the resulting CDP clear is
+		// own work is a fast, in-memory decision; only the resulting overlay clear is
 		// queued on the controller's worker, so this costs nothing to make
 		// synchronous — matching the other two call sites in this file that
 		// already pair clearActive with a synchronous hideSession.
@@ -2857,13 +2857,13 @@ func (p mintPainter) Show(ctx context.Context, o overlay.Overlay) error {
 	switch o.Kind {
 	case KindPairingCode:
 		code, _ := o.Payload.(string)
-		err = qrdisplay.ShowPairingCode(ctx, p.s.cdp, code)
+		err = qrdisplay.ShowPairingCode(ctx, p.s.player, code)
 	case KindRequestReceived:
 		name, _ := o.Payload.(string)
-		err = qrdisplay.ShowRequestReceived(ctx, p.s.cdp, name)
+		err = qrdisplay.ShowRequestReceived(ctx, p.s.player, name)
 	case KindCreatingToken:
 		name, _ := o.Payload.(string)
-		err = qrdisplay.ShowCreatingToken(ctx, p.s.cdp, name)
+		err = qrdisplay.ShowCreatingToken(ctx, p.s.player, name)
 	default:
 		err = overlay.ErrUnknownKind
 	}
@@ -2874,7 +2874,7 @@ func (p mintPainter) Show(ctx context.Context, o overlay.Overlay) error {
 }
 
 func (p mintPainter) Hide(ctx context.Context, _ overlay.Overlay) error {
-	if err := qrdisplay.ShowDefaultDisplay(ctx, p.s.cdp); err != nil {
+	if err := qrdisplay.ShowDefaultDisplay(ctx, p.s.player); err != nil {
 		p.s.logger.Warn("Failed to clear mint pairing overlay", zap.Error(err))
 		return err
 	}
@@ -2935,7 +2935,7 @@ func (s *service) endOverridden(active *activePairing, by overlay.Overlay) {
 }
 
 // showMint decides active owns o, queues it for delivery, then waits for that
-// specific delivery's own outcome — this call can still report a genuine CDP
+// specific delivery's own outcome — this call can still report a genuine player
 // failure to its caller, exactly as it did before the shared controller
 // existed (three tests hold the start command to that). The wait blocks only
 // this goroutine: the decision was already made and its lock released before
@@ -3006,7 +3006,7 @@ var errOverlayOccupied = errors.New("mint pairing display skipped: another overl
 // non-fault outcomes (errOverlayOccupied, errSessionEnded) rather than a
 // genuine delivery failure. Collapsed into one check (round 3 review, F2,
 // option b): no caller currently needs to act differently on the two, only to
-// avoid logging either as a Warn-level fault the way a real CDP failure would be.
+// avoid logging either as a Warn-level fault the way a real player failure would be.
 func isBenignRejection(err error) bool {
 	return errors.Is(err, errOverlayOccupied) || errors.Is(err, errSessionEnded)
 }

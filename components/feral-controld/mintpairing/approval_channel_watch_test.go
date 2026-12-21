@@ -40,7 +40,7 @@ func startPendingApproval(t *testing.T, ch *fakeBrokerChannel, sessions *countin
 		},
 		&fakeBrokerStarter{channel: ch},
 		sessions,
-		relayerClient, mocks.CommandSender{CDP: &fakeCDP{}},
+		relayerClient, mocks.CommandSender{Player: &fakePlayer{}},
 		wrapper.NewJSON(),
 		zap.NewNop(),
 	).(*service)
@@ -255,7 +255,7 @@ func (c *cancelledGonePollChannel) PollMintRequest(ctx context.Context, _ int64)
 }
 
 func TestApprovalWait_GoneAnswerRacingStopIsKept(t *testing.T) {
-	s := newService(Options{Enabled: true, ChannelWatchInterval: time.Millisecond}, nil, nil, nil, mocks.CommandSender{CDP: nil}, wrapper.NewJSON(), zap.NewNop()).(*service)
+	s := newService(Options{Enabled: true, ChannelWatchInterval: time.Millisecond}, nil, nil, nil, mocks.CommandSender{Player: nil}, wrapper.NewJSON(), zap.NewNop()).(*service)
 	ch := &cancelledGonePollChannel{fakeBrokerChannel: &fakeBrokerChannel{}, polling: make(chan struct{})}
 
 	watch := s.watchChannelWhileApproving(context.Background(), ch, 0)
@@ -281,7 +281,7 @@ func goneApprovalFixture(t *testing.T) (*service, *pendingApproval, *fakeRelayer
 	sessions := &countingSessionCreator{created: make(chan struct{}, 1)}
 	s := newService(
 		Options{Enabled: true, ApprovalTimeout: time.Minute, PollInterval: time.Millisecond},
-		nil, sessions, relayerClient, mocks.CommandSender{CDP: nil}, wrapper.NewJSON(), zap.NewNop(),
+		nil, sessions, relayerClient, mocks.CommandSender{Player: nil}, wrapper.NewJSON(), zap.NewNop(),
 	).(*service)
 	pending := &pendingApproval{
 		approvalRequestID: "mpa_1",

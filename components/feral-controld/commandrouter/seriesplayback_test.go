@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"path/filepath"
-	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -132,13 +131,10 @@ func TestCommandHandler_SetSeriesPlayback_RejectsAnUnrecognizedMode(t *testing.T
 	assert.Equal(t, "invalidRequest", m["error"])
 }
 
-// castedItems digs every playlist item out of the CDP expression the
-// handler sent, which has the shape window.handleCDPRequest(<command JSON>).
-func castedItems(t *testing.T, expression string) []map[string]interface{} {
+// castedItems digs every playlist item out of the command JSON the handler
+// sent the player.
+func castedItems(t *testing.T, sentJSON string) []map[string]interface{} {
 	t.Helper()
-	const prefix = "window.handleCDPRequest("
-	require.True(t, strings.HasPrefix(expression, prefix), "unexpected CDP expression: %s", expression)
-	require.True(t, strings.HasSuffix(expression, ")"), "unexpected CDP expression: %s", expression)
 
 	var payload struct {
 		Request struct {
@@ -147,7 +143,7 @@ func castedItems(t *testing.T, expression string) []map[string]interface{} {
 			} `json:"dp1_call"`
 		} `json:"request"`
 	}
-	require.NoError(t, json.Unmarshal([]byte(strings.TrimSuffix(strings.TrimPrefix(expression, prefix), ")")), &payload))
+	require.NoError(t, json.Unmarshal([]byte(sentJSON), &payload))
 	return payload.Request.DP1Call.Items
 }
 
@@ -261,11 +257,11 @@ func TestCommandHandler_SetSeriesPlayback_RecastToRandomPushesTheChosenPickToThe
 	defer ctrl.Finish()
 
 	mockExecutor := newRoutableExecutor(ctrl)
-	mockCDP := mocks.NewMockCDP(ctrl)
+	mockPlayer := mocks.NewMockPlayer(ctrl)
 	mockDP1 := mocks.NewMockDP1(ctrl)
 	mockStatusPoller := mocks.NewMockStatusPoller(ctrl)
 	logger := zaptest.NewLogger(t)
-	handler := commandrouter.New(mockExecutor, mocks.CommandSender{CDP: mockCDP}, mockDP1, mockStatusPoller, nil, nil, nil, nil, wrapper.NewJSON(), logger)
+	handler := commandrouter.New(mockExecutor, mocks.CommandSender{Player: mockPlayer}, mockDP1, mockStatusPoller, nil, nil, nil, nil, wrapper.NewJSON(), logger)
 	commandrouter.SetSeriesPlayback(handler, newSeriesPlaybackStore(t), logger)
 
 	var recorded []dp1.RandomGroupPick
@@ -302,12 +298,11 @@ func TestCommandHandler_SetSeriesPlayback_RecastToRandomPushesTheChosenPickToThe
 		}).
 		AnyTimes()
 
-	var expressions []string
-	mockCDP.EXPECT().
-		Send(mocks.METHOD_EVALUATE, gomock.Any()).
-		DoAndReturn(func(_ string, params map[string]interface{}) (interface{}, error) {
-			expr, _ := params["expression"].(string)
-			expressions = append(expressions, expr)
+	var sentJSONs []string
+	mockPlayer.EXPECT().
+		Send(gomock.Any()).
+		DoAndReturn(func(payload string) (interface{}, error) {
+			sentJSONs = append(sentJSONs, payload)
 			return playerOkResponse(), nil
 		}).
 		Times(2)
@@ -331,7 +326,7 @@ func TestCommandHandler_SetSeriesPlayback_RecastToRandomPushesTheChosenPickToThe
 		Arguments: map[string]interface{}{"dp1_call": playlistMap},
 	})
 	require.NoError(t, err)
-	require.Len(t, expressions, 1)
+	require.Len(t, sentJSONs, 1)
 	assert.Empty(t, recorded, "no device override yet: the default (full) mode makes no random choice to push")
 
 	result, err := handler.Process(context.Background(), commands.Command{
@@ -340,9 +335,9 @@ func TestCommandHandler_SetSeriesPlayback_RecastToRandomPushesTheChosenPickToThe
 	})
 	require.NoError(t, err)
 	assert.Equal(t, true, result.(map[string]interface{})["ok"])
-	require.Len(t, expressions, 2, "setSeriesPlayback must re-display the currently displayed series")
+	require.Len(t, sentJSONs, 2, "setSeriesPlayback must re-display the currently displayed series")
 
-	narrowed := castedItems(t, expressions[1])
+	narrowed := castedItems(t, sentJSONs[1])
 	require.Len(t, narrowed, 1, "random narrows a distinct-editions group to one picked edition")
 
 	require.Len(t, recorded, 1, "recastForMode's own re-narrow must push the pick it just made")
@@ -361,11 +356,11 @@ func TestCommandHandler_DisplayPlaylist_PushesTheAcceptedRandomPickOnTheInitialC
 	defer ctrl.Finish()
 
 	mockExecutor := newRoutableExecutor(ctrl)
-	mockCDP := mocks.NewMockCDP(ctrl)
+	mockPlayer := mocks.NewMockPlayer(ctrl)
 	mockDP1 := mocks.NewMockDP1(ctrl)
 	mockStatusPoller := mocks.NewMockStatusPoller(ctrl)
 	logger := zaptest.NewLogger(t)
-	handler := commandrouter.New(mockExecutor, mocks.CommandSender{CDP: mockCDP}, mockDP1, mockStatusPoller, nil, nil, nil, nil, wrapper.NewJSON(), logger)
+	handler := commandrouter.New(mockExecutor, mocks.CommandSender{Player: mockPlayer}, mockDP1, mockStatusPoller, nil, nil, nil, nil, wrapper.NewJSON(), logger)
 	commandrouter.SetSeriesPlayback(handler, newSeriesPlaybackStore(t), logger)
 
 	var recorded []dp1.RandomGroupPick
@@ -396,11 +391,11 @@ func TestCommandHandler_DisplayPlaylist_PushesTheAcceptedRandomPickOnTheInitialC
 		Return(plan).
 		Times(1)
 
-	var expression string
-	mockCDP.EXPECT().
-		Send(mocks.METHOD_EVALUATE, gomock.Any()).
-		DoAndReturn(func(_ string, params map[string]interface{}) (interface{}, error) {
-			expression, _ = params["expression"].(string)
+	var sentJSON string
+	mockPlayer.EXPECT().
+		Send(gomock.Any()).
+		DoAndReturn(func(payload string) (interface{}, error) {
+			sentJSON = payload
 			return playerOkResponse(), nil
 		}).
 		Times(1)
@@ -425,7 +420,7 @@ func TestCommandHandler_DisplayPlaylist_PushesTheAcceptedRandomPickOnTheInitialC
 	})
 	require.NoError(t, err)
 
-	narrowed := castedItems(t, expression)
+	narrowed := castedItems(t, sentJSON)
 	require.Len(t, narrowed, 1, "random narrows a distinct-editions group to one picked edition")
 
 	require.Len(t, recorded, 1, "the initial display request's own accepted pick must be pushed")
@@ -448,11 +443,11 @@ func TestCommandHandler_SetSeriesPlayback_RecastOfAPlaylistURLCastDoesNotReResol
 	defer ctrl.Finish()
 
 	mockExecutor := newRoutableExecutor(ctrl)
-	mockCDP := mocks.NewMockCDP(ctrl)
+	mockPlayer := mocks.NewMockPlayer(ctrl)
 	mockDP1 := mocks.NewMockDP1(ctrl)
 	mockStatusPoller := mocks.NewMockStatusPoller(ctrl)
 	logger := zaptest.NewLogger(t)
-	handler := commandrouter.New(mockExecutor, mocks.CommandSender{CDP: mockCDP}, mockDP1, mockStatusPoller, nil, nil, nil, nil, wrapper.NewJSON(), logger)
+	handler := commandrouter.New(mockExecutor, mocks.CommandSender{Player: mockPlayer}, mockDP1, mockStatusPoller, nil, nil, nil, nil, wrapper.NewJSON(), logger)
 	commandrouter.SetSeriesPlayback(handler, newSeriesPlaybackStore(t), logger)
 
 	const url = "https://feed.example/exhibition.json"
@@ -501,8 +496,8 @@ func TestCommandHandler_SetSeriesPlayback_RecastOfAPlaylistURLCastDoesNotReResol
 		}).
 		AnyTimes()
 
-	mockCDP.EXPECT().
-		Send(mocks.METHOD_EVALUATE, gomock.Any()).
+	mockPlayer.EXPECT().
+		Send(gomock.Any()).
 		Return(playerOkResponse(), nil).
 		Times(2)
 	mockStatusPoller.EXPECT().ForceRefresh().Times(2)
@@ -526,13 +521,10 @@ func TestCommandHandler_SetSeriesPlayback_RecastOfAPlaylistURLCastDoesNotReResol
 // is feralfile-bot's F1 on PR #454: rememberSeriesCast retained the resolved
 // items but not the originating playlistschedule.Source, so
 // recastForMode's rebuilt document — always classified as a static dp1_call
-// (see the DynamicQuery-clearing fix just above) — reached the scheduler's
-// PrepareWithSource with a ZERO-VALUE source, silently resetting the
-// scheduler's durable playlistUrl the moment the display request also carries a
-// displayAt schedule (PrepareWithSource only writes s.source for a
-// scheduled result — see HasDisplayAtSchedule's doc). A real
+// (see the DynamicQuery-clearing fix just above) — would retain a
+// ZERO-VALUE refresh source for a displayAt-scheduled cast. A real
 // playlistschedule.Scheduler is wired (not mocked) so this pins the actual
-// stored Source, not just that a re-display happened.
+// retained Source, not just that a re-display happened.
 func TestCommandHandler_SetSeriesPlayback_RecastOfAScheduledPlaylistURLCastPreservesTheSchedulerSource(t *testing.T) {
 	ctrl := gomock.NewController(t)
 	defer ctrl.Finish()
@@ -540,7 +532,7 @@ func TestCommandHandler_SetSeriesPlayback_RecastOfAScheduledPlaylistURLCastPrese
 	logger := zaptest.NewLogger(t)
 	ctx := context.Background()
 	mockExecutor := newRoutableExecutor(ctrl)
-	mockCDP := mocks.NewMockCDP(ctrl)
+	mockPlayer := mocks.NewMockPlayer(ctrl)
 	mockDP1 := mocks.NewMockDP1(ctrl)
 	mockStatusPoller := mocks.NewMockStatusPoller(ctrl)
 	mockClock := mocks.NewMockClock(ctrl)
@@ -552,8 +544,8 @@ func TestCommandHandler_SetSeriesPlayback_RecastOfAScheduledPlaylistURLCastPrese
 		func(c context.Context, _ time.Duration) error { <-c.Done(); return c.Err() },
 	).AnyTimes()
 
-	sched := playlistschedule.New(ctx, mocks.CommandSender{CDP: mockCDP}, mockClock, func() *time.Location { return loc }, logger)
-	handler := commandrouter.New(mockExecutor, mocks.CommandSender{CDP: mockCDP}, mockDP1, mockStatusPoller, nil, nil, nil, sched, wrapper.NewJSON(), logger)
+	sched := playlistschedule.New(func() *time.Location { return loc }, logger)
+	handler := commandrouter.New(mockExecutor, mocks.CommandSender{Player: mockPlayer}, mockDP1, mockStatusPoller, nil, nil, nil, sched, wrapper.NewJSON(), logger)
 	commandrouter.SetSeriesPlayback(handler, newSeriesPlaybackStore(t), logger)
 
 	const url = "https://feed.example/scheduled-series.json"
@@ -595,7 +587,7 @@ func TestCommandHandler_SetSeriesPlayback_RecastOfAScheduledPlaylistURLCastPrese
 		}).
 		AnyTimes()
 
-	mockCDP.EXPECT().Send(mocks.METHOD_EVALUATE, gomock.Any()).Return(playerOkResponse(), nil).Times(2)
+	mockPlayer.EXPECT().Send(gomock.Any()).Return(playerOkResponse(), nil).Times(2)
 	mockStatusPoller.EXPECT().ForceRefresh().Times(2)
 
 	_, err := handler.Process(ctx, commands.Command{
@@ -603,9 +595,8 @@ func TestCommandHandler_SetSeriesPlayback_RecastOfAScheduledPlaylistURLCastPrese
 		Arguments: map[string]interface{}{"playlistUrl": url},
 	})
 	require.NoError(t, err)
-	require.True(t, sched.HasCache())
 	wantSource := playlistschedule.Source{PlaylistURL: url, ContentContext: "curated"}
-	require.Equal(t, wantSource, sched.Source(), "the initial scheduled display request must record its originating playlistUrl")
+	require.Equal(t, wantSource, sched.RefreshSource("playlist-1"), "the initial scheduled display request must record its originating playlistUrl")
 
 	result, err := handler.Process(ctx, commands.Command{
 		Type:      commands.CMD_SET_SERIES_PLAYBACK,
@@ -614,15 +605,14 @@ func TestCommandHandler_SetSeriesPlayback_RecastOfAScheduledPlaylistURLCastPrese
 	require.NoError(t, err)
 	assert.Equal(t, true, result.(map[string]interface{})["ok"])
 
-	assert.Equal(t, wantSource, sched.Source(),
-		"recastForMode's re-display must preserve the original playlistUrl source, not reset the scheduler to a zero-value static source")
+	assert.Equal(t, wantSource, sched.RefreshSource("playlist-1"),
+		"recastForMode's re-display must preserve the original playlistUrl source, not reset it to a zero-value static source")
 }
 
 // TestCommandHandler_SetSeriesPlayback_RecastOfAnUnscheduledPlaylistURLCastPreservesTheRefreshSource
 // is feralfile-bot's F1 on PR #454's SECOND review (2026-11-10 14:15): the
-// first F1 fix (the test above) only restored the scheduler's own `source`
-// field, which PrepareWithSource persists only for a scheduled result (see
-// its own doc) — an UNSCHEDULED series still re-display as a static dp1_call
+// first F1 fix (the test above) only covered a scheduled result — an
+// UNSCHEDULED series still re-display as a static dp1_call
 // with no playlistUrl of its own, and nothing retained the original source
 // anywhere the refresher could read it. A real playlistschedule.Scheduler is
 // wired (not mocked) so this pins the actual retained value, not just that a
@@ -634,7 +624,7 @@ func TestCommandHandler_SetSeriesPlayback_RecastOfAnUnscheduledPlaylistURLCastPr
 	logger := zaptest.NewLogger(t)
 	ctx := context.Background()
 	mockExecutor := newRoutableExecutor(ctrl)
-	mockCDP := mocks.NewMockCDP(ctrl)
+	mockPlayer := mocks.NewMockPlayer(ctrl)
 	mockDP1 := mocks.NewMockDP1(ctrl)
 	mockStatusPoller := mocks.NewMockStatusPoller(ctrl)
 	mockClock := mocks.NewMockClock(ctrl)
@@ -646,8 +636,8 @@ func TestCommandHandler_SetSeriesPlayback_RecastOfAnUnscheduledPlaylistURLCastPr
 		func(c context.Context, _ time.Duration) error { <-c.Done(); return c.Err() },
 	).AnyTimes()
 
-	sched := playlistschedule.New(ctx, mocks.CommandSender{CDP: mockCDP}, mockClock, func() *time.Location { return loc }, logger)
-	handler := commandrouter.New(mockExecutor, mocks.CommandSender{CDP: mockCDP}, mockDP1, mockStatusPoller, nil, nil, nil, sched, wrapper.NewJSON(), logger)
+	sched := playlistschedule.New(func() *time.Location { return loc }, logger)
+	handler := commandrouter.New(mockExecutor, mocks.CommandSender{Player: mockPlayer}, mockDP1, mockStatusPoller, nil, nil, nil, sched, wrapper.NewJSON(), logger)
 	commandrouter.SetSeriesPlayback(handler, newSeriesPlaybackStore(t), logger)
 
 	const url = "https://feed.example/unscheduled-series.json"
@@ -685,7 +675,7 @@ func TestCommandHandler_SetSeriesPlayback_RecastOfAnUnscheduledPlaylistURLCastPr
 		}).
 		AnyTimes()
 
-	mockCDP.EXPECT().Send(mocks.METHOD_EVALUATE, gomock.Any()).Return(playerOkResponse(), nil).Times(2)
+	mockPlayer.EXPECT().Send(gomock.Any()).Return(playerOkResponse(), nil).Times(2)
 	mockStatusPoller.EXPECT().ForceRefresh().Times(2)
 
 	_, err := handler.Process(ctx, commands.Command{
@@ -693,7 +683,6 @@ func TestCommandHandler_SetSeriesPlayback_RecastOfAnUnscheduledPlaylistURLCastPr
 		Arguments: map[string]interface{}{"playlistUrl": url},
 	})
 	require.NoError(t, err)
-	require.False(t, sched.HasCache(), "an unscheduled display request must never arm the displayAt scheduler")
 	wantSource := playlistschedule.Source{PlaylistURL: url, ContentContext: "curated"}
 	require.Equal(t, wantSource, sched.RefreshSource("playlist-1"),
 		"the initial unscheduled display request must retain its originating playlistUrl for the refresher")
@@ -724,7 +713,7 @@ func TestCommandHandler_SetSeriesPlayback_RecastOfAnUnscheduledDynamicPlaylistCa
 	logger := zaptest.NewLogger(t)
 	ctx := context.Background()
 	mockExecutor := newRoutableExecutor(ctrl)
-	mockCDP := mocks.NewMockCDP(ctrl)
+	mockPlayer := mocks.NewMockPlayer(ctrl)
 	mockDP1 := mocks.NewMockDP1(ctrl)
 	mockStatusPoller := mocks.NewMockStatusPoller(ctrl)
 	mockClock := mocks.NewMockClock(ctrl)
@@ -736,8 +725,8 @@ func TestCommandHandler_SetSeriesPlayback_RecastOfAnUnscheduledDynamicPlaylistCa
 		func(c context.Context, _ time.Duration) error { <-c.Done(); return c.Err() },
 	).AnyTimes()
 
-	sched := playlistschedule.New(ctx, mocks.CommandSender{CDP: mockCDP}, mockClock, func() *time.Location { return loc }, logger)
-	handler := commandrouter.New(mockExecutor, mocks.CommandSender{CDP: mockCDP}, mockDP1, mockStatusPoller, nil, nil, nil, sched, wrapper.NewJSON(), logger)
+	sched := playlistschedule.New(func() *time.Location { return loc }, logger)
+	handler := commandrouter.New(mockExecutor, mocks.CommandSender{Player: mockPlayer}, mockDP1, mockStatusPoller, nil, nil, nil, sched, wrapper.NewJSON(), logger)
 	commandrouter.SetSeriesPlayback(handler, newSeriesPlaybackStore(t), logger)
 
 	dynamicDoc := dp1playlist.Playlist{
@@ -796,7 +785,7 @@ func TestCommandHandler_SetSeriesPlayback_RecastOfAnUnscheduledDynamicPlaylistCa
 		}).
 		AnyTimes()
 
-	mockCDP.EXPECT().Send(mocks.METHOD_EVALUATE, gomock.Any()).Return(playerOkResponse(), nil).Times(2)
+	mockPlayer.EXPECT().Send(gomock.Any()).Return(playerOkResponse(), nil).Times(2)
 	mockStatusPoller.EXPECT().ForceRefresh().Times(2)
 
 	_, err = handler.Process(ctx, commands.Command{
@@ -804,7 +793,6 @@ func TestCommandHandler_SetSeriesPlayback_RecastOfAnUnscheduledDynamicPlaylistCa
 		Arguments: map[string]interface{}{"dp1_call": dp1Call},
 	})
 	require.NoError(t, err)
-	require.False(t, sched.HasCache(), "an unscheduled display request must never arm the displayAt scheduler")
 
 	retained := sched.RefreshSource("playlist-2")
 	require.NotNil(t, retained.DynamicPlaylist, "the initial unscheduled dynamic display request must retain its originating dynamic document for the refresher")
@@ -843,11 +831,11 @@ func TestCommandHandler_SetSeriesPlayback_ConcurrentRequestsCoalesceWithoutLosin
 	defer ctrl.Finish()
 
 	mockExecutor := newRoutableExecutor(ctrl)
-	mockCDP := mocks.NewMockCDP(ctrl)
+	mockPlayer := mocks.NewMockPlayer(ctrl)
 	mockDP1 := mocks.NewMockDP1(ctrl)
 	mockStatusPoller := mocks.NewMockStatusPoller(ctrl)
 	logger := zaptest.NewLogger(t)
-	handler := commandrouter.New(mockExecutor, mocks.CommandSender{CDP: mockCDP}, mockDP1, mockStatusPoller, nil, nil, nil, nil, wrapper.NewJSON(), logger)
+	handler := commandrouter.New(mockExecutor, mocks.CommandSender{Player: mockPlayer}, mockDP1, mockStatusPoller, nil, nil, nil, nil, wrapper.NewJSON(), logger)
 	commandrouter.SetSeriesPlayback(handler, newSeriesPlaybackStore(t), logger)
 
 	group := &dp1.ResolvedSeriesGroup{
@@ -876,13 +864,12 @@ func TestCommandHandler_SetSeriesPlayback_ConcurrentRequestsCoalesceWithoutLosin
 		AnyTimes()
 
 	var mu sync.Mutex
-	var expressions []string
-	mockCDP.EXPECT().
-		Send(mocks.METHOD_EVALUATE, gomock.Any()).
-		DoAndReturn(func(_ string, params map[string]interface{}) (interface{}, error) {
-			expr, _ := params["expression"].(string)
+	var sentJSONs []string
+	mockPlayer.EXPECT().
+		Send(gomock.Any()).
+		DoAndReturn(func(payload string) (interface{}, error) {
 			mu.Lock()
-			expressions = append(expressions, expr)
+			sentJSONs = append(sentJSONs, payload)
 			mu.Unlock()
 			return playerOkResponse(), nil
 		}).
@@ -953,85 +940,14 @@ func TestCommandHandler_SetSeriesPlayback_ConcurrentRequestsCoalesceWithoutLosin
 	assert.Equal(t, "full", secondResult.(map[string]interface{})["seriesPlayback"])
 
 	mu.Lock()
-	require.Len(t, expressions, 3, "the coalesced follow-up for \"full\" must have actually run, not been silently skipped")
-	last := castedItems(t, expressions[2])
+	require.Len(t, sentJSONs, 3, "the coalesced follow-up for \"full\" must have actually run, not been silently skipped")
+	last := castedItems(t, sentJSONs[2])
 	mu.Unlock()
 	assert.Len(t, last, 3, "the LAST re-display must carry the LAST saved setting (full, all three editions)")
 
 	getResult, err := handler.Process(context.Background(), commands.Command{Type: commands.CMD_GET_SERIES_PLAYBACK, Arguments: map[string]interface{}{}})
 	require.NoError(t, err)
 	assert.Equal(t, "full", getResult.(map[string]interface{})["seriesPlayback"], "the persisted setting must match what is actually on screen")
-}
-
-// feralfile-bot F2, 2026-10-30: once displayDefaultPlaylist has (possibly)
-// replaced a resolved series on screen, controld can no longer prove a
-// series is still there — the exact uncertainty clearVerdictForDefaultPlayback
-// already carries for the verdict. A later setSeriesPlayback must then be a
-// pure persist, never a re-display of the stale series over whatever is now
-// actually showing.
-func TestCommandHandler_SetSeriesPlayback_DefaultPlaybackInvalidatesTheSeriesCache(t *testing.T) {
-	ctrl := gomock.NewController(t)
-	defer ctrl.Finish()
-
-	mockExecutor := newRoutableExecutor(ctrl)
-	mockCDP := mocks.NewMockCDP(ctrl)
-	mockDP1 := mocks.NewMockDP1(ctrl)
-	mockStatusPoller := mocks.NewMockStatusPoller(ctrl)
-	logger := zaptest.NewLogger(t)
-	handler := commandrouter.New(mockExecutor, mocks.CommandSender{CDP: mockCDP}, mockDP1, mockStatusPoller, nil, nil, nil, nil, wrapper.NewJSON(), logger)
-	commandrouter.SetSeriesPlayback(handler, newSeriesPlaybackStore(t), logger)
-
-	group := &dp1.ResolvedSeriesGroup{
-		Representative: seriesEditionItem("item-series"),
-		Editions:       []dp1playlist.PlaylistItem{seriesEditionItem("a"), seriesEditionItem("b"), seriesEditionItem("c")},
-		Resolved:       true,
-	}
-	initialPlan := dp1.CastPlan{Segments: []dp1.CastSegment{{Group: group}}}
-	mockDP1.EXPECT().
-		ResolveSeriesCastPlan(gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any()).
-		Return(initialPlan).
-		Times(1)
-
-	// Exactly two CDP sends: the initial series display request, then
-	// displayDefaultPlaylist. setSeriesPlayback below must NOT trigger a
-	// third — recastForMode must see an invalidated cache.
-	mockCDP.EXPECT().
-		Send(mocks.METHOD_EVALUATE, gomock.Any()).
-		Return(playerOkResponse(), nil).
-		Times(2)
-	mockStatusPoller.EXPECT().ForceRefresh().Times(2)
-
-	playlistMap := map[string]interface{}{
-		"dpVersion": "1.0.0",
-		"title":     "t",
-		"id":        "playlist-1",
-		"items": []interface{}{map[string]interface{}{
-			"id":     "item-series",
-			"source": "https://cdn.artworks.feralfile.io/0.mp4",
-			"provenance": map[string]interface{}{
-				"type":     "seriesRegistry",
-				"contract": map[string]interface{}{"chain": "evm", "seriesId": 387},
-			},
-		}},
-	}
-	_, err := handler.Process(context.Background(), commands.Command{
-		Type:      commands.CMD_DISPLAY_PLAYLIST,
-		Arguments: map[string]interface{}{"dp1_call": playlistMap},
-	})
-	require.NoError(t, err)
-
-	_, err = handler.Process(context.Background(), commands.Command{
-		Type:      commands.CMD_DISPLAY_DEFAULT_PLAYLIST,
-		Arguments: map[string]interface{}{},
-	})
-	require.NoError(t, err)
-
-	result, err := handler.Process(context.Background(), commands.Command{
-		Type:      commands.CMD_SET_SERIES_PLAYBACK,
-		Arguments: map[string]interface{}{"seriesPlayback": "first"},
-	})
-	require.NoError(t, err)
-	assert.Equal(t, true, result.(map[string]interface{})["ok"], "the setting itself must still persist")
 }
 
 // deadSourcesProber answers VerdictDead (HTTP 404) for every source in dead
@@ -1074,11 +990,11 @@ func TestCommandHandler_SetSeriesPlayback_RejectedCastIsNotRecast(t *testing.T) 
 	defer ctrl.Finish()
 
 	mockExecutor := newRoutableExecutor(ctrl)
-	mockCDP := mocks.NewMockCDP(ctrl)
+	mockPlayer := mocks.NewMockPlayer(ctrl)
 	mockDP1 := mocks.NewMockDP1(ctrl)
 	mockStatusPoller := mocks.NewMockStatusPoller(ctrl)
 	logger := zaptest.NewLogger(t)
-	handler := commandrouter.New(mockExecutor, mocks.CommandSender{CDP: mockCDP}, mockDP1, mockStatusPoller, nil, nil, nil, nil, wrapper.NewJSON(), logger)
+	handler := commandrouter.New(mockExecutor, mocks.CommandSender{Player: mockPlayer}, mockDP1, mockStatusPoller, nil, nil, nil, nil, wrapper.NewJSON(), logger)
 	commandrouter.SetSeriesPlayback(handler, newSeriesPlaybackStore(t), logger)
 
 	editions := []dp1playlist.PlaylistItem{seriesEditionItem("a"), seriesEditionItem("b"), seriesEditionItem("c")}
@@ -1097,7 +1013,7 @@ func TestCommandHandler_SetSeriesPlayback_RejectedCastIsNotRecast(t *testing.T) 
 		ResolveSeriesCastPlan(gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any()).
 		Return(dp1.CastPlan{Segments: []dp1.CastSegment{{Group: group}}}).
 		Times(1)
-	// No CDP Send and no ForceRefresh expectations: neither the rejected
+	// No player send and no ForceRefresh expectations: neither the rejected
 	// display request nor the setting change may reach the player.
 
 	playlistMap := map[string]interface{}{
@@ -1139,11 +1055,11 @@ func TestCommandHandler_SetSeriesPlayback_FailedRecastKeepsTheDisplayedSeries(t 
 	defer ctrl.Finish()
 
 	mockExecutor := newRoutableExecutor(ctrl)
-	mockCDP := mocks.NewMockCDP(ctrl)
+	mockPlayer := mocks.NewMockPlayer(ctrl)
 	mockDP1 := mocks.NewMockDP1(ctrl)
 	mockStatusPoller := mocks.NewMockStatusPoller(ctrl)
 	logger := zaptest.NewLogger(t)
-	handler := commandrouter.New(mockExecutor, mocks.CommandSender{CDP: mockCDP}, mockDP1, mockStatusPoller, nil, nil, nil, nil, wrapper.NewJSON(), logger)
+	handler := commandrouter.New(mockExecutor, mocks.CommandSender{Player: mockPlayer}, mockDP1, mockStatusPoller, nil, nil, nil, nil, wrapper.NewJSON(), logger)
 	commandrouter.SetSeriesPlayback(handler, newSeriesPlaybackStore(t), logger)
 
 	group := &dp1.ResolvedSeriesGroup{
@@ -1171,13 +1087,12 @@ func TestCommandHandler_SetSeriesPlayback_FailedRecastKeepsTheDisplayedSeries(t 
 
 	// Send 1: the original display request (accepted). Send 2: the "first" re-display,
 	// refused by the player. Send 3: the "full" re-display.
-	var expressions []string
-	mockCDP.EXPECT().
-		Send(mocks.METHOD_EVALUATE, gomock.Any()).
-		DoAndReturn(func(_ string, params map[string]interface{}) (interface{}, error) {
-			expr, _ := params["expression"].(string)
-			expressions = append(expressions, expr)
-			if len(expressions) == 2 {
+	var sentJSONs []string
+	mockPlayer.EXPECT().
+		Send(gomock.Any()).
+		DoAndReturn(func(payload string) (interface{}, error) {
+			sentJSONs = append(sentJSONs, payload)
+			if len(sentJSONs) == 2 {
 				return playerNotOkResponse(), nil
 			}
 			return playerOkResponse(), nil
@@ -1213,8 +1128,8 @@ func TestCommandHandler_SetSeriesPlayback_FailedRecastKeepsTheDisplayedSeries(t 
 		assert.Equal(t, true, result.(map[string]interface{})["ok"])
 	}
 
-	require.Len(t, expressions, 3, "the series is still on screen after the refused re-display, so the next setting change must re-display it")
-	assert.Len(t, castedItems(t, expressions[2]), 3, "full must re-display every edition")
+	require.Len(t, sentJSONs, 3, "the series is still on screen after the refused re-display, so the next setting change must re-display it")
+	assert.Len(t, castedItems(t, sentJSONs[2]), 3, "full must re-display every edition")
 }
 
 // PR #431 review F2: the same rejected series must stay out of reach when a
@@ -1228,11 +1143,11 @@ func TestCommandHandler_SetSeriesPlayback_OverlappingSettingChangeDoesNotRecastA
 	defer ctrl.Finish()
 
 	mockExecutor := newRoutableExecutor(ctrl)
-	mockCDP := mocks.NewMockCDP(ctrl)
+	mockPlayer := mocks.NewMockPlayer(ctrl)
 	mockDP1 := mocks.NewMockDP1(ctrl)
 	mockStatusPoller := mocks.NewMockStatusPoller(ctrl)
 	logger := zaptest.NewLogger(t)
-	handler := commandrouter.New(mockExecutor, mocks.CommandSender{CDP: mockCDP}, mockDP1, mockStatusPoller, nil, nil, nil, nil, wrapper.NewJSON(), logger)
+	handler := commandrouter.New(mockExecutor, mocks.CommandSender{Player: mockPlayer}, mockDP1, mockStatusPoller, nil, nil, nil, nil, wrapper.NewJSON(), logger)
 	commandrouter.SetSeriesPlayback(handler, newSeriesPlaybackStore(t), logger)
 
 	editions := []dp1playlist.PlaylistItem{seriesEditionItem("a"), seriesEditionItem("b"), seriesEditionItem("c")}
@@ -1259,7 +1174,7 @@ func TestCommandHandler_SetSeriesPlayback_OverlappingSettingChangeDoesNotRecastA
 		ResolveSeriesCastPlan(gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any()).
 		Return(dp1.CastPlan{Segments: []dp1.CastSegment{{Group: group}}}).
 		Times(1)
-	// No CDP Send and no ForceRefresh expectations: nothing may reach the
+	// No player send and no ForceRefresh expectations: nothing may reach the
 	// player.
 
 	playlistMap := map[string]interface{}{
@@ -1294,11 +1209,11 @@ func TestCommandHandler_SetSeriesPlayback_PlayerRefusedCastIsNotRecast(t *testin
 	defer ctrl.Finish()
 
 	mockExecutor := newRoutableExecutor(ctrl)
-	mockCDP := mocks.NewMockCDP(ctrl)
+	mockPlayer := mocks.NewMockPlayer(ctrl)
 	mockDP1 := mocks.NewMockDP1(ctrl)
 	mockStatusPoller := mocks.NewMockStatusPoller(ctrl)
 	logger := zaptest.NewLogger(t)
-	handler := commandrouter.New(mockExecutor, mocks.CommandSender{CDP: mockCDP}, mockDP1, mockStatusPoller, nil, nil, nil, nil, wrapper.NewJSON(), logger)
+	handler := commandrouter.New(mockExecutor, mocks.CommandSender{Player: mockPlayer}, mockDP1, mockStatusPoller, nil, nil, nil, nil, wrapper.NewJSON(), logger)
 	commandrouter.SetSeriesPlayback(handler, newSeriesPlaybackStore(t), logger)
 
 	group := &dp1.ResolvedSeriesGroup{
@@ -1312,8 +1227,8 @@ func TestCommandHandler_SetSeriesPlayback_PlayerRefusedCastIsNotRecast(t *testin
 		Times(1)
 	// Exactly one send: the refused display request. setSeriesPlayback below must not
 	// trigger a second.
-	mockCDP.EXPECT().
-		Send(mocks.METHOD_EVALUATE, gomock.Any()).
+	mockPlayer.EXPECT().
+		Send(gomock.Any()).
 		Return(playerNotOkResponse(), nil).
 		Times(1)
 	mockStatusPoller.EXPECT().ForceRefresh().AnyTimes()
@@ -1355,7 +1270,7 @@ func TestCommandHandler_SetSeriesPlayback_NoOpWhenNothingDisplayedIsASeries(t *t
 	defer ts.teardown()
 	commandrouter.SetSeriesPlayback(ts.handler, newSeriesPlaybackStore(t), ts.logger)
 
-	// No CDP Send expectation at all: a re-display attempt would be a test
+	// No player send expectation at all: a re-display attempt would be a test
 	// failure (unexpected call).
 	result, err := ts.handler.Process(ts.ctx, commands.Command{
 		Type:      commands.CMD_SET_SERIES_PLAYBACK,
@@ -1377,18 +1292,18 @@ func TestCommandHandler_SetSeriesPlayback_NoOpWhenNothingDisplayedIsASeries(t *t
 // itself, still carrying the series marker, that re-display would have
 // re-entered ResolveSeriesCastPlan and re-fetched the catalog synchronously
 // inside the command handler. Only ONE mockDP1.ResolveSeriesCastPlan
-// expectation and ONE CDP send are registered below — a second of either
+// expectation and ONE player send are registered below — a second of either
 // would fail this test outright.
 func TestCommandHandler_SetSeriesPlayback_NoOpWhenTheDisplayedSeriesNeverResolved(t *testing.T) {
 	ctrl := gomock.NewController(t)
 	defer ctrl.Finish()
 
 	mockExecutor := newRoutableExecutor(ctrl)
-	mockCDP := mocks.NewMockCDP(ctrl)
+	mockPlayer := mocks.NewMockPlayer(ctrl)
 	mockDP1 := mocks.NewMockDP1(ctrl)
 	mockStatusPoller := mocks.NewMockStatusPoller(ctrl)
 	logger := zaptest.NewLogger(t)
-	handler := commandrouter.New(mockExecutor, mocks.CommandSender{CDP: mockCDP}, mockDP1, mockStatusPoller, nil, nil, nil, nil, wrapper.NewJSON(), logger)
+	handler := commandrouter.New(mockExecutor, mocks.CommandSender{Player: mockPlayer}, mockDP1, mockStatusPoller, nil, nil, nil, nil, wrapper.NewJSON(), logger)
 	commandrouter.SetSeriesPlayback(handler, newSeriesPlaybackStore(t), logger)
 
 	unresolved := &dp1.ResolvedSeriesGroup{
@@ -1401,8 +1316,8 @@ func TestCommandHandler_SetSeriesPlayback_NoOpWhenTheDisplayedSeriesNeverResolve
 		Return(dp1.CastPlan{Segments: []dp1.CastSegment{{Group: unresolved}}}).
 		Times(1)
 
-	mockCDP.EXPECT().
-		Send(mocks.METHOD_EVALUATE, gomock.Any()).
+	mockPlayer.EXPECT().
+		Send(gomock.Any()).
 		Return(playerOkResponse(), nil).
 		Times(1)
 	mockStatusPoller.EXPECT().ForceRefresh().Times(1)
@@ -1448,11 +1363,11 @@ func TestCommandHandler_DisplayPlaylist_DoesNotPushAWithheldRandomPickEvenWhenTh
 	defer ctrl.Finish()
 
 	mockExecutor := newRoutableExecutor(ctrl)
-	mockCDP := mocks.NewMockCDP(ctrl)
+	mockPlayer := mocks.NewMockPlayer(ctrl)
 	mockDP1 := mocks.NewMockDP1(ctrl)
 	mockStatusPoller := mocks.NewMockStatusPoller(ctrl)
 	logger := zaptest.NewLogger(t)
-	handler := commandrouter.New(mockExecutor, mocks.CommandSender{CDP: mockCDP}, mockDP1, mockStatusPoller, nil, nil, nil, nil, wrapper.NewJSON(), logger)
+	handler := commandrouter.New(mockExecutor, mocks.CommandSender{Player: mockPlayer}, mockDP1, mockStatusPoller, nil, nil, nil, nil, wrapper.NewJSON(), logger)
 	commandrouter.SetSeriesPlayback(handler, newSeriesPlaybackStore(t), logger)
 	policyStore, err := contentpolicy.Open(filepath.Join(t.TempDir(), "policy.json"), false)
 	require.NoError(t, err)
@@ -1488,11 +1403,11 @@ func TestCommandHandler_DisplayPlaylist_DoesNotPushAWithheldRandomPickEvenWhenTh
 		Return(plan).
 		Times(1)
 
-	var expression string
-	mockCDP.EXPECT().
-		Send(mocks.METHOD_EVALUATE, gomock.Any()).
-		DoAndReturn(func(_ string, params map[string]interface{}) (interface{}, error) {
-			expression, _ = params["expression"].(string)
+	var sentJSON string
+	mockPlayer.EXPECT().
+		Send(gomock.Any()).
+		DoAndReturn(func(payload string) (interface{}, error) {
+			sentJSON = payload
 			return playerOkResponse(), nil
 		}).
 		Times(1)
@@ -1517,7 +1432,7 @@ func TestCommandHandler_DisplayPlaylist_DoesNotPushAWithheldRandomPickEvenWhenTh
 	})
 	require.NoError(t, err, "the display request as a whole is accepted: the explicit item alone keeps it from being blocked")
 
-	narrowed := castedItems(t, expression)
+	narrowed := castedItems(t, sentJSON)
 	require.Len(t, narrowed, 1, "the mature edition must be filtered out; only the explicit item reaches the player")
 	assert.Equal(t, allowedExplicit.Source, narrowed[0]["source"])
 
@@ -1534,11 +1449,11 @@ func TestCommandHandler_SetSeriesPlayback_RecastDoesNotPushWhenThePlayerRefusesT
 	defer ctrl.Finish()
 
 	mockExecutor := newRoutableExecutor(ctrl)
-	mockCDP := mocks.NewMockCDP(ctrl)
+	mockPlayer := mocks.NewMockPlayer(ctrl)
 	mockDP1 := mocks.NewMockDP1(ctrl)
 	mockStatusPoller := mocks.NewMockStatusPoller(ctrl)
 	logger := zaptest.NewLogger(t)
-	handler := commandrouter.New(mockExecutor, mocks.CommandSender{CDP: mockCDP}, mockDP1, mockStatusPoller, nil, nil, nil, nil, wrapper.NewJSON(), logger)
+	handler := commandrouter.New(mockExecutor, mocks.CommandSender{Player: mockPlayer}, mockDP1, mockStatusPoller, nil, nil, nil, nil, wrapper.NewJSON(), logger)
 	commandrouter.SetSeriesPlayback(handler, newSeriesPlaybackStore(t), logger)
 
 	var recorded []dp1.RandomGroupPick
@@ -1572,9 +1487,9 @@ func TestCommandHandler_SetSeriesPlayback_RecastDoesNotPushWhenThePlayerRefusesT
 		AnyTimes()
 
 	callCount := 0
-	mockCDP.EXPECT().
-		Send(mocks.METHOD_EVALUATE, gomock.Any()).
-		DoAndReturn(func(_ string, _ map[string]interface{}) (interface{}, error) {
+	mockPlayer.EXPECT().
+		Send(gomock.Any()).
+		DoAndReturn(func(_ string) (interface{}, error) {
 			callCount++
 			if callCount == 1 {
 				return playerOkResponse(), nil
@@ -1634,11 +1549,11 @@ func TestCommandHandler_SetSeriesPlayback_RecastDoesNotPushAGuessedSeqWhenAnothe
 	defer ctrl.Finish()
 
 	mockExecutor := newRoutableExecutor(ctrl)
-	mockCDP := mocks.NewMockCDP(ctrl)
+	mockPlayer := mocks.NewMockPlayer(ctrl)
 	mockDP1 := mocks.NewMockDP1(ctrl)
 	mockStatusPoller := mocks.NewMockStatusPoller(ctrl)
 	logger := zaptest.NewLogger(t)
-	handler := commandrouter.New(mockExecutor, mocks.CommandSender{CDP: mockCDP}, mockDP1, mockStatusPoller, nil, nil, nil, nil, wrapper.NewJSON(), logger)
+	handler := commandrouter.New(mockExecutor, mocks.CommandSender{Player: mockPlayer}, mockDP1, mockStatusPoller, nil, nil, nil, nil, wrapper.NewJSON(), logger)
 	commandrouter.SetSeriesPlayback(handler, newSeriesPlaybackStore(t), logger)
 
 	var recorded []dp1.RandomGroupPick
@@ -1696,12 +1611,11 @@ func TestCommandHandler_SetSeriesPlayback_RecastDoesNotPushAGuessedSeqWhenAnothe
 		}).
 		AnyTimes()
 
-	var expressions []string
-	mockCDP.EXPECT().
-		Send(mocks.METHOD_EVALUATE, gomock.Any()).
-		DoAndReturn(func(_ string, params map[string]interface{}) (interface{}, error) {
-			expr, _ := params["expression"].(string)
-			expressions = append(expressions, expr)
+	var sentJSONs []string
+	mockPlayer.EXPECT().
+		Send(gomock.Any()).
+		DoAndReturn(func(payload string) (interface{}, error) {
+			sentJSONs = append(sentJSONs, payload)
 			return playerOkResponse(), nil
 		}).
 		Times(3) // initial A display request + the interleaved display request + A's own re-display
@@ -1733,7 +1647,7 @@ func TestCommandHandler_SetSeriesPlayback_RecastDoesNotPushAGuessedSeqWhenAnothe
 	})
 	require.NoError(t, err)
 	assert.Equal(t, true, result.(map[string]interface{})["ok"], "the setting itself must still persist")
-	require.Len(t, expressions, 3)
+	require.Len(t, sentJSONs, 3)
 
 	for _, pick := range recorded {
 		assert.NotEqual(t, key, pick.Key,
@@ -1745,12 +1659,8 @@ func TestCommandHandler_SetSeriesPlayback_RecastDoesNotPushAGuessedSeqWhenAnothe
 // pins run-reviewer's consolidated F1 on pass 4 of this fix (2026-11-16): a
 // random-mode group's edition is decided once, at this display request's own Narrow
 // call — a displayAt schedule only defers WHEN that decided edition
-// reaches the screen, never WHAT it is. Before this fix, the push's own
-// survival check read playlist.Items AFTER the scheduler narrowed it down
-// to the active-now cohort, so an entirely-future display (the player is
-// never even sent anything — deferred:true) dropped the pick with no
-// survivor at all, leaving playlist-refresher with nothing to learn about
-// a display request that was genuinely accepted.
+// reaches the screen, never WHAT it is. The host receives the whole
+// schedule, so an entirely-future group's pick is pushed on acceptance.
 func TestCommandHandler_DisplayPlaylist_PushesTheAcceptedPickEvenWhenTheGroupIsDisplayAtDeferred(t *testing.T) {
 	ctrl := gomock.NewController(t)
 	defer ctrl.Finish()
@@ -1758,7 +1668,7 @@ func TestCommandHandler_DisplayPlaylist_PushesTheAcceptedPickEvenWhenTheGroupIsD
 	logger := zaptest.NewLogger(t)
 	ctx := context.Background()
 	mockExecutor := newRoutableExecutor(ctrl)
-	mockCDP := mocks.NewMockCDP(ctrl)
+	mockPlayer := mocks.NewMockPlayer(ctrl)
 	mockDP1 := mocks.NewMockDP1(ctrl)
 	mockStatusPoller := mocks.NewMockStatusPoller(ctrl)
 	mockClock := mocks.NewMockClock(ctrl)
@@ -1769,8 +1679,8 @@ func TestCommandHandler_DisplayPlaylist_PushesTheAcceptedPickEvenWhenTheGroupIsD
 		func(c context.Context, _ time.Duration) error { <-c.Done(); return c.Err() },
 	).AnyTimes()
 
-	sched := playlistschedule.New(ctx, mocks.CommandSender{CDP: mockCDP}, mockClock, func() *time.Location { return time.UTC }, logger)
-	handler := commandrouter.New(mockExecutor, mocks.CommandSender{CDP: mockCDP}, mockDP1, mockStatusPoller, nil, nil, nil, sched, wrapper.NewJSON(), logger)
+	sched := playlistschedule.New(func() *time.Location { return time.UTC }, logger)
+	handler := commandrouter.New(mockExecutor, mocks.CommandSender{Player: mockPlayer}, mockDP1, mockStatusPoller, nil, nil, nil, sched, wrapper.NewJSON(), logger)
 	commandrouter.SetSeriesPlayback(handler, newSeriesPlaybackStore(t), logger)
 
 	var recorded []dp1.RandomGroupPick
@@ -1799,8 +1709,8 @@ func TestCommandHandler_DisplayPlaylist_PushesTheAcceptedPickEvenWhenTheGroupIsD
 		Return(plan).
 		Times(1)
 
-	// Entirely future cohort: the player must never be sent anything.
-	mockCDP.EXPECT().Send(mocks.METHOD_EVALUATE, gomock.Any()).Times(0)
+	// Entirely future cohort: the host still receives the whole schedule.
+	mockPlayer.EXPECT().Send(gomock.Any()).Return(playerOkResponse(), nil).Times(1)
 	mockStatusPoller.EXPECT().ForceRefresh().Times(1)
 
 	playlistMap := map[string]interface{}{
@@ -1821,8 +1731,7 @@ func TestCommandHandler_DisplayPlaylist_PushesTheAcceptedPickEvenWhenTheGroupIsD
 		Arguments: map[string]interface{}{"dp1_call": playlistMap},
 	})
 	require.NoError(t, err)
-	require.Equal(t, map[string]interface{}{"message": map[string]interface{}{"ok": true, "deferred": true}}, result,
-		"sanity: this display request is entirely future, so the scheduler defers it rather than sending anything")
+	require.Equal(t, true, result.(map[string]interface{})["message"].(map[string]interface{})["ok"])
 
 	require.Len(t, recorded, 1, "the random pick must be pushed even though its own segment is not due to display yet")
 	assert.Equal(t, key, recorded[0].Key)

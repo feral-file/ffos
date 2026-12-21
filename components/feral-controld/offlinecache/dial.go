@@ -13,25 +13,16 @@ import (
 
 // defaultDialTimeout bounds the whole targets-fetch + websocket-dial
 // sequence below, on top of whatever deadline the caller's ctx already
-// carries. main.go's CDP onConnect hook calls kioskReplay.AttachOnReconnect
-// (-> here) with the daemon's own long-lived lifetime context, so without
-// this ceiling, a kiosk DevTools HTTP endpoint
-// or websocket upgrade that hangs (accepts the connection but never
-// completes it) would wedge that onConnect callback forever, which runs
-// synchronously on cdp.CDP's connect-loop goroutine and would therefore
-// also stall all future reconnect attempts, not just this one dial.
+// carries, so a capture Chromium DevTools HTTP endpoint or websocket
+// upgrade that hangs (accepts the connection but never completes it)
+// cannot wedge a caller that passed a long-lived context.
 const defaultDialTimeout = 15 * time.Second
 
 // DialPageSession discovers endpoint's first "page" DevTools target (via
 // the HTTP /json target-list endpoint every Chromium DevTools instance
-// exposes) and dials an event-driven CDPSession to it. This is shared by
-// capture (against the headless downloader's Chromium) and replay
-// (against the kiosk's Chromium): both need the same target-discovery
-// dance, just against different endpoints/lifecycles, so it is kept as
-// one seam rather than duplicated per caller. It mirrors cdp.go's
-// dialPageTarget discovery but is intentionally separate — it must not
-// inherit that client's synchronous request/reply model or
-// reconnect-supervisor lifecycle.
+// exposes) and dials an event-driven CDPSession to it. Shared by offline
+// capture and the L1 media-health render, both against controld's own
+// headless capture browser.
 func DialPageSession(
 	ctx context.Context,
 	endpoint string,
@@ -87,14 +78,8 @@ func dialPageSessionWithTimeout(
 	// Require EXACTLY one page target rather than taking the first one:
 	// DevTools /json target ordering is not stable, and a second page
 	// (a popup, a background page, an about:blank the runtime opened)
-	// would otherwise make this attach to a nondeterministic page —
-	// replay could scope Fetch interception to the wrong kiosk page, and
-	// capture could navigate the wrong headless page. This mirrors the
-	// cdp package's own dialPageTarget (ErrNoPageTargetFound /
-	// ErrMultiplePageTargetsFound); it is duplicated rather than imported
-	// only because dial.go is deliberately decoupled from that client's
-	// request/reply + reconnect-supervisor lifecycle (see this file's
-	// package doc), not because the single-page invariant differs.
+	// would otherwise make this attach to a nondeterministic page, and
+	// capture could navigate the wrong headless page.
 	var wsURL string
 	pageTargets := 0
 	for _, t := range targets {

@@ -64,7 +64,7 @@ func setupScopedDownloaderLogged(t *testing.T, idleTeardown time.Duration, logge
 	mockOS.EXPECT().MkdirAll(gomock.Any(), gomock.Any()).Return(nil).AnyTimes()
 
 	d := offlinecache.NewDownloader(
-		"/usr/bin/chromium", "/tmp/offline-cache-headless", 9223,
+		offlinecache.HeadlessBinaryPath, "/tmp/offline-cache-headless", 9223,
 		idleTeardown, scopeTestLimits(), mockExec, mockOS, wrapper.NewClock(), mockHTTP, logger,
 	)
 	return &downloaderTestSetup{ctrl: ctrl, mockExec: mockExec, mockOS: mockOS, mockHTTP: mockHTTP, downloader: d}, ctrl
@@ -169,7 +169,11 @@ func (ts *downloaderTestSetup) expectCgroupReadRaw(content string, err error) {
 // contract, so backstop kills (procCancel) are observable too. procCtx
 // points at the context the spawn received.
 func (ts *downloaderTestSetup) expectScopedStart(t *testing.T) (spawnArgs *[]string, procCtx *context.Context, releaseWait func()) {
-	return ts.expectScopedBrowserStart(t, mocks.NewMockExecCmd(ts.ctrl))
+	cmd := mocks.NewMockExecCmd(ts.ctrl)
+	// SIGTERM is ignored here, so the grace expires and the systemctl stop
+	// each test wires is what ends the process.
+	cmd.EXPECT().Terminate().Return(nil).AnyTimes()
+	return ts.expectScopedBrowserStart(t, cmd)
 }
 
 func (ts *downloaderTestSetup) expectScopedBrowserStart(t *testing.T, mockCmd *mocks.MockExecCmd) (spawnArgs *[]string, procCtx *context.Context, releaseWait func()) {
@@ -216,7 +220,7 @@ func TestDownloader_ScopedFeralDisplayClosesBrowserBeforeStoppingScope(t *testin
 			ts := setupScopedDownloader(t)
 			ts.t = t
 			ts.downloader = offlinecache.NewDownloader(
-				offlinecache.DefaultHeadlessBinaryPath, "/tmp/offline-cache-headless", 9223,
+				offlinecache.HeadlessBinaryPath, "/tmp/offline-cache-headless", 9223,
 				time.Minute, scopeTestLimits(), ts.mockExec, ts.mockOS, wrapper.NewClock(), ts.mockHTTP, zaptest.NewLogger(t),
 			)
 			ts.expectScopeProbe(nil)
@@ -273,6 +277,7 @@ func (ts *downloaderTestSetup) expectWrappedPlainStart(t *testing.T) (procCtx *c
 	var captured context.Context
 	mockCmd := mocks.NewMockExecCmd(ts.ctrl)
 	mockCmd.EXPECT().Start().Return(nil).Times(1)
+	mockCmd.EXPECT().Terminate().Return(nil).AnyTimes()
 	mockCmd.EXPECT().Wait().DoAndReturn(func() error {
 		<-captured.Done()
 		return context.Canceled
@@ -323,8 +328,8 @@ func TestDownloader_ScopedStart_WrapsChromiumWithResourceLimits(t *testing.T) {
 	assert.Contains(t, args, "--property=MemoryMax=2147483648")
 	// The wrapped command is the untouched Chromium invocation.
 	assert.Contains(t, args, "--")
-	assert.Contains(t, args, "/usr/bin/chromium")
-	assert.Contains(t, args, "--headless=new")
+	assert.Contains(t, args, offlinecache.HeadlessBinaryPath)
+	assert.Contains(t, args, "--ffos-headless")
 	assert.Contains(t, args, "--remote-debugging-port=9223")
 
 	// The argv wrapper must sit BETWEEN the scope separator and the binary,
@@ -335,7 +340,7 @@ func TestDownloader_ScopedStart_WrapsChromiumWithResourceLimits(t *testing.T) {
 	// not have.
 	sep := slices.Index(args, "--")
 	require.NotEqual(t, -1, sep, "scope args must terminate with --")
-	wantPrefix := append(scopeTestWrapper(), "/usr/bin/chromium")
+	wantPrefix := append(scopeTestWrapper(), offlinecache.HeadlessBinaryPath)
 	require.GreaterOrEqual(t, len(args), sep+1+len(wantPrefix))
 	assert.Equal(t, wantPrefix, args[sep+1:sep+1+len(wantPrefix)])
 
@@ -348,7 +353,7 @@ func TestDownloader_ScopedStart_WrapsChromiumWithResourceLimits(t *testing.T) {
 		return []byte{}, nil
 	}).Times(1)
 	ts.mockExec.EXPECT().
-		CommandContext(gomock.Any(), "systemctl", "--user", "stop", "feral-offline-capture-1.scope").
+		CommandContext(gomock.Any(), "systemctl", "--user", "stop", "feral-offline-capture-1.scop[e]").
 		Return(stopCmd).Times(1)
 
 	ts.downloader.Release()
@@ -375,8 +380,8 @@ func TestDownloader_ScopedStart_FallsBackToPinnedPlainSpawnWhenScopeUnavailable(
 	require.NoError(t, err)
 	assert.Equal(t, "http://127.0.0.1:9223", endpoint)
 	// Chromium keeps its normal flags, behind the wrapper.
-	assert.Contains(t, ts.lastStartArgs, "--headless=new")
-	wantPrefix := append(scopeTestWrapper()[1:], "/usr/bin/chromium")
+	assert.Contains(t, ts.lastStartArgs, "--ffos-headless")
+	wantPrefix := append(scopeTestWrapper()[1:], offlinecache.HeadlessBinaryPath)
 	require.GreaterOrEqual(t, len(ts.lastStartArgs), len(wantPrefix))
 	assert.Equal(t, wantPrefix, ts.lastStartArgs[:len(wantPrefix)])
 
@@ -407,11 +412,11 @@ func TestDownloader_ScopedStart_FallsBackToBareSpawnWhenWrapperAlsoUnavailable(t
 	ts.expectWrapperProbe(errors.New("taskset: command not found"))
 	ts.expectEnvOnlyWrapperProbe(errors.New("env: command not found"))
 	ts.expectScopeProbeOnly(errors.New("Failed to connect to bus"), nil)
-	procCtx := ts.expectSuccessfulStart(t) // bare /usr/bin/chromium
+	procCtx := ts.expectSuccessfulStart(t) // bare /usr/bin/feral-display
 
 	_, err := ts.downloader.Acquire(context.Background())
 	require.NoError(t, err)
-	assert.Contains(t, ts.lastStartArgs, "--headless=new")
+	assert.Contains(t, ts.lastStartArgs, "--ffos-headless")
 	assert.NotContains(t, ts.lastStartArgs, "taskset")
 
 	require.Len(t, observed.FilterMessageSnippet("WITHOUT resource limits").All(), 1,
@@ -461,7 +466,7 @@ func TestDownloader_ScopedStart_WarnsWhenChromiumEscapesItsScope(t *testing.T) {
 		return []byte{}, nil
 	}).Times(1)
 	ts.mockExec.EXPECT().
-		CommandContext(gomock.Any(), "systemctl", "--user", "stop", "feral-offline-capture-1.scope").
+		CommandContext(gomock.Any(), "systemctl", "--user", "stop", "feral-offline-capture-1.scop[e]").
 		Return(stopCmd).Times(1)
 
 	ts.downloader.Release()
@@ -498,7 +503,7 @@ func TestDownloader_ScopedStart_NoEscapeWarningWhenCgroupUnreadable(t *testing.T
 		return []byte{}, nil
 	}).Times(1)
 	ts.mockExec.EXPECT().
-		CommandContext(gomock.Any(), "systemctl", "--user", "stop", "feral-offline-capture-1.scope").
+		CommandContext(gomock.Any(), "systemctl", "--user", "stop", "feral-offline-capture-1.scop[e]").
 		Return(stopCmd).Times(1)
 
 	ts.downloader.Release()
@@ -529,7 +534,7 @@ func TestDownloader_ScopedStart_NoEscapeWarningWhenChromiumStaysInScope(t *testi
 		return []byte{}, nil
 	}).Times(1)
 	ts.mockExec.EXPECT().
-		CommandContext(gomock.Any(), "systemctl", "--user", "stop", "feral-offline-capture-1.scope").
+		CommandContext(gomock.Any(), "systemctl", "--user", "stop", "feral-offline-capture-1.scop[e]").
 		Return(stopCmd).Times(1)
 
 	ts.downloader.Release()
@@ -563,7 +568,7 @@ func TestDownloader_ScopedTeardown_BackstopKillsAndResweepsOnStopFailure(t *test
 	stopCmd := mocks.NewMockExecCmd(ts.ctrl)
 	stopCmd.EXPECT().CombinedOutput().Return([]byte("boom"), errors.New("systemctl wedged")).Times(1)
 	ts.mockExec.EXPECT().
-		CommandContext(gomock.Any(), "systemctl", "--user", "stop", "feral-offline-capture-1.scope").
+		CommandContext(gomock.Any(), "systemctl", "--user", "stop", "feral-offline-capture-1.scop[e]").
 		Return(stopCmd).Times(1)
 
 	ts.downloader.Release()
@@ -594,7 +599,7 @@ func TestDownloader_ScopedTeardown_BackstopKillsAndResweepsOnStopFailure(t *test
 		return []byte{}, nil
 	}).Times(1)
 	ts.mockExec.EXPECT().
-		CommandContext(gomock.Any(), "systemctl", "--user", "stop", "feral-offline-capture-2.scope").
+		CommandContext(gomock.Any(), "systemctl", "--user", "stop", "feral-offline-capture-2.scop[e]").
 		Return(stop2).Times(1)
 
 	ts.downloader.Release()
@@ -633,7 +638,7 @@ func TestDownloader_Close_BoundsWaitWhenScopedTeardownAlreadyInFlight(t *testing
 		return []byte{}, nil
 	}).Times(1)
 	ts.mockExec.EXPECT().
-		CommandContext(gomock.Any(), "systemctl", "--user", "stop", "feral-offline-capture-1.scope").
+		CommandContext(gomock.Any(), "systemctl", "--user", "stop", "feral-offline-capture-1.scop[e]").
 		Return(stopCmd).Times(1)
 
 	ts.downloader.Release()
@@ -654,10 +659,11 @@ func TestDownloader_Close_BoundsWaitWhenScopedTeardownAlreadyInFlight(t *testing
 }
 
 // TestDownloader_ScopedGeneration_SelfExitReapsAndNextAcquireStartsFresh
-// covers a scoped Chromium dying on its own (crash, or the cgroup
-// MemoryMax OOM kill this feature introduces): the reaper must clear the
-// generation INCLUDING its scope unit (no systemctl stop is ever issued
-// for it), and the next Acquire starts a fresh scope with a new unit name.
+// covers a scoped browser dying on its own (crash, or the cgroup
+// MemoryMax OOM kill this feature introduces): the reaper stops the dead
+// generation's scope (helpers may outlive the browser), clears the
+// generation INCLUDING its scope unit, and the next Acquire starts a fresh
+// scope with a new unit name.
 func TestDownloader_ScopedGeneration_SelfExitReapsAndNextAcquireStartsFresh(t *testing.T) {
 	ts := setupScopedDownloader(t)
 	ts.t = t
@@ -670,14 +676,20 @@ func TestDownloader_ScopedGeneration_SelfExitReapsAndNextAcquireStartsFresh(t *t
 	_, err := ts.downloader.Acquire(context.Background())
 	require.NoError(t, err)
 
-	// Chromium dies on its own mid-hold (e.g. cgroup OOM kill).
+	// The reaper stops the dead generation's scope before the reap
+	// completes.
+	stop1 := mocks.NewMockExecCmd(ts.ctrl)
+	stop1.EXPECT().CombinedOutput().Return([]byte{}, nil).Times(1)
+	ts.mockExec.EXPECT().
+		CommandContext(gomock.Any(), "systemctl", "--user", "stop", "feral-offline-capture-1.scop[e]").
+		Return(stop1).Times(1)
+
+	// The browser dies on its own mid-hold (e.g. cgroup OOM kill).
 	releaseWait1()
 	ts.downloader.Release()
 
 	// A subsequent Acquire must eventually observe the reaped generation
-	// and start a FRESH scope (seq 2) — never issue a systemctl stop for
-	// the dead one (no such expectation is registered: gomock fails on
-	// any stop call). The reap is asynchronous (the reaper goroutine runs
+	// and start a FRESH scope (seq 2). The reap is asynchronous (the reaper goroutine runs
 	// whenever Wait returns), so an Acquire landing before it simply
 	// reuses the dying generation — poll until the fresh spawn happens.
 	ts.expectCgroupReadInScope("feral-offline-capture-2.scope")
@@ -702,7 +714,7 @@ func TestDownloader_ScopedGeneration_SelfExitReapsAndNextAcquireStartsFresh(t *t
 		return []byte{}, nil
 	}).Times(1)
 	ts.mockExec.EXPECT().
-		CommandContext(gomock.Any(), "systemctl", "--user", "stop", "feral-offline-capture-2.scope").
+		CommandContext(gomock.Any(), "systemctl", "--user", "stop", "feral-offline-capture-2.scop[e]").
 		Return(stopCmd).Times(1)
 
 	ts.downloader.Release()
@@ -719,7 +731,7 @@ func setupScopedDownloaderLimits(t *testing.T, limits offlinecache.HeadlessLimit
 	mockOS.EXPECT().MkdirAll(gomock.Any(), gomock.Any()).Return(nil).AnyTimes()
 
 	d := offlinecache.NewDownloader(
-		"/usr/bin/chromium", "/tmp/offline-cache-headless", 9223,
+		offlinecache.HeadlessBinaryPath, "/tmp/offline-cache-headless", 9223,
 		time.Minute, limits, mockExec, mockOS, wrapper.NewClock(), mockHTTP, zaptest.NewLogger(t),
 	)
 	return &downloaderTestSetup{ctrl: ctrl, mockExec: mockExec, mockOS: mockOS, mockHTTP: mockHTTP, downloader: d, t: t}
@@ -774,7 +786,7 @@ func TestDownloader_CaptureWrapper_HonoursCPUSpecSyntax(t *testing.T) {
 			args := *spawnArgs
 			sep := slices.Index(args, "--")
 			require.NotEqual(t, -1, sep)
-			want := append(slices.Clone(tc.wantWrapper), "/usr/bin/chromium")
+			want := append(slices.Clone(tc.wantWrapper), offlinecache.HeadlessBinaryPath)
 			require.GreaterOrEqual(t, len(args), sep+1+len(want))
 			assert.Equal(t, want, args[sep+1:sep+1+len(want)])
 
@@ -784,7 +796,7 @@ func TestDownloader_CaptureWrapper_HonoursCPUSpecSyntax(t *testing.T) {
 				return []byte{}, nil
 			}).Times(1)
 			ts.mockExec.EXPECT().
-				CommandContext(gomock.Any(), "systemctl", "--user", "stop", "feral-offline-capture-1.scope").
+				CommandContext(gomock.Any(), "systemctl", "--user", "stop", "feral-offline-capture-1.scop[e]").
 				Return(stopCmd).Times(1)
 			ts.downloader.Release()
 			require.NoError(t, ts.downloader.Close())
@@ -817,7 +829,7 @@ func TestDownloader_CaptureWrapper_KeepsEscapePreventionWhenTasksetUnusable(t *t
 	assert.Contains(t, args, "--property=CPUQuota=300%", "the quota must survive a missing taskset")
 	sep := slices.Index(args, "--")
 	require.NotEqual(t, -1, sep)
-	assert.Equal(t, []string{"env", "-u", "DBUS_SESSION_BUS_ADDRESS", "/usr/bin/chromium"}, args[sep+1:sep+5])
+	assert.Equal(t, []string{"env", "-u", "DBUS_SESSION_BUS_ADDRESS", offlinecache.HeadlessBinaryPath}, args[sep+1:sep+5])
 
 	stopCmd := mocks.NewMockExecCmd(ts.ctrl)
 	stopCmd.EXPECT().CombinedOutput().DoAndReturn(func() ([]byte, error) {
@@ -825,7 +837,7 @@ func TestDownloader_CaptureWrapper_KeepsEscapePreventionWhenTasksetUnusable(t *t
 		return []byte{}, nil
 	}).Times(1)
 	ts.mockExec.EXPECT().
-		CommandContext(gomock.Any(), "systemctl", "--user", "stop", "feral-offline-capture-1.scope").
+		CommandContext(gomock.Any(), "systemctl", "--user", "stop", "feral-offline-capture-1.scop[e]").
 		Return(stopCmd).Times(1)
 	ts.downloader.Release()
 	require.NoError(t, ts.downloader.Close())

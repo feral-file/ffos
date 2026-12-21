@@ -21,7 +21,6 @@ import (
 	"github.com/feral-file/ffos-user/components/feral-controld/commands"
 	"github.com/feral-file/ffos-user/components/feral-controld/dp1"
 	"github.com/feral-file/ffos-user/components/feral-controld/mediahealth"
-	"github.com/feral-file/ffos-user/components/feral-controld/mocks"
 	"github.com/feral-file/ffos-user/components/feral-controld/status"
 )
 
@@ -34,11 +33,11 @@ func TestDisplayPlaylist_DropsAControllerSkipMap(t *testing.T) {
 		ProcessPlaylistURLForCast(ts.ctx, playlistURL, gomock.Any()).
 		Return(probeTestPlaylist("https://origin.example/alive"), dp1.CastPlan{}, nil).
 		Times(1)
-	var expr string
-	ts.mockCDP.EXPECT().
-		Send(mocks.METHOD_EVALUATE, gomock.Any()).
-		DoAndReturn(func(_ string, params map[string]interface{}) (interface{}, error) {
-			expr, _ = params["expression"].(string)
+	var sentJSON string
+	ts.mockPlayer.EXPECT().
+		Send(gomock.Any()).
+		DoAndReturn(func(payload string) (interface{}, error) {
+			sentJSON = payload
 			return playerOkResponse(), nil
 		}).
 		Times(1)
@@ -51,7 +50,7 @@ func TestDisplayPlaylist_DropsAControllerSkipMap(t *testing.T) {
 	command.Arguments["mediaHealth"] = "injected"
 	_, err := ts.handler.Process(ts.ctx, command)
 	require.NoError(t, err)
-	assert.NotContains(t, expr, "mediaHealth")
+	assert.NotContains(t, sentJSON, "mediaHealth")
 }
 
 func TestSourceUnreachableError_RendersReasonCodesNeverURLs(t *testing.T) {

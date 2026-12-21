@@ -32,8 +32,7 @@ type DBus interface {
 	Call(ctx context.Context, name string, path godbus.Path, iface godbus.Interface, method godbus.Member, args ...any) ([]any, error)
 	// Send emits a signal on the session bus under controld's own identity
 	// (INTERFACE/PATH above) — the outbound counterpart to Call/OnBusSignal,
-	// which are both inbound. Its one caller (the cdp_stuck report,
-	// ffos-user#356) went with the CDP client; nothing emits today.
+	// which are both inbound. Nothing emits today.
 	Send(payload godbus.DBusPayload) error
 	OnBusSignal(handler godbus.BusSignalHandler)
 	RemoveBusSignal(handler godbus.BusSignalHandler)

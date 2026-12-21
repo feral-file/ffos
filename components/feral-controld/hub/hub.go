@@ -7,7 +7,6 @@ import (
 	"net"
 	"net/http"
 	"strconv"
-	"strings"
 	"time"
 
 	"github.com/prometheus/client_golang/prometheus"
@@ -41,23 +40,16 @@ type Hub interface {
 }
 
 type hub struct {
-	ctx                 context.Context
-	logger              *zap.Logger
-	server              wrapper.HTTPServer
-	wsHandler           ws.WS
-	cmdHandler          commandrouter.Handler
-	statusProvider      StatusProvider
-	capturer            screenshot.Capturer
-	json                wrapper.JSON
-	reqSlots            chan struct{}
-	screenshotSlots     chan struct{}
-	logEndpoint         string
-	logAPIKey           string
-	logEnvironment      string
-	logSampleRate       float64
-	logSessionSampler   func(deviceID, sessionID string, sampleRate float64) bool
-	logHTTPClient       *http.Client
-	logDeliveryDisabled bool
+	ctx             context.Context
+	logger          *zap.Logger
+	server          wrapper.HTTPServer
+	wsHandler       ws.WS
+	cmdHandler      commandrouter.Handler
+	statusProvider  StatusProvider
+	capturer        screenshot.Capturer
+	json            wrapper.JSON
+	reqSlots        chan struct{}
+	screenshotSlots chan struct{}
 
 	// contactObserver, when set, is invoked once per request on the counted
 	// control-plane routes (command, status, status_v2) from a NON-loopback
@@ -94,41 +86,6 @@ func New(
 	json wrapper.JSON,
 	logger *zap.Logger,
 ) Hub {
-	return NewWithLogEndpoint(ctx, wsHandler, cmdHandler, statusProvider, capturer, server, json, logger, "")
-}
-
-// NewWithLogEndpoint creates the hub with the same effective FF1 stream used
-// by the daemon logger, so player and controld records cannot split pipelines.
-func NewWithLogEndpoint(
-	ctx context.Context,
-	wsHandler ws.WS,
-	cmdHandler commandrouter.Handler,
-	statusProvider StatusProvider,
-	capturer screenshot.Capturer,
-	server wrapper.HTTPServer,
-	json wrapper.JSON,
-	logger *zap.Logger,
-	logEndpoint string,
-) Hub {
-	return NewWithLogDelivery(ctx, wsHandler, cmdHandler, statusProvider, capturer, server, json, logger, logEndpoint, "", fflogger.DefaultEnvironment, 1)
-}
-
-// NewWithLogDelivery creates the hub with the resolved endpoint and upload
-// policy shared by daemon logging and the player proxy.
-func NewWithLogDelivery(
-	ctx context.Context,
-	wsHandler ws.WS,
-	cmdHandler commandrouter.Handler,
-	statusProvider StatusProvider,
-	capturer screenshot.Capturer,
-	server wrapper.HTTPServer,
-	json wrapper.JSON,
-	logger *zap.Logger,
-	logEndpoint string,
-	logAPIKey string,
-	logEnvironment string,
-	logSampleRate float64,
-) Hub {
 	if server == nil {
 		httpServer := &http.Server{
 			Addr:              HUB_ADDRESS,
@@ -139,17 +96,6 @@ func NewWithLogDelivery(
 			IdleTimeout:       IDLE_TIMEOUT,
 		}
 		server = wrapper.NewHTTPServer(httpServer)
-	}
-	if strings.TrimSpace(logEndpoint) == "" {
-		logEndpoint = fflogger.DefaultStreamEndpoint
-	}
-	if strings.TrimSpace(logEnvironment) == "" {
-		logEnvironment = fflogger.DefaultEnvironment
-	}
-	if logSampleRate < 0 {
-		logSampleRate = 0
-	} else if logSampleRate > 1 {
-		logSampleRate = 1
 	}
 	h := &hub{
 		ctx:            ctx,
@@ -164,14 +110,7 @@ func NewWithLogDelivery(
 		// Keep the renderer capture and its potentially backpressured HTTP write
 		// in one single-flight lifetime. The capturer's own slot ends when it
 		// returns and therefore cannot bound retained response images by itself.
-		screenshotSlots:     make(chan struct{}, 1),
-		logEndpoint:         logEndpoint,
-		logAPIKey:           strings.TrimSpace(logAPIKey),
-		logEnvironment:      strings.TrimSpace(logEnvironment),
-		logSampleRate:       logSampleRate,
-		logSessionSampler:   samplePlayerSession,
-		logHTTPClient:       &http.Client{Timeout: 10 * time.Second},
-		logDeliveryDisabled: logSampleRate <= 0 || strings.TrimSpace(logAPIKey) == "",
+		screenshotSlots: make(chan struct{}, 1),
 	}
 	h.routes()
 	return h
@@ -202,7 +141,6 @@ func (h *hub) routes() {
 	mux.HandleFunc("/api/notification", h.withMiddleware("notification", h.handleNotification))
 	mux.HandleFunc("/api/status", h.withMiddleware("status", h.handleStatus))
 	mux.HandleFunc("/api/v2/status", h.withMiddleware("status_v2", h.handleStatusV2))
-	mux.HandleFunc("/api/logs", h.withMiddleware("player_logs", h.handlePlayerLogs))
 	mux.HandleFunc("/api/screenshot", h.withMiddleware("screenshot", h.handleScreenshot))
 	mux.HandleFunc("/metrics", h.withMiddleware("metrics", metrics.ServeHTTP))
 

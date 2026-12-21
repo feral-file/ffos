@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"maps"
 	"net"
 	"slices"
 	"sync/atomic"
@@ -41,9 +40,6 @@ type Client struct {
 	// limits is what the player last reported in hello, or ReleasedLimits. It
 	// is read from other goroutines (the advertised status), hence atomic.
 	limits atomic.Pointer[PlayerLimits]
-	// versions overrides what hello offers. Nil means offeredVersions; tests
-	// set it to speak as a released, version 1 only, controld.
-	versions []int
 	// documents caches what playlist.get returned, by digest. It has its own
 	// lock because Snapshot reads it after the lane is released.
 	documents documentCache
@@ -173,10 +169,10 @@ func (c *Client) exchangeAll(ctx context.Context, method string, all []any, resu
 	}()
 	if c.instance == "" {
 		var hello Hello
-		if err := exchange(connection, Request{Version: Version, ID: uuid.NewString(), Method: "hello", Params: map[string]any{"client": c.Name, "versions": c.offered()}}, &hello); err != nil {
+		if err := exchange(connection, Request{Version: Version, ID: uuid.NewString(), Method: "hello", Params: map[string]any{"client": c.Name, "versions": []int{ReferenceVersion}}}, &hello); err != nil {
 			return fmt.Errorf("native player negotiation: %w", err)
 		}
-		if !negotiable(hello.Version) || hello.Instance == "" || hello.Instance != hello.Snapshot.Instance || hello.Snapshot.Generation == 0 {
+		if hello.Version != ReferenceVersion || hello.Instance == "" || hello.Instance != hello.Snapshot.Instance || hello.Snapshot.Generation == 0 {
 			return errors.New("native player returned inconsistent negotiation")
 		}
 		c.instance, c.generation = hello.Instance, hello.Snapshot.Generation
@@ -190,17 +186,6 @@ func (c *Client) exchangeAll(ctx context.Context, method string, all []any, resu
 	}
 	requests := make([]Request, 0, len(all))
 	for _, params := range all {
-		// Negotiate on this connection, including after a player restart.
-		if p, ok := params.(map[string]any); ok && p["playbackPlan"] != nil && !slices.Contains(c.capabilities, "playback.plan.v1") {
-			legacy := maps.Clone(p)
-			delete(legacy, "playbackPlan")
-			params = legacy
-		}
-		if method == "overlay.set" {
-			if p, ok := params.(map[string]any); ok && p["owner"] == "setup" && !slices.Contains(c.capabilities, "overlay.setup.v1") {
-				return &RemoteError{Code: "unsupported", Message: "native player lacks overlay.setup.v1"}
-			}
-		}
 		if params == nil {
 			params = map[string]any{}
 		}
@@ -270,20 +255,7 @@ func (c *Client) exchangeAll(ctx context.Context, method string, all []any, resu
 	if result == nil {
 		return nil
 	}
-	if err := json.Unmarshal(raw, result); err != nil {
-		return err
-	}
-	if snapshot, ok := result.(*Snapshot); ok {
-		snapshot.PlaybackPlanV1 = slices.Contains(c.capabilities, "playback.plan.v1")
-	}
-	return nil
-}
-
-func (c *Client) offered() []int {
-	if c.versions != nil {
-		return c.versions
-	}
-	return offeredVersions
+	return json.Unmarshal(raw, result)
 }
 
 // Close releases any held input and closes the connection after in-flight work.
@@ -314,7 +286,7 @@ func keepsConnection(err error) bool {
 
 func readOnly(method string) bool {
 	switch method {
-	case "state.get", "health.get", "artworkPermissions.get", "policy.get", "history.list", "history.resolve", "playlist.get":
+	case "state.get", "health.get", "artworkPermissions.get", "policy.get", "history.list", "history.resolve", "playlist.get", "presentation.layout":
 		return true
 	default:
 		return false

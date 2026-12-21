@@ -79,9 +79,6 @@ func TestConfigManager_Load_Success_ExistingFile(t *testing.T) {
 	defer ts.teardown()
 
 	configData := `{
-		"cdp": {
-			"endpoint": "http://localhost:9222"
-		},
 		"relayer": {
 			"endpoint": "wss://relay.feralfile.com",
 			"apiKey": "test-api-key"
@@ -190,8 +187,8 @@ func TestConfigManager_Load_Success_AlreadyLoaded(t *testing.T) {
 	defer ts.teardown()
 
 	configData := `{
-		"cdp": {
-			"endpoint": "http://localhost:9222"
+		"relayer": {
+			"endpoint": "wss://relay.test.com"
 		}
 	}`
 
@@ -327,9 +324,6 @@ func TestConfigManager_Get_AfterLoad(t *testing.T) {
 	defer ts.teardown()
 
 	configData := `{
-		"cdp": {
-			"endpoint": "http://localhost:9222"
-		},
 		"relayer": {
 			"endpoint": "wss://relay.feralfile.com"
 		}
@@ -411,9 +405,6 @@ func TestConfigManager_ConcurrentLoad(t *testing.T) {
 	defer ts.teardown()
 
 	configData := `{
-		"cdp": {
-			"endpoint": "http://concurrent-test:9222"
-		},
 		"relayer": {
 			"endpoint": "wss://concurrent-relay.test.com"
 		}
@@ -489,8 +480,8 @@ func TestConfig_Load_Success(t *testing.T) {
 	config.InjectConfigManagerForTesting(cm)
 
 	configData := `{
-		"cdp": {
-			"endpoint": "http://global-test:9222"
+		"relayer": {
+			"endpoint": "wss://global-test.relay.com"
 		}
 	}`
 
@@ -908,4 +899,14 @@ func TestWeb3TuningPermissiveDecode(t *testing.T) {
 	if got := c.Web3Tuning(nil); got.Disabled {
 		t.Error("a malformed block with a nil logger must still default to enabled")
 	}
+}
+
+// An image config written before the binary path override was removed must
+// keep loading: the retired key is ignored, never a startup failure.
+func TestOfflineCacheConfig_RetiredHeadlessBinaryPathStillParses(t *testing.T) {
+	var c config.Config
+	require.NoError(t, json.Unmarshal([]byte(`{"offlineCache":{"enabled":true,"headlessBinaryPath":"/usr/bin/feral-display","headlessDebugPort":9223}}`), &c))
+	require.NotNil(t, c.OfflineCache)
+	assert.True(t, c.OfflineCache.Enabled)
+	assert.Equal(t, 9223, c.OfflineCache.HeadlessDebugPort)
 }

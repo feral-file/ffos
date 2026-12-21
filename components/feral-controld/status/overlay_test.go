@@ -2,7 +2,7 @@ package status
 
 // player_status's controld-owned overlay annotation (issue #381): whatever
 // overlay feral-controld's shared overlay.Controller currently has on the
-// player — mint pairing's or setupui's — is a CDP evaluation painted over
+// player — mint pairing's or setupui's — is an overlay painted over
 // the player page, not a navigation, so nothing else on this reply reflects
 // it. Filled from the overlay source when wired and something is showing,
 // omitted otherwise, and stable across polls so it never defeats the

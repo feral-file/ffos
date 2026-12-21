@@ -17,6 +17,10 @@ test "$(sha256sum vendor/vulkan-headers.tar.gz | cut -d ' ' -f 1)" = 75967a8288f
 mkdir -p vendor/vulkan-headers "$media_prefix/include"
 tar -xzf vendor/vulkan-headers.tar.gz --strip-components=1 -C vendor/vulkan-headers
 cp -R vendor/vulkan-headers/include/. "$media_prefix/include/"
+# FF_PREBUILT_DEPS=1: CI restored the install prefix from a cache keyed on
+# every input that decides it (.github/workflows/build-player.yaml). The
+# archive is still verified and unpacked because the install ships the licenses.
+if [ "${FF_PREBUILT_DEPS:-}" = 1 ]; then exit 0; fi
 export CFLAGS="${CFLAGS:-} -I${media_prefix}/include"
 export CXXFLAGS="${CXXFLAGS:-} -I${media_prefix}/include"
 meson setup --wipe build-media/placebo vendor/libplacebo-7.387.0 --prefix="$media_prefix" --libdir=lib --wrap-mode=nodownload --buildtype=debugoptimized \

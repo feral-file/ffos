@@ -51,7 +51,7 @@ func TestDownloader_FreshProbeReplacesTheCaptureProcessAndClearsItsProfile(t *te
 
 	exec := &probeTestExec{}
 	port := server.Listener.Addr().(*net.TCPAddr).Port
-	d := NewDownloader(DefaultHeadlessBinaryPath, root, port, time.Hour, HeadlessLimits{},
+	d := NewDownloader(HeadlessBinaryPath, root, port, time.Hour, HeadlessLimits{},
 		exec, wrapper.NewOS(), wrapper.NewClock(), wrapper.NewHTTPClient(), zaptest.NewLogger(t)).(*downloader)
 	defer func() { _ = d.Close() }()
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)

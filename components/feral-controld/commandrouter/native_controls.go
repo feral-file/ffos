@@ -19,14 +19,14 @@ import (
 // command instead of applying it to a work the controller did not observe.
 type NativeControlPlayer interface {
 	Snapshot(context.Context) (playerlink.Snapshot, error)
-	// SnapshotWithPlaylists also fills the playlist documents (player
-	// protocol version 2 sends references). Only checkStatus needs them.
+	// SnapshotWithPlaylists also fills the playlist documents (the player
+	// sends references). Only checkStatus needs them.
 	SnapshotWithPlaylists(context.Context) (playerlink.Snapshot, error)
 	Call(context.Context, string, any, any, *playerlink.Preconditions) error
 }
 
 // SetNativeControls wires typed playback/presentation controls. Missing wiring
-// fails explicitly; these commands have no CDP fallback during migration.
+// fails explicitly; these commands have no other path to the player.
 func SetNativeControls(h Handler, player NativeControlPlayer) {
 	h.(*handler).nativeControls = player
 }

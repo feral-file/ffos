@@ -46,17 +46,19 @@ func commandConstants(t *testing.T) map[string]string {
 	return out
 }
 
-// playerCommands is the ff-player CDP surface a controld command can fall
-// through to: CastCommand in src/models/cast_info.model.ts plus the
-// CDPRequestHandler.ts special cases (ping, mintPairingDisplay,
-// setupDisplay, get/setContentPolicy), read at ff-player main @41b266f.
-// When the player adds a command, add it here AND to commandTiers.
+// playerCommands are the command names without a commands.CMD_* constant that
+// a controld command can fall through to: the retired ff-player's CastCommand
+// names the native adapter still translates, plus mintPairingDisplay and
+// get/setContentPolicy. ff-player's enum-only refreshPlaylist/updateIndex,
+// the cursorUpdate no controller sends, and the ping/setupDisplay CDP special
+// cases are gone. When the adapter handles a new name, add it here AND to
+// commandTiers.
 var playerCommands = []string{
-	"connect", "disconnect", "checkStatus", "moveToArtwork", "updateIndex", "refreshArtwork",
-	"updateArtFraming", "updateDisplaySettings", "cursorUpdate", "displayPlaylist", "refreshPlaylist",
+	"connect", "disconnect", "checkStatus", "moveToArtwork", "refreshArtwork",
+	"updateArtFraming", "updateDisplaySettings", "displayPlaylist",
 	"setSleepMode", "setShuffle", "setLoop", "displayDefaultPlaylist", "updateDefaultDuration",
 	"getRecentlyPlayed", "resolveRecentlyPlayed", "setMediaHealth",
-	"ping", "mintPairingDisplay", "setupDisplay", "getContentPolicy", "setContentPolicy",
+	"mintPairingDisplay", "getContentPolicy", "setContentPolicy",
 }
 
 func TestEveryCommandHasATier(t *testing.T) {
@@ -100,7 +102,7 @@ func TestTierTableHasNoPhantoms(t *testing.T) {
 
 func TestTierOfAndAllows(t *testing.T) {
 	if TierOf("noSuchCommand") != TierOwner || TierOf("sshAccess") != TierOwner ||
-		TierOf("displayPlaylist") != TierController || TierOf("ping") != TierInternal {
+		TierOf("displayPlaylist") != TierController || TierOf("mintPairingDisplay") != TierInternal {
 		t.Fatal("TierOf")
 	}
 	// feral-file#3551 LAN-open: shutdown fails the undo test, uploadLogs
@@ -112,7 +114,7 @@ func TestTierOfAndAllows(t *testing.T) {
 	// Input to the work on screen is LAN-open: a displayPlaylist from the
 	// LAN can already put any page on the screen, so input adds nothing.
 	for _, cmd := range []string{"sendKeyboardEvent", "tapGesture", "doubleTapGesture", "longPressGesture",
-		"dragGesture", "clickAndDragGesture", "zoomGesture", "cursorUpdate"} {
+		"dragGesture", "clickAndDragGesture", "zoomGesture"} {
 		if TierOf(cmd) != TierController {
 			t.Errorf("TierOf(%q) = %s, want controller (LAN-open input)", cmd, TierOf(cmd))
 		}

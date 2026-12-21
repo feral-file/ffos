@@ -110,16 +110,16 @@ func TestCurrentBlockedByRefreshFallsBackToTheSourceWhenIDsChange(t *testing.T) 
 
 // newPolicyRefresher builds the smallest refresher that can run one
 // processPlayingPlaylist pass against a player status.
-func newPolicyRefresher(t *testing.T, statusContext string, store *contentpolicy.Store) (*refresher, *mocks.MockCDP, *string) {
+func newPolicyRefresher(t *testing.T, statusContext string, store *contentpolicy.Store) (*refresher, *mocks.MockPlayer, *string) {
 	t.Helper()
 	ctrl := gomock.NewController(t)
-	mockCDP := mocks.NewMockCDP(ctrl)
+	mockPlayer := mocks.NewMockPlayer(ctrl)
 	mockPoller := mocks.NewMockStatusPoller(ctrl)
 	mockDP1 := mocks.NewMockDP1(ctrl)
 	stubPassthroughCastPlan(mockDP1)
 
 	playlistURL := "https://example.test/feed.json"
-	mockCDP.EXPECT().Initialized().Return(true).AnyTimes()
+	mockPlayer.EXPECT().Ready().Return(true).AnyTimes()
 	mockPoller.EXPECT().FetchPlayerStatus(gomock.Any()).DoAndReturn(
 		func(context.Context) (*status.PlayerStatus, error) {
 			index := 0
@@ -141,22 +141,22 @@ func newPolicyRefresher(t *testing.T, statusContext string, store *contentpolicy
 		}).AnyTimes()
 
 	var sent string
-	mockCDP.EXPECT().Send(gomock.Any(), gomock.Any()).DoAndReturn(
-		func(_ string, params map[string]interface{}) (interface{}, error) {
-			sent, _ = params["expression"].(string)
+	mockPlayer.EXPECT().Send(gomock.Any()).DoAndReturn(
+		func(payload string) (interface{}, error) {
+			sent = payload
 			return map[string]interface{}{"message": map[string]interface{}{"ok": true}}, nil
 		}).AnyTimes()
 
 	r := &refresher{
 		context:       context.Background(),
-		player:        mocks.CommandSender{CDP: mockCDP},
+		player:        mocks.CommandSender{Player: mockPlayer},
 		statusPoller:  mockPoller,
 		dp1:           mockDP1,
 		json:          wrapper.NewJSON(),
 		contentPolicy: store,
 		logger:        zaptest.NewLogger(t),
 	}
-	return r, mockCDP, &sent
+	return r, mockPlayer, &sent
 }
 
 // A player that predates this feature omits contentContext from its status, so
@@ -198,60 +198,13 @@ func TestRefreshProjectsAKnownCuratedContext(t *testing.T) {
 	}
 }
 
-// A display-at source persisted before contentContext existed restores with an
-// empty value. It is non-zero, so player-status recovery is skipped and nothing
-// else would notice — and defaulting it to curated strips the mature items an
-// owner scheduled as personal, at the first refresh after an upgrade.
-func TestRefreshLeavesALegacySchedulerSourceUnprojected(t *testing.T) {
-	store, err := contentpolicy.Open(filepath.Join(t.TempDir(), "policy.json"), false)
-	if err != nil {
-		t.Fatal(err)
-	}
-	r, _, sent := newPolicyRefresher(t, "curated", store)
-	// A scheduler source from before the field existed takes precedence over
-	// player status, which is exactly why its emptiness has to be noticed here.
-	r.scheduler = &legacySourceScheduler{url: "https://example.test/feed.json"}
-	if err := r.processPlayingPlaylist(false); err != nil {
-		t.Fatal(err)
-	}
-	if !strings.Contains(*sent, "https://example.test/grown") {
-		t.Fatalf("a pre-feature scheduled source must not be reclassified as curated; sent=%s", *sent)
-	}
-}
-
-// legacySourceScheduler owns a source with no contentContext, the shape a
-// schedule persisted before this feature restores as.
-type legacySourceScheduler struct {
-	playlistschedule.Scheduler
-	url string
-}
-
-func (s *legacySourceScheduler) Source() playlistschedule.Source {
-	return playlistschedule.Source{PlaylistURL: s.url}
-}
-func (s *legacySourceScheduler) RestoredPending() bool                      { return false }
-func (s *legacySourceScheduler) SourceMatches(playlistschedule.Source) bool { return true }
-func (s *legacySourceScheduler) AuthorityToken() uint64                     { return 1 }
-func (s *legacySourceScheduler) WithPlayerPush(fn func())                   { fn() }
-func (s *legacySourceScheduler) SetProjector(playlistschedule.Projector)    {}
-func (s *legacySourceScheduler) Snapshot() playlistschedule.Snapshot {
-	return playlistschedule.Snapshot{}
-}
-func (s *legacySourceScheduler) Restore(playlistschedule.Snapshot)     {}
-func (s *legacySourceScheduler) Commit()                               {}
-func (s *legacySourceScheduler) HasCache() bool                        { return false }
-func (s *legacySourceScheduler) Prepare(p *dp1.Playlist) *dp1.Playlist { return p }
-func (s *legacySourceScheduler) PrepareWithSource(p *dp1.Playlist, _ playlistschedule.Source) *dp1.Playlist {
-	return p
-}
-
 // newInlineRefresher builds a refresher whose player is displaying a STATIC
 // inline playlist: the shape an app display request usually takes, and the one with no
 // refreshable source to re-resolve.
 func newInlineRefresher(t *testing.T, statusContext string, store *contentpolicy.Store) (*refresher, *string) {
 	t.Helper()
 	ctrl := gomock.NewController(t)
-	mockCDP := mocks.NewMockCDP(ctrl)
+	mockPlayer := mocks.NewMockPlayer(ctrl)
 	mockPoller := mocks.NewMockStatusPoller(ctrl)
 
 	mature := contentrating.RatingMature
@@ -260,7 +213,7 @@ func newInlineRefresher(t *testing.T, statusContext string, store *contentpolicy
 		{ID: "grown", Source: "https://example.test/grown", ContentRating: &mature},
 	}}}
 
-	mockCDP.EXPECT().Initialized().Return(true).AnyTimes()
+	mockPlayer.EXPECT().Ready().Return(true).AnyTimes()
 	mockPoller.EXPECT().FetchPlayerStatus(gomock.Any()).DoAndReturn(
 		func(context.Context) (*status.PlayerStatus, error) {
 			index := 1 // the mature item is the one on screen
@@ -273,9 +226,9 @@ func newInlineRefresher(t *testing.T, statusContext string, store *contentpolicy
 		}).AnyTimes()
 
 	var sent string
-	mockCDP.EXPECT().Send(gomock.Any(), gomock.Any()).DoAndReturn(
-		func(_ string, params map[string]interface{}) (interface{}, error) {
-			sent, _ = params["expression"].(string)
+	mockPlayer.EXPECT().Send(gomock.Any()).DoAndReturn(
+		func(payload string) (interface{}, error) {
+			sent = payload
 			return map[string]interface{}{"message": map[string]interface{}{"ok": true}}, nil
 		}).AnyTimes()
 
@@ -290,7 +243,7 @@ func newInlineRefresher(t *testing.T, statusContext string, store *contentpolicy
 
 	r := &refresher{
 		context:       context.Background(),
-		player:        mocks.CommandSender{CDP: mockCDP},
+		player:        mocks.CommandSender{Player: mockPlayer},
 		statusPoller:  mockPoller,
 		dp1:           mockDP1,
 		json:          wrapper.NewJSON(),
@@ -330,7 +283,7 @@ func TestStaticInlineRefreshRetiresNewlyBlockedContent(t *testing.T) {
 }
 
 // Nothing newly blocked must stay as cheap as it was before this path projected
-// at all: scope sync only, no CDP send.
+// at all: scope sync only, no player send.
 func TestStaticInlineRefreshSendsNothingWhenPolicyAdmitsEverything(t *testing.T) {
 	store, err := contentpolicy.Open(filepath.Join(t.TempDir(), "policy.json"), false)
 	if err != nil {
@@ -375,11 +328,9 @@ type authoritySpyScheduler struct {
 	pushed bool
 }
 
-func (s *authoritySpyScheduler) Source() playlistschedule.Source { return playlistschedule.Source{} }
 func (s *authoritySpyScheduler) RefreshSource(string) playlistschedule.Source {
 	return playlistschedule.Source{}
 }
-func (s *authoritySpyScheduler) RestoredPending() bool { return false }
 func (s *authoritySpyScheduler) AuthorityToken() uint64 {
 	if s.pushed {
 		return 2 // moved by the time the send closure runs
@@ -390,7 +341,6 @@ func (s *authoritySpyScheduler) WithPlayerPush(fn func()) {
 	s.pushed = true
 	fn()
 }
-func (s *authoritySpyScheduler) SetProjector(playlistschedule.Projector) {}
 
 // The inline policy re-send is built from a status read taken BEFORE the
 // projection, so it must run under the scheduler push lock and re-check the
@@ -421,7 +371,7 @@ func TestStaticInlineRefreshSkipsWhenPlaylistAuthorityMoved(t *testing.T) {
 func TestRefreshRetiresABlockedCurrentItemThatLeftTheFeed(t *testing.T) {
 	general, mature := contentrating.RatingGeneral, contentrating.RatingMature
 	ctrl := gomock.NewController(t)
-	mockCDP := mocks.NewMockCDP(ctrl)
+	mockPlayer := mocks.NewMockPlayer(ctrl)
 	mockPoller := mocks.NewMockStatusPoller(ctrl)
 	mockDP1 := mocks.NewMockDP1(ctrl)
 	stubPassthroughCastPlan(mockDP1)
@@ -431,7 +381,7 @@ func TestRefreshRetiresABlockedCurrentItemThatLeftTheFeed(t *testing.T) {
 	// On screen: a mature item. It is NOT in the refreshed feed below.
 	onScreen := []dp1playlist.PlaylistItem{{ID: "gone", Source: "https://example.test/gone", ContentRating: &mature}}
 
-	mockCDP.EXPECT().Initialized().Return(true).AnyTimes()
+	mockPlayer.EXPECT().Ready().Return(true).AnyTimes()
 	mockPoller.EXPECT().FetchPlayerStatus(gomock.Any()).DoAndReturn(
 		func(context.Context) (*status.PlayerStatus, error) {
 			return &status.PlayerStatus{
@@ -452,9 +402,9 @@ func TestRefreshRetiresABlockedCurrentItemThatLeftTheFeed(t *testing.T) {
 		}).AnyTimes()
 
 	var sent string
-	mockCDP.EXPECT().Send(gomock.Any(), gomock.Any()).DoAndReturn(
-		func(_ string, params map[string]interface{}) (interface{}, error) {
-			sent, _ = params["expression"].(string)
+	mockPlayer.EXPECT().Send(gomock.Any()).DoAndReturn(
+		func(payload string) (interface{}, error) {
+			sent = payload
 			return map[string]interface{}{"message": map[string]interface{}{"ok": true}}, nil
 		}).AnyTimes()
 
@@ -464,7 +414,7 @@ func TestRefreshRetiresABlockedCurrentItemThatLeftTheFeed(t *testing.T) {
 	}
 	r := &refresher{
 		context:       context.Background(),
-		player:        mocks.CommandSender{CDP: mockCDP},
+		player:        mocks.CommandSender{Player: mockPlayer},
 		statusPoller:  mockPoller,
 		dp1:           mockDP1,
 		json:          wrapper.NewJSON(),
@@ -537,7 +487,7 @@ func TestRefreshSendsCuratedForALegacySource_KnownGap(t *testing.T) {
 func newUnresolvableSourceRefresher(t *testing.T, rating *contentrating.Rating, store *contentpolicy.Store) (*refresher, *string) {
 	t.Helper()
 	ctrl := gomock.NewController(t)
-	mockCDP := mocks.NewMockCDP(ctrl)
+	mockPlayer := mocks.NewMockPlayer(ctrl)
 	mockPoller := mocks.NewMockStatusPoller(ctrl)
 	mockDP1 := mocks.NewMockDP1(ctrl)
 	stubPassthroughCastPlan(mockDP1)
@@ -546,7 +496,7 @@ func newUnresolvableSourceRefresher(t *testing.T, rating *contentrating.Rating, 
 	index := 0
 	onScreen := []dp1playlist.PlaylistItem{{ID: "showing", Source: "https://example.test/showing", ContentRating: rating}}
 
-	mockCDP.EXPECT().Initialized().Return(true).AnyTimes()
+	mockPlayer.EXPECT().Ready().Return(true).AnyTimes()
 	mockPoller.EXPECT().FetchPlayerStatus(gomock.Any()).DoAndReturn(
 		func(context.Context) (*status.PlayerStatus, error) {
 			return &status.PlayerStatus{
@@ -564,15 +514,15 @@ func newUnresolvableSourceRefresher(t *testing.T, rating *contentrating.Rating, 
 		}).AnyTimes()
 
 	var sent string
-	mockCDP.EXPECT().Send(gomock.Any(), gomock.Any()).DoAndReturn(
-		func(_ string, params map[string]interface{}) (interface{}, error) {
-			sent, _ = params["expression"].(string)
+	mockPlayer.EXPECT().Send(gomock.Any()).DoAndReturn(
+		func(payload string) (interface{}, error) {
+			sent = payload
 			return map[string]interface{}{"message": map[string]interface{}{"ok": true}}, nil
 		}).AnyTimes()
 
 	r := &refresher{
 		context:       context.Background(),
-		player:        mocks.CommandSender{CDP: mockCDP},
+		player:        mocks.CommandSender{Player: mockPlayer},
 		statusPoller:  mockPoller,
 		dp1:           mockDP1,
 		json:          wrapper.NewJSON(),
@@ -650,27 +600,15 @@ type retainedSourceScheduler struct {
 	source     playlistschedule.Source
 }
 
-func (s *retainedSourceScheduler) Source() playlistschedule.Source { return playlistschedule.Source{} }
 func (s *retainedSourceScheduler) RefreshSource(playlistID string) playlistschedule.Source {
 	if playlistID == "" || playlistID != s.playlistID {
 		return playlistschedule.Source{}
 	}
 	return s.source
 }
-func (s *retainedSourceScheduler) RestoredPending() bool                   { return false }
-func (s *retainedSourceScheduler) AuthorityToken() uint64                  { return 1 }
-func (s *retainedSourceScheduler) WithPlayerPush(fn func())                { fn() }
-func (s *retainedSourceScheduler) SetProjector(playlistschedule.Projector) {}
-func (s *retainedSourceScheduler) Snapshot() playlistschedule.Snapshot {
-	return playlistschedule.Snapshot{}
-}
-func (s *retainedSourceScheduler) Restore(playlistschedule.Snapshot)     {}
-func (s *retainedSourceScheduler) Commit()                               {}
-func (s *retainedSourceScheduler) HasCache() bool                        { return false }
+func (s *retainedSourceScheduler) AuthorityToken() uint64                { return 1 }
+func (s *retainedSourceScheduler) WithPlayerPush(fn func())              { fn() }
 func (s *retainedSourceScheduler) Prepare(p *dp1.Playlist) *dp1.Playlist { return p }
-func (s *retainedSourceScheduler) PrepareWithSource(p *dp1.Playlist, _ playlistschedule.Source) *dp1.Playlist {
-	return p
-}
 
 // newRecastStatusRefresher builds a refresher whose player status looks
 // exactly like what recastForMode's internal re-display leaves behind: a static
@@ -681,7 +619,7 @@ func (s *retainedSourceScheduler) PrepareWithSource(p *dp1.Playlist, _ playlists
 func newRecastStatusRefresher(t *testing.T, recastDocID string, sched playlistschedule.Scheduler) (*refresher, *mocks.MockDP1, *string) {
 	t.Helper()
 	ctrl := gomock.NewController(t)
-	mockCDP := mocks.NewMockCDP(ctrl)
+	mockPlayer := mocks.NewMockPlayer(ctrl)
 	mockPoller := mocks.NewMockStatusPoller(ctrl)
 	mockDP1 := mocks.NewMockDP1(ctrl)
 	stubPassthroughCastPlan(mockDP1)
@@ -691,7 +629,7 @@ func newRecastStatusRefresher(t *testing.T, recastDocID string, sched playlistsc
 		Items: []dp1playlist.PlaylistItem{{ID: "item-series", Source: "https://cdn.example.test/item-series.mp4"}},
 	}}
 
-	mockCDP.EXPECT().Initialized().Return(true).AnyTimes()
+	mockPlayer.EXPECT().Ready().Return(true).AnyTimes()
 	mockPoller.EXPECT().FetchPlayerStatus(gomock.Any()).Return(&status.PlayerStatus{
 		Command:        string(commands.CMD_DISPLAY_PLAYLIST),
 		Playlist:       recastDoc,
@@ -699,9 +637,9 @@ func newRecastStatusRefresher(t *testing.T, recastDocID string, sched playlistsc
 	}, nil).AnyTimes()
 
 	var sent string
-	mockCDP.EXPECT().Send(gomock.Any(), gomock.Any()).DoAndReturn(
-		func(_ string, params map[string]interface{}) (interface{}, error) {
-			sent, _ = params["expression"].(string)
+	mockPlayer.EXPECT().Send(gomock.Any()).DoAndReturn(
+		func(payload string) (interface{}, error) {
+			sent = payload
 			return map[string]interface{}{"message": map[string]interface{}{"ok": true}}, nil
 		}).Times(1)
 
@@ -711,7 +649,7 @@ func newRecastStatusRefresher(t *testing.T, recastDocID string, sched playlistsc
 	// needing a call-count assertion.
 	r := &refresher{
 		context:      context.Background(),
-		player:       mocks.CommandSender{CDP: mockCDP},
+		player:       mocks.CommandSender{Player: mockPlayer},
 		statusPoller: mockPoller,
 		dp1:          mockDP1,
 		json:         wrapper.NewJSON(),
@@ -811,7 +749,7 @@ func (p *policyPlayer) Send(_ context.Context, command commands.Command) (any, e
 func TestStaticInlinePolicyRefreshRetainsNativeOriginal(t *testing.T) {
 	const digest = "1234567890abcdef1234567890abcdef1234567890abcdef1234567890abcdef"
 	snapshot := playerlink.Snapshot{
-		Instance: "host", Generation: 1, Revision: 1, Host: "responsive", Context: "curated", PlaybackPlanV1: true,
+		Instance: "host", Generation: 1, Revision: 1, Host: "responsive", Context: "curated",
 		Playlist: json.RawMessage(`{"id":"p","items":[{"source":"https://example.org/safe"},{"source":"https://example.org/grown","contentRating":"mature"}],"ffPlanV1":{"version":1,"original":{"id":"p","sha256":"` + digest + `","verification":"valid"}}}`),
 	}
 	current, err := status.NativePlayerStatus(snapshot)

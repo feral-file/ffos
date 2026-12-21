@@ -2,32 +2,66 @@ package main
 
 import (
 	"context"
-	"net/http"
-	"net/http/httptest"
+	"encoding/json"
+	"errors"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"go.uber.org/zap"
+
+	"github.com/feral-file/ffos-user/components/feral-controld/playerlink"
 )
 
-func TestKioskUserAgent_ReadsTheKiosksOwnAgent(t *testing.T) {
-	const ua = "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/150.0.0.0 Safari/537.36"
-	up := true
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path != "/json/version" || !up {
-			http.Error(w, "down", http.StatusServiceUnavailable)
-			return
-		}
-		_, _ = w.Write([]byte(`{"Browser":"Chrome/150.0.7871.114","User-Agent":"` + ua + `"}`))
-	}))
-	defer srv.Close()
+type fakeStatePlayer struct {
+	calls int
+	reply func(call int) (string, error)
+}
 
-	k := newKioskUserAgent(srv.URL+"/", zap.NewNop())
+func (f *fakeStatePlayer) Call(_ context.Context, method string, _, result any, _ *playerlink.Preconditions) error {
+	f.calls++
+	if method != "state.get" {
+		return errors.New("unexpected method " + method)
+	}
+	raw, err := f.reply(f.calls)
+	if err != nil {
+		return err
+	}
+	return json.Unmarshal([]byte(raw), result)
+}
+
+func TestKioskUserAgent_ReadsThePlayersOwnAgentOnce(t *testing.T) {
+	const ua = "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/158.0.0.0 Safari/537.36"
+	player := &fakeStatePlayer{reply: func(int) (string, error) {
+		return `{"engine":{"userAgent":"` + ua + `"}}`, nil
+	}}
+	k := newNativeKioskUserAgent(player, zap.NewNop())
 	assert.Empty(t, k.Get(), "unknown before the first read")
-	assert.True(t, k.read(context.Background()))
-	assert.Equal(t, ua, k.Get())
 
-	up = false // the kiosk restarts
+	done := make(chan struct{})
+	go func() { k.Run(context.Background()); close(done) }()
+	select {
+	case <-done:
+	case <-time.After(time.Second):
+		t.Fatal("Run kept going after a good read")
+	}
+	assert.Equal(t, ua, k.Get())
+	assert.Equal(t, 1, player.calls)
+}
+
+func TestKioskUserAgent_AFailedReadKeepsNothing(t *testing.T) {
+	player := &fakeStatePlayer{reply: func(call int) (string, error) {
+		if call == 1 {
+			return "", errors.New("player not up")
+		}
+		return `{"engine":{}}`, nil
+	}}
+	k := newNativeKioskUserAgent(player, zap.NewNop())
 	assert.False(t, k.read(context.Background()))
-	assert.Equal(t, ua, k.Get(), "the last good agent is kept")
+	assert.False(t, k.read(context.Background()), "an empty agent is not a read")
+	assert.Empty(t, k.Get())
+
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	k.Run(ctx) // returns once ctx has ended, without waiting out the retry
 }

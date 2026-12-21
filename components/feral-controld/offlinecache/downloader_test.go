@@ -41,7 +41,7 @@ type downloaderTestSetup struct {
 }
 
 func setupDownloader(t *testing.T, idleTeardown time.Duration) *downloaderTestSetup {
-	return setupDownloaderWithBrowser(t, idleTeardown, "/usr/bin/chromium")
+	return setupDownloaderWithBrowser(t, idleTeardown, offlinecache.HeadlessBinaryPath)
 }
 
 func setupDownloaderWithBrowser(t *testing.T, idleTeardown time.Duration, binaryPath string) *downloaderTestSetup {
@@ -68,7 +68,7 @@ func setupDownloaderWithBrowser(t *testing.T, idleTeardown time.Duration, binary
 // context passed to CommandContext so tests can assert it is canceled on
 // teardown.
 func (ts *downloaderTestSetup) expectSuccessfulStart(t *testing.T) (procCtx *context.Context) {
-	return ts.expectSuccessfulStartFor(t, "/usr/bin/chromium")
+	return ts.expectSuccessfulStartFor(t, offlinecache.HeadlessBinaryPath)
 }
 
 func (ts *downloaderTestSetup) expectSuccessfulStartFor(t *testing.T, binaryPath string) *context.Context {
@@ -76,9 +76,9 @@ func (ts *downloaderTestSetup) expectSuccessfulStartFor(t *testing.T, binaryPath
 	var captured context.Context
 	mockCmd := mocks.NewMockExecCmd(ts.ctrl)
 	mockCmd.EXPECT().Start().Return(nil).Times(1)
-	if binaryPath == offlinecache.DefaultHeadlessBinaryPath {
-		mockCmd.EXPECT().Terminate().Return(nil).Times(1)
-	}
+	// Teardown sends SIGTERM first. Returning nil without exiting makes
+	// the grace expire, so the context-cancel backstop still ends Wait.
+	mockCmd.EXPECT().Terminate().Return(nil).AnyTimes()
 	// AnyTimes (rather than exactly once): production code always calls
 	// Wait() on the reaper goroutine it spawns, but that goroutine's
 	// completion is not synchronized with test teardown, so asserting an
@@ -163,7 +163,6 @@ func TestDownloader_StartsFeralDisplayOffScreen(t *testing.T) {
 	assert.Contains(t, ts.lastStartArgs, "--remote-debugging-address=127.0.0.1")
 	assert.Contains(t, ts.lastStartArgs, "--use-angle=swiftshader")
 	assert.NotContains(t, ts.lastStartArgs, "--no-sandbox")
-	assert.NotContains(t, ts.lastStartArgs, "--headless=new")
 }
 
 func TestDownloader_Acquire_ReusesRunningProcess(t *testing.T) {
@@ -286,6 +285,7 @@ func TestDownloader_Acquire_WaitsForPriorGenerationReapBeforeStartingReplacement
 	releaseGen1 := make(chan struct{})
 	gen1Cmd := mocks.NewMockExecCmd(ts.ctrl)
 	gen1Cmd.EXPECT().Start().Return(nil).Times(1)
+	gen1Cmd.EXPECT().Terminate().Return(nil).AnyTimes()
 	gen1Cmd.EXPECT().Wait().DoAndReturn(func() error {
 		<-releaseGen1
 		return nil
@@ -294,6 +294,7 @@ func TestDownloader_Acquire_WaitsForPriorGenerationReapBeforeStartingReplacement
 	var gen2Ctx context.Context
 	gen2Cmd := mocks.NewMockExecCmd(ts.ctrl)
 	gen2Cmd.EXPECT().Start().Return(nil).Times(1)
+	gen2Cmd.EXPECT().Terminate().Return(nil).AnyTimes()
 	gen2Cmd.EXPECT().Wait().DoAndReturn(func() error {
 		<-gen2Ctx.Done()
 		return context.Canceled
@@ -301,7 +302,7 @@ func TestDownloader_Acquire_WaitsForPriorGenerationReapBeforeStartingReplacement
 
 	callCount := 0
 	ts.mockExec.EXPECT().
-		CommandContext(gomock.Any(), "/usr/bin/chromium", gomock.Any()).
+		CommandContext(gomock.Any(), offlinecache.HeadlessBinaryPath, gomock.Any()).
 		DoAndReturn(func(ctx context.Context, name string, args ...string) wrapper.ExecCmd {
 			callCount++
 			if callCount == 1 {
@@ -363,10 +364,11 @@ func (ts *downloaderTestSetup) expectRestartableStarts(t *testing.T) func() cont
 	var current context.Context
 
 	ts.mockExec.EXPECT().
-		CommandContext(gomock.Any(), "/usr/bin/chromium", gomock.Any()).
+		CommandContext(gomock.Any(), offlinecache.HeadlessBinaryPath, gomock.Any()).
 		DoAndReturn(func(ctx context.Context, name string, args ...string) wrapper.ExecCmd {
 			mockCmd := mocks.NewMockExecCmd(ts.ctrl)
 			mockCmd.EXPECT().Start().Return(nil).AnyTimes()
+			mockCmd.EXPECT().Terminate().Return(nil).AnyTimes()
 			mockCmd.EXPECT().Wait().DoAndReturn(func() error {
 				<-ctx.Done()
 				return context.Canceled

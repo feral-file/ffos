@@ -32,91 +32,26 @@ func TestOK(t *testing.T) {
 	}
 }
 
-// TestRefusal pins the boundary classification (design doc §3.2/§4.2): every
-// `error` reason string ff-player's CanvasService.refreshArtwork ships
-// alongside `code` (same-release redundancy, not a legacy/pre-`code` wire
-// format — see the reason* constants' doc) must classify to the same code a
-// `code`-carrying reply would, and a non-refusal or unclassifiable refusal
-// must be reported honestly.
-func TestRefusal(t *testing.T) {
+func TestRuntime(t *testing.T) {
 	cases := []struct {
 		name       string
 		result     interface{}
-		wantReason string
-		wantCode   string
-		wantOK     bool
+		instance   string
+		generation uint64
+		ok         bool
 	}{
-		{
-			name:   "ok reply is not a refusal",
-			result: map[string]interface{}{"message": map[string]interface{}{"ok": true}},
-			wantOK: false,
-		},
-		{
-			name:       "code-carrying reply preferred over the reason-string fallback",
-			result:     map[string]interface{}{"message": map[string]interface{}{"ok": false, "error": "No active artwork to refresh", "code": "no_artwork"}},
-			wantReason: "No active artwork to refresh",
-			wantCode:   "no_artwork",
-			wantOK:     true,
-		},
-		{
-			name:       "reason-string fallback: handler_pending",
-			result:     map[string]interface{}{"message": map[string]interface{}{"ok": false, "error": "No playlist handler registered yet"}},
-			wantReason: "No playlist handler registered yet",
-			wantCode:   "handler_pending",
-			wantOK:     true,
-		},
-		{
-			name:       "reason-string fallback: no_artwork",
-			result:     map[string]interface{}{"message": map[string]interface{}{"ok": false, "error": "No active artwork to refresh"}},
-			wantReason: "No active artwork to refresh",
-			wantCode:   "no_artwork",
-			wantOK:     true,
-		},
-		{
-			name:       "reason-string fallback: preview_update_failed",
-			result:     map[string]interface{}{"message": map[string]interface{}{"ok": false, "error": "Playlist handler could not update preview URL"}},
-			wantReason: "Playlist handler could not update preview URL",
-			wantCode:   "preview_update_failed",
-			wantOK:     true,
-		},
-		{
-			name:       "unrecognized reason is a refusal with no code",
-			result:     map[string]interface{}{"message": map[string]interface{}{"ok": false, "error": "something else broke"}},
-			wantReason: "something else broke",
-			wantCode:   "",
-			wantOK:     true,
-		},
-		{
-			name:   "bare non-ACK with no reason is a refusal with no code",
-			result: map[string]interface{}{"message": map[string]interface{}{}},
-			wantOK: true,
-		},
-		{
-			name:   "nil result is not a refusal",
-			result: nil,
-			wantOK: false,
-		},
-		{
-			name:   "non-map result is not a refusal",
-			result: "ok",
-			wantOK: false,
-		},
+		{"native reply", map[string]interface{}{"message": map[string]interface{}{"ok": true, "runtime": map[string]interface{}{"instance": "h", "generation": uint64(3)}}}, "h", 3, true},
+		{"decoded JSON", map[string]interface{}{"message": map[string]interface{}{"runtime": map[string]interface{}{"instance": "h", "generation": float64(9)}}}, "h", 9, true},
+		{"no runtime", map[string]interface{}{"message": map[string]interface{}{"ok": true}}, "", 0, false},
+		{"no instance", map[string]interface{}{"message": map[string]interface{}{"runtime": map[string]interface{}{"generation": uint64(3)}}}, "", 3, false},
+		{"zero generation", map[string]interface{}{"message": map[string]interface{}{"runtime": map[string]interface{}{"instance": "h", "generation": uint64(0)}}}, "h", 0, false},
+		{"fractional generation", map[string]interface{}{"message": map[string]interface{}{"runtime": map[string]interface{}{"instance": "h", "generation": 1.5}}}, "h", 0, false},
+		{"not a map", "x", "", 0, false},
 	}
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			reason, code, ok := Refusal(tc.result)
-			if ok != tc.wantOK {
-				t.Fatalf("Refusal(%#v) ok = %v, want %v", tc.result, ok, tc.wantOK)
-			}
-			if !tc.wantOK {
-				return
-			}
-			if reason != tc.wantReason {
-				t.Errorf("reason = %q, want %q", reason, tc.wantReason)
-			}
-			if code != tc.wantCode {
-				t.Errorf("code = %q, want %q", code, tc.wantCode)
-			}
-		})
+	for _, c := range cases {
+		instance, generation, ok := Runtime(c.result)
+		if instance != c.instance || generation != c.generation || ok != c.ok {
+			t.Errorf("%s: got (%q, %d, %v), want (%q, %d, %v)", c.name, instance, generation, ok, c.instance, c.generation, c.ok)
+		}
 	}
 }

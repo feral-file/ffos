@@ -586,8 +586,8 @@ func (d *dp1) resolveDynamicPlaylist(ctx context.Context, playlist Playlist, min
 //     offending value whole, so OnInvalidItem is always set and only pointers
 //     leave it (see ValidationPointers).
 //   - A response with items but not one valid among them is still refused as
-//     playlistInvalid: an empty playlist would be answered "ok, deferred" by
-//     the display path and leave the sender believing it was accepted.
+//     playlistInvalid: the sender learns why, rather than an empty playlist
+//     reaching the host and being refused there.
 //
 // The resolved items alone no longer say how long a page was, so paging counts
 // the discarded ones too; otherwise one bad item on a full page would drop every

@@ -34,7 +34,7 @@ func TestPolicy(t *testing.T) {
 		{StateLegacy, open, RouteLAN, "shutdown", CodeEnrollmentRequired},
 		{StateLegacy, open, RouteLAN, "joinMintPairingChannel", CodeEnrollmentRequired},
 		{StateLegacy, open, RouteLAN, "unknownThing", CodeEnrollmentRequired},
-		{StateLegacy, open, RouteLAN, "ping", CodeEnrollmentRequired},
+		{StateLegacy, open, RouteLAN, "mintPairingDisplay", CodeEnrollmentRequired},
 		// legacy, v1 relayer: unchanged (carries no traffic on new images).
 		{StateLegacy, open, RouteRelayer, "factoryReset", ""},
 		// enrolled, LAN, switch open: the controller tier only.
@@ -46,7 +46,7 @@ func TestPolicy(t *testing.T) {
 		{StateEnrolled, open, RouteLAN, "showPairingQRCode", CodeEnrollmentRequired},
 		{StateEnrolled, open, RouteLAN, "sshAccess", CodeEnrollmentRequired},
 		{StateEnrolled, open, RouteLAN, "setLanControl", CodeEnrollmentRequired},
-		{StateEnrolled, open, RouteLAN, "ping", CodeEnrollmentRequired},
+		{StateEnrolled, open, RouteLAN, "mintPairingDisplay", CodeEnrollmentRequired},
 		// enrolled, LAN, switch closed: nothing.
 		{StateEnrolled, closed, RouteLAN, "displayPlaylist", CodeEnrollmentRequired},
 		{StateEnrolled, closed, RouteLAN, "getDeviceStatus", CodeEnrollmentRequired},
@@ -54,7 +54,7 @@ func TestPolicy(t *testing.T) {
 		{StateEnrolled, closed, RouteRelayer, "displayPlaylist", ""},
 		{StateEnrolled, open, RouteRelayer, "connect", ""},
 		{StateEnrolled, open, RouteRelayer, "sshAccess", CodeEnvelopeRequired},
-		{StateEnrolled, open, RouteRelayer, "ping", CodeEnvelopeRequired},
+		{StateEnrolled, open, RouteRelayer, "mintPairingDisplay", CodeEnvelopeRequired},
 		// locked: unchanged.
 		{StateLocked, open, RouteLAN, "displayPlaylist", CodeLocked},
 		{StateLocked, open, RouteRelayer, "displayPlaylist", ""},

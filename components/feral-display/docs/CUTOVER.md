@@ -27,10 +27,11 @@ boot from a host restart. A policy-blocked boot playlist leaves a usable host.
 Watchdog probes the actual private native command socket. Host and renderer
 health are separate. Existing startup grace, bounded restart/fallback/reboot,
 headless/VT/update suppressions remain. Thermal and service signals are typed
-levels, never page navigation. Native earlyoom names join existing accounting.
+levels, never page navigation. earlyoom prefers the native renderer names.
 The kiosk/session, readiness probe, controld and watchdog were installed together.
-Old static server/CDP readiness are rollback-only, with removal conditions in
-HANDS-ON.md. Isolated capture Chromium remains a separate offline subsystem.
+The old static server and CDP readiness paths have since been deleted; rollback
+is the previous FFOS image. Isolated capture Chromium remains a separate offline
+subsystem.
 
 ## Device observations
 
@@ -95,7 +96,7 @@ change owner and release-signoff authority.
 
 This installs the ordinary replacement for hands-on casting; it does not declare
 the original broad rewrite finished. Native offline resource replay/onchfs bridge,
-fenced trusted-verdict publication, native artwork-only classifier, full portfolio
+fenced trusted-verdict publication, full portfolio
 fidelity, overnight soak and physical-display evidence remain incomplete. Cache
 capture coverage must not be called native offline-ready. Legacy per-side/token
 presentation options are explicitly unsupported rather than silently accepted.

@@ -236,6 +236,12 @@ func (s *Service) Report(items []dp1playlist.PlaylistItem, skipped []int) ([]Rep
 	return rows, nil
 }
 
+// ObservePresented passes the player's presented occurrence to the wall
+// capture; call it before ObservePlayback with the same poll.
+func (s *Service) ObservePresented(occurrence string) {
+	s.wallCapture.ObservePresented(occurrence)
+}
+
 // ObservePlayback is the status poller's hook: it drains the player's list of
 // finished plays into the store and feeds the lookahead and the wall capture
 // the current snapshot. items nil means no playlist is on screen; outcomes nil

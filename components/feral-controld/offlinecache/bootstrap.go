@@ -18,13 +18,16 @@ import (
 	"github.com/feral-file/ffos-user/components/feral-controld/ws"
 )
 
+// HeadlessBinaryPath is the browser offline capture and the L1 render run:
+// the one FF1 display engine, started off-screen.
+const HeadlessBinaryPath = "/usr/bin/feral-display"
+
 // Defaults for Options fields left unset by config.OfflineCacheConfig. Kept
 // as named constants (rather than inlined in OptionsFromConfig) so
 // main.go/tests/docs can reference the same values that ship as the
 // zero-config behavior.
 const (
 	DefaultRootDir             = "/home/feralfile/.cache/offline-artworks"
-	DefaultHeadlessBinaryPath  = "/usr/bin/feral-display"
 	DefaultHeadlessUserDataDir = "/home/feralfile/.cache/offline-artworks-headless-profile"
 	// Reserve a separate DevTools port for offline capture and L1 rendering.
 	DefaultHeadlessDebugPort    = 9223
@@ -45,7 +48,6 @@ type Options struct {
 	RootDir              string
 	MaxDiskBytes         int64
 	CaptureWindowMs      int
-	HeadlessBinaryPath   string
 	HeadlessUserDataDir  string
 	HeadlessDebugPort    int
 	HeadlessIdleTeardown time.Duration
@@ -89,7 +91,6 @@ func OptionsFromConfig(cfg *config.OfflineCacheConfig) Options {
 		MaxDiskPercent:       DefaultMaxDiskPercent,
 		MinFreeDiskBytes:     DefaultMinFreeDiskBytes,
 		RootDir:              DefaultRootDir,
-		HeadlessBinaryPath:   DefaultHeadlessBinaryPath,
 		HeadlessUserDataDir:  DefaultHeadlessUserDataDir,
 		HeadlessDebugPort:    DefaultHeadlessDebugPort,
 		HeadlessIdleTeardown: DefaultHeadlessIdleTeardown,
@@ -128,9 +129,6 @@ func OptionsFromConfig(cfg *config.OfflineCacheConfig) Options {
 	}
 	if cfg.CaptureWindowMs > 0 {
 		opts.CaptureWindowMs = cfg.CaptureWindowMs
-	}
-	if cfg.HeadlessBinaryPath != "" {
-		opts.HeadlessBinaryPath = cfg.HeadlessBinaryPath
 	}
 	if cfg.HeadlessUserDataDir != "" {
 		opts.HeadlessUserDataDir = cfg.HeadlessUserDataDir
@@ -433,7 +431,7 @@ func Bootstrap(
 	classifier := NewClassifier(
 		newGuardedHTTPClient(net.DefaultResolver, wrapper.HTTPClientTimeout), net.DefaultResolver)
 	downloader := NewDownloader(
-		opts.HeadlessBinaryPath, opts.HeadlessUserDataDir, opts.HeadlessDebugPort,
+		HeadlessBinaryPath, opts.HeadlessUserDataDir, opts.HeadlessDebugPort,
 		opts.HeadlessIdleTeardown, opts.HeadlessLimits, execWrapper, osWrapper, clockWrapper, httpClient, logger,
 	)
 

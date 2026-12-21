@@ -100,7 +100,7 @@ func (mr *MockStatusPollerMockRecorder) SetStampObserver(fn interface{}) *gomock
 }
 
 // SetVerificationLookup mocks base method.
-func (m *MockStatusPoller) SetVerificationLookup(fn func(string, string) (string, bool)) {
+func (m *MockStatusPoller) SetVerificationLookup(fn func(string, uint64, string, string) (string, bool)) {
 	m.ctrl.T.Helper()
 	m.ctrl.Call(m, "SetVerificationLookup", fn)
 }
@@ -133,16 +133,4 @@ func (m *MockStatusPoller) Stop() {
 func (mr *MockStatusPollerMockRecorder) Stop() *gomock.Call {
 	mr.mock.ctrl.T.Helper()
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "Stop", reflect.TypeOf((*MockStatusPoller)(nil).Stop))
-}
-
-// SuppressPlayerNotifications mocks base method.
-func (m *MockStatusPoller) SuppressPlayerNotifications(suppress bool) {
-	m.ctrl.T.Helper()
-	m.ctrl.Call(m, "SuppressPlayerNotifications", suppress)
-}
-
-// SuppressPlayerNotifications indicates an expected call of SuppressPlayerNotifications.
-func (mr *MockStatusPollerMockRecorder) SuppressPlayerNotifications(suppress interface{}) *gomock.Call {
-	mr.mock.ctrl.T.Helper()
-	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "SuppressPlayerNotifications", reflect.TypeOf((*MockStatusPoller)(nil).SuppressPlayerNotifications), suppress)
 }

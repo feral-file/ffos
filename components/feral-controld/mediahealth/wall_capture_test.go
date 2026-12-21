@@ -130,6 +130,39 @@ func TestWallCapture_DropsAFrameIfTheWallMoved(t *testing.T) {
 	}
 }
 
+// The status poll is seconds old. If the player already presents B while the
+// mount still says A, a frame of B must be filed under neither.
+func TestWallCapture_DropsAFrameOfAnotherOccurrence(t *testing.T) {
+	clock := &testClock{t: time.Now()}
+	b := blankFrame()
+	b.Occurrence = "occurrence-b"
+	a := artFrame()
+	a.Occurrence = "occurrence-a"
+	cap := &fakeWall{frames: []*WallFrame{b, a}}
+	svc, w := newWallRig(t, clock, cap)
+	src := "https://o/a"
+	seedSoftware(t, svc.Store(), src)
+	w.ObservePresented("occurrence-a")
+	w.Observe([]string{src}, 0, ready())
+	clock.Advance(DefaultWallSettle)
+	assert.False(t, w.Step(context.Background()), "B's frame is not A's evidence")
+	rec, err := svc.Store().Get(src)
+	require.NoError(t, err)
+	assert.Nil(t, rec.Wall)
+
+	// The next poll sees the same work presented again as a new occurrence:
+	// a new mount, and a frame of that occurrence counts.
+	w.ObservePresented("occurrence-a2")
+	w.Observe([]string{src}, 0, ready())
+	a.Occurrence = "occurrence-a2"
+	clock.Advance(DefaultWallSettle)
+	assert.True(t, w.Step(context.Background()))
+	rec, err = svc.Store().Get(src)
+	require.NoError(t, err)
+	require.NotNil(t, rec.Wall)
+	assert.Equal(t, RenderOK, rec.Wall.Verdict)
+}
+
 func TestWallCapture_MostlyMaskedIsNotEvidence(t *testing.T) {
 	clock := &testClock{t: time.Now()}
 	f := blankFrame()
@@ -202,4 +235,35 @@ func TestWallCapture_ARenderedFrameNeverOverrulesA404(t *testing.T) {
 	assert.Equal(t, IssuePlayFailed, rec.Issue)
 	require.NotNil(t, rec.Wall, "what the wall showed is still recorded")
 	assert.Equal(t, RenderOK, rec.Wall.Verdict)
+}
+
+// While render verdicts are advisory, a blank frame must not corroborate a
+// failure of another kind into a broken verdict: a dark work read blank once,
+// then one flaky fetch, is not a skip. Two real fetch failures still are.
+func TestWallCapture_AdvisoryBlankDoesNotCorroborateAFetchFailure(t *testing.T) {
+	clock := &testClock{t: time.Now()}
+	cap := &fakeWall{frames: []*WallFrame{blankFrame()}}
+	svc, w := newWallRig(t, clock, cap)
+	src := "https://o/dark"
+	seedSoftware(t, svc.Store(), src)
+
+	svc.ObservePlayback(items(src), 0, pending(), &Outcomes{CastSeq: 1})
+	svc.ObservePlayback(items(src), 0, ready(), readyOutcomes(1, src))
+	clock.Advance(DefaultWallSettle)
+	require.True(t, w.Step(context.Background()))
+
+	fail := func(seq int64) *Record {
+		clock.Advance(time.Minute)
+		_, err := svc.Store().ApplyOutcome(Outcome{Seq: seq, Source: src, Kind: OutcomeFail, Stage: StageDetect, Code: "404"}, true)
+		require.NoError(t, err)
+		rec, err := svc.Store().Get(src)
+		require.NoError(t, err)
+		return rec
+	}
+	assert.NotEqual(t, StateBroken, fail(10).State, "a blank frame plus one fetch failure")
+	skipped, err := svc.Store().Broken(clock.Now())
+	require.NoError(t, err)
+	assert.Empty(t, skipped)
+
+	assert.Equal(t, StateBroken, fail(11).State, "two fetch failures still conclude")
 }

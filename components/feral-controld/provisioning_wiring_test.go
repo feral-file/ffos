@@ -66,10 +66,6 @@ func (s *spyNarrationUI) ShowConnecting(message string) {
 	s.calls = append(s.calls, "connecting")
 	s.connectingMessages = append(s.connectingMessages, message)
 }
-func (s *spyNarrationUI) ShowConnectingOrHide(message string) {
-	s.calls = append(s.calls, "connecting_or_hide")
-	s.connectingMessages = append(s.connectingMessages, message)
-}
 func (s *spyNarrationUI) ShowJoining() { s.calls = append(s.calls, "joining") }
 func (s *spyNarrationUI) Hide()        { s.calls = append(s.calls, "hide") }
 
@@ -345,17 +341,6 @@ func TestSetupNotifierClaimContextObservesShutdown(t *testing.T) {
 type stubHubStatusBase struct{ info hub.StatusInfo }
 
 func (s stubHubStatusBase) Status(context.Context) hub.StatusInfo { return s.info }
-func (s stubHubStatusBase) FF1DeviceID() string                   { return s.info.DeviceID }
-
-func TestProvisioningStatusProviderForwardsFF1Identity(t *testing.T) {
-	provider := &provisioningStatusProvider{
-		base: stubHubStatusBase{info: hub.StatusInfo{DeviceID: "FF1-TEST"}},
-	}
-	var identityProvider hub.FF1IdentityProvider = provider
-	if got := identityProvider.FF1DeviceID(); got != "FF1-TEST" {
-		t.Fatalf("FF1DeviceID() = %q, want FF1-TEST", got)
-	}
-}
 
 // TestProvisioningStatusProviderSuppliesInternet: the wrapper must overlay the
 // live internet signal (claim-QR parity) onto the base payload, and leave it

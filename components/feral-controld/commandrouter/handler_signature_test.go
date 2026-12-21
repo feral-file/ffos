@@ -37,6 +37,7 @@ import (
 	"github.com/feral-file/ffos-user/components/feral-controld/mocks"
 	"github.com/feral-file/ffos-user/components/feral-controld/playlistschedule"
 	"github.com/feral-file/ffos-user/components/feral-controld/sigverify"
+	"github.com/feral-file/ffos-user/components/feral-controld/status"
 	"github.com/feral-file/ffos-user/components/feral-controld/wrapper"
 )
 
@@ -57,6 +58,9 @@ func replyMessage(t *testing.T, result any) map[string]any {
 	require.True(t, ok, "result has no message map: %v", m)
 	return msg
 }
+
+// castAt is the host cast playerOkResponse names.
+var castAt = sigverify.Fence{Instance: "host-test", Generation: 7}
 
 func wireVerification(ts *testSetup) *sigverify.Active {
 	active := &sigverify.Active{}
@@ -97,10 +101,10 @@ func TestCommandHandler_Process_DisplayPlaylist_URL_ReportsVerdictFromResolver(t
 	assert.NotContains(t, msg, "legacySignature")
 	assert.NotContains(t, signer, "reason")
 
-	st, found := active.Lookup("playlist-1", "")
+	st, found := active.Lookup(castAt, "playlist-1", "")
 	assert.True(t, found)
 	assert.Equal(t, sigverify.StatusValid, st)
-	st, found = active.Lookup("", playlistURL)
+	st, found = active.Lookup(castAt, "", playlistURL)
 	assert.True(t, found, "URL display requests must be matchable by playlistURL too")
 	assert.Equal(t, sigverify.StatusValid, st)
 }
@@ -149,7 +153,7 @@ func TestCommandHandler_Process_DisplayPlaylist_Inline_UnsignedStillPlays(t *tes
 
 	raw := []byte(`{"dpVersion":"1.1.0","id":"app-1","title":"t","items":[{"id":"i","source":"https://example.com/a","duration":10,"license":"open"}]}`)
 	command := inlineCast(ts, raw, inlineTyped("app-1"))
-	ts.mockCDP.EXPECT().Send(mocks.METHOD_EVALUATE, gomock.Any()).Return(playerOkResponse(), nil).Times(1)
+	ts.mockPlayer.EXPECT().Send(gomock.Any()).Return(playerOkResponse(), nil).Times(1)
 	ts.mockStatusPoller.EXPECT().ForceRefresh().Times(1)
 
 	result, err := ts.handler.Process(ts.ctx, command)
@@ -159,7 +163,7 @@ func TestCommandHandler_Process_DisplayPlaylist_Inline_UnsignedStillPlays(t *tes
 	assert.Equal(t, true, msg["ok"])
 	assert.Equal(t, "unsigned", msg["signatureStatus"])
 	assert.NotContains(t, msg, "signers")
-	st, found := active.Lookup("app-1", "")
+	st, found := active.Lookup(castAt, "app-1", "")
 	assert.True(t, found)
 	assert.Equal(t, sigverify.StatusUnsigned, st)
 }
@@ -175,7 +179,7 @@ func TestCommandHandler_Process_DisplayPlaylist_Inline_VerifiesMarshaledBytes(t 
 	wireVerification(ts)
 
 	command := inlineCast(ts, signedFixture(t), inlineTyped("stub"))
-	ts.mockCDP.EXPECT().Send(mocks.METHOD_EVALUATE, gomock.Any()).Return(playerOkResponse(), nil).Times(1)
+	ts.mockPlayer.EXPECT().Send(gomock.Any()).Return(playerOkResponse(), nil).Times(1)
 	ts.mockStatusPoller.EXPECT().ForceRefresh().Times(1)
 
 	result, err := ts.handler.Process(ts.ctx, command)
@@ -234,14 +238,14 @@ func TestCommandHandler_Process_DisplayPlaylist_Inline_VerifiesWireTokenNotRemar
 		ResolveSeriesCastPlan(ts.ctx, gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any()).
 		DoAndReturn(passthroughCastPlan).
 		AnyTimes()
-	ts.mockCDP.EXPECT().Send(mocks.METHOD_EVALUATE, gomock.Any()).Return(playerOkResponse(), nil).Times(1)
+	ts.mockPlayer.EXPECT().Send(gomock.Any()).Return(playerOkResponse(), nil).Times(1)
 	ts.mockStatusPoller.EXPECT().ForceRefresh().Times(1)
 
 	result, err := ts.handler.Process(ts.ctx, command)
 
 	require.NoError(t, err)
 	assert.Equal(t, "valid", replyMessage(t, result)["signatureStatus"])
-	st, ok := active.Lookup("amp-1", "")
+	st, ok := active.Lookup(castAt, "amp-1", "")
 	assert.True(t, ok)
 	assert.Equal(t, sigverify.StatusValid, st)
 }
@@ -261,7 +265,7 @@ func TestCommandHandler_Process_DisplayPlaylist_Inline_InvalidStillPlaysAndRepor
 	require.NoError(t, err)
 
 	command := inlineCast(ts, tampered, inlineTyped("pl-tampered"))
-	ts.mockCDP.EXPECT().Send(mocks.METHOD_EVALUATE, gomock.Any()).Return(playerOkResponse(), nil).Times(1)
+	ts.mockPlayer.EXPECT().Send(gomock.Any()).Return(playerOkResponse(), nil).Times(1)
 	ts.mockStatusPoller.EXPECT().ForceRefresh().Times(1)
 
 	result, err := ts.handler.Process(ts.ctx, command)
@@ -275,7 +279,7 @@ func TestCommandHandler_Process_DisplayPlaylist_Inline_InvalidStillPlaysAndRepor
 	signer := signers[0].(map[string]any)
 	assert.Equal(t, false, signer["ok"])
 	assert.Equal(t, sigverify.ReasonPayloadHashMismatch, signer["reason"])
-	st, found := active.Lookup("pl-tampered", "")
+	st, found := active.Lookup(castAt, "pl-tampered", "")
 	assert.True(t, found)
 	assert.Equal(t, sigverify.StatusInvalid, st)
 }
@@ -287,13 +291,13 @@ func TestCommandHandler_Process_DisplayPlaylist_LogsBoundedPlaylistID(t *testing
 	ts := setup(t)
 	defer ts.teardown()
 	core, logs := observer.New(zap.InfoLevel)
-	ts.handler = commandrouter.New(ts.mockExecutor, mocks.CommandSender{CDP: ts.mockCDP}, ts.mockDP1, ts.mockStatusPoller, nil, nil, nil, nil, ts.mockJSON, zap.New(core))
+	ts.handler = commandrouter.New(ts.mockExecutor, mocks.CommandSender{Player: ts.mockPlayer}, ts.mockDP1, ts.mockStatusPoller, nil, nil, nil, nil, ts.mockJSON, zap.New(core))
 	wireVerification(ts)
 
 	hugeID := strings.Repeat("x", 1<<20)
 	raw := []byte(`{"dpVersion":"1.1.0","id":"` + hugeID + `","title":"t","items":[{"source":"https://example.com/a"}]}`)
 	command := inlineCast(ts, raw, inlineTyped(hugeID))
-	ts.mockCDP.EXPECT().Send(mocks.METHOD_EVALUATE, gomock.Any()).Return(playerOkResponse(), nil).Times(1)
+	ts.mockPlayer.EXPECT().Send(gomock.Any()).Return(playerOkResponse(), nil).Times(1)
 	ts.mockStatusPoller.EXPECT().ForceRefresh().Times(1)
 
 	_, err := ts.handler.Process(ts.ctx, command)
@@ -306,35 +310,6 @@ func TestCommandHandler_Process_DisplayPlaylist_LogsBoundedPlaylistID(t *testing
 	assert.LessOrEqual(t, len(logged.(string)), logger.MAX_FIELD_LENGTH)
 }
 
-// TestCommandHandler_Process_DisplayDefaultPlaylist_ClearsCurrentKeepsPending:
-// accepted default playback shows player-owned content controld never
-// verified, so the attested verdict is dropped; the schedule's parked verdict
-// survives because this command does not clear scheduler authority.
-func TestCommandHandler_Process_DisplayDefaultPlaylist_ClearsCurrentKeepsPending(t *testing.T) {
-	ts := setup(t)
-	defer ts.teardown()
-	active := wireVerification(ts)
-	active.Set("showing", "https://feed.example/p.json", sigverify.StatusValid)
-	active.SetPending("scheduled", "", sigverify.StatusInvalid)
-
-	ts.mockCDP.EXPECT().Send(mocks.METHOD_EVALUATE, gomock.Any()).Return(playerOkResponse(), nil).Times(1)
-	ts.mockStatusPoller.EXPECT().ForceRefresh().Times(1)
-
-	_, err := ts.handler.Process(ts.ctx, commands.Command{Type: commands.CMD_DISPLAY_DEFAULT_PLAYLIST, Arguments: map[string]any{}})
-
-	require.NoError(t, err)
-	_, found := active.Lookup("showing", "https://feed.example/p.json")
-	assert.False(t, found, "default playback replaced the attested document")
-	active.Promote()
-	st, found := active.Lookup("scheduled", "")
-	assert.True(t, found, "the parked schedule verdict must survive")
-	assert.Equal(t, sigverify.StatusInvalid, st)
-}
-
-// Strict mode (#307 phase 3): the one mode in which a verdict changes what
-// plays. Everything not proven valid is refused before the preflight, the
-// playback lock, and the scheduler snapshot, with nothing to restore.
-
 // TestCommandHandler_Process_DisplayPlaylist_NotWired_ReplyUntouched: without
 // SetSignatureVerification the reply is byte-for-byte the player's own, which
 // is the shape old firmware has and what a disabled config must produce.
@@ -343,7 +318,7 @@ func TestCommandHandler_Process_DisplayPlaylist_NotWired_ReplyUntouched(t *testi
 	defer ts.teardown()
 
 	command := inlineCast(ts, signedFixture(t), inlineTyped("pl-1"))
-	ts.mockCDP.EXPECT().Send(mocks.METHOD_EVALUATE, gomock.Any()).Return(playerOkResponse(), nil).Times(1)
+	ts.mockPlayer.EXPECT().Send(gomock.Any()).Return(playerOkResponse(), nil).Times(1)
 	ts.mockStatusPoller.EXPECT().ForceRefresh().Times(1)
 
 	result, err := ts.handler.Process(ts.ctx, command)
@@ -364,7 +339,7 @@ func TestCommandHandler_Process_DisplayPlaylist_CachedFallback_NotVerified(t *te
 	active := wireVerification(ts)
 
 	playlistURL := "https://feed.example/p.json"
-	active.Set("cached-1", playlistURL, sigverify.StatusValid) // an earlier live display request of this URL
+	active.Set("cached-1", playlistURL, sigverify.StatusValid, castAt) // an earlier live display request of this URL
 	cachedRaw := signedFixture(t)
 	ts.mockDP1.EXPECT().ProcessPlaylistURLForCast(ts.ctx, playlistURL, gomock.Any()).Return(nil, dp1.CastPlan{}, errors.New("network unreachable")).Times(1)
 	ts.mockDP1.EXPECT().ResolveSeriesCastPlan(gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any(), dp1.CAST_PLAYLIST_ITEMS_LIMIT).DoAndReturn(passthroughCastPlan).AnyTimes()
@@ -385,157 +360,12 @@ func TestCommandHandler_Process_DisplayPlaylist_CachedFallback_NotVerified(t *te
 	require.Len(t, player.sent, 1)
 	require.Equal(t, &commands.OriginalDocument{ID: "cached-1", SHA256: fmt.Sprintf("%x", sha256.Sum256(cachedRaw)), Verification: "valid"}, player.sent[0].Original)
 	assert.Equal(t, playerOkResponse(), result, "no verdict keys on a cached-copy display request")
-	_, found := active.Lookup("cached-1", playlistURL)
+	_, found := active.Lookup(castAt, "cached-1", playlistURL)
 	assert.False(t, found, "the seeded verdict must not survive a cached push of the same URL")
 }
 
-// TestCommandHandler_Process_DisplayPlaylist_Deferred_PendingUntilCutover: a
-// future-only displayAt display request is accepted without reaching the player. The
-// verdict is reported on the acceptance reply, the playlist still showing
-// keeps its own verdict (same URL, different document), and the new verdict
-// becomes visible only when the scheduler's push observer promotes it —
-// the cutover that proves the cohort reached the screen.
-func TestCommandHandler_Process_DisplayPlaylist_Deferred_PendingUntilCutover(t *testing.T) {
-	ctrl := gomock.NewController(t)
-	defer ctrl.Finish()
-
-	logger := zaptest.NewLogger(t, zaptest.Level(zap.FatalLevel))
-	ctx := context.Background()
-	mockExecutor := newRoutableExecutor(ctrl)
-	mockCDP := mocks.NewMockCDP(ctrl)
-	mockDP1 := mocks.NewMockDP1(ctrl)
-	mockStatusPoller := mocks.NewMockStatusPoller(ctrl)
-	mockJSON := mocks.NewMockJSON(ctrl)
-	mockClock := mocks.NewMockClock(ctrl)
-	now := time.Date(2026, 9, 11, 12, 0, 0, 0, time.UTC)
-	mockClock.EXPECT().Now().Return(now).AnyTimes()
-	mockClock.EXPECT().SleepContext(gomock.Any(), gomock.Any()).DoAndReturn(
-		func(c context.Context, _ time.Duration) error { <-c.Done(); return c.Err() },
-	).AnyTimes()
-
-	sched := playlistschedule.New(ctx, mocks.CommandSender{CDP: mockCDP}, mockClock, func() *time.Location { return time.UTC }, logger)
-	handler := commandrouter.New(mockExecutor, mocks.CommandSender{CDP: mockCDP}, mockDP1, mockStatusPoller, nil, nil, nil, sched, mockJSON, logger)
-	active := &sigverify.Active{}
-	commandrouter.SetSignatureVerification(handler, commandrouter.SignatureVerificationOptions{Active: active}, logger)
-	sched.SetPushObserver(func(p playlistschedule.PushPhase) {
-		if p == playlistschedule.PushAccepted {
-			active.Promote()
-		}
-	})
-
-	playlistURL := "https://example.com/future.json"
-	active.Set("showing", playlistURL, sigverify.StatusUnsigned) // the document on screen, same URL republished
-	verdict := sigverify.Verify(signedFixture(t))
-	mockDP1.EXPECT().ProcessPlaylistURLForCast(ctx, playlistURL, gomock.Any()).Return(&dp1.Playlist{Playlist: dp1playlist.Playlist{
-		ID:    "future-1",
-		Items: []dp1playlist.PlaylistItem{{ID: "future", Source: "https://example.com/future.html", DisplayAt: strPtr("2026-09-13T00:00:00Z")}},
-	}, Verification: &verdict}, dp1.CastPlan{}, nil)
-	mockCDP.EXPECT().Send(mocks.METHOD_EVALUATE, gomock.Any()).Times(0)
-	mockStatusPoller.EXPECT().ForceRefresh().Times(1)
-
-	result, err := handler.Process(ctx, displayPlaylistURLCommand(playlistURL))
-
-	require.NoError(t, err)
-	msg := replyMessage(t, result)
-	assert.Equal(t, true, msg["ok"])
-	assert.Equal(t, true, msg["deferred"])
-	assert.Equal(t, "valid", msg["signatureStatus"])
-	st, found := active.Lookup("showing", playlistURL)
-	assert.True(t, found, "the playlist still on screen keeps its own verdict")
-	assert.Equal(t, sigverify.StatusUnsigned, st)
-	_, found = active.Lookup("future-1", "")
-	assert.False(t, found, "the deferred document is not on screen yet")
-
-	// The scheduler's cutover push is what promotes it (its observer is
-	// exercised for real in playlistschedule's tests); here the promotion
-	// itself is what is pinned.
-	active.Promote()
-	st, found = active.Lookup("future-1", playlistURL)
-	assert.True(t, found)
-	assert.Equal(t, sigverify.StatusValid, st)
-}
-
-// TestCommandHandler_Process_ScheduledCast_SurvivesReconnectRepush: a
-// displayAt display request whose active cohort is non-empty is displayed at once AND
-// cached by the scheduler. After a player reload the reconnect reconciler
-// clears current and the scheduler re-pushes the same schedule; its
-// promotion must restore this request's verdict — a static inline schedule
-// has no refresher pass that would restage it.
-func TestCommandHandler_Process_ScheduledCast_SurvivesReconnectRepush(t *testing.T) {
-	ctrl := gomock.NewController(t)
-	defer ctrl.Finish()
-
-	logger := zaptest.NewLogger(t, zaptest.Level(zap.FatalLevel))
-	ctx := context.Background()
-	mockExecutor := newRoutableExecutor(ctrl)
-	mockCDP := mocks.NewMockCDP(ctrl)
-	mockDP1 := mocks.NewMockDP1(ctrl)
-	mockStatusPoller := mocks.NewMockStatusPoller(ctrl)
-	mockJSON := mocks.NewMockJSON(ctrl)
-	mockClock := mocks.NewMockClock(ctrl)
-	mockClock.EXPECT().Now().Return(time.Date(2026, 9, 11, 12, 0, 0, 0, time.UTC)).AnyTimes()
-	mockClock.EXPECT().SleepContext(gomock.Any(), gomock.Any()).DoAndReturn(
-		func(c context.Context, _ time.Duration) error { <-c.Done(); return c.Err() },
-	).AnyTimes()
-
-	sched := playlistschedule.New(ctx, mocks.CommandSender{CDP: mockCDP}, mockClock, func() *time.Location { return time.UTC }, logger)
-	defer sched.Stop()
-	handler := commandrouter.New(mockExecutor, mocks.CommandSender{CDP: mockCDP}, mockDP1, mockStatusPoller, nil, nil, nil, sched, mockJSON, logger)
-	active := &sigverify.Active{}
-	commandrouter.SetSignatureVerification(handler, commandrouter.SignatureVerificationOptions{Active: active}, logger)
-	sched.SetPushObserver(func(p playlistschedule.PushPhase) {
-		switch p {
-		case playlistschedule.PushStarting:
-			active.ClearCurrent()
-		case playlistschedule.PushAccepted:
-			active.Promote()
-		}
-	})
-
-	// Static inline schedule: one cohort active now, one tomorrow.
-	raw := []byte(`{"dpVersion":"1.1.0","id":"sched-1","title":"t","items":[{"source":"https://example.com/now"}]}`)
-	typed := &dp1.Playlist{Playlist: dp1playlist.Playlist{
-		ID: "sched-1",
-		Items: []dp1playlist.PlaylistItem{
-			{ID: "now", Source: "https://example.com/now", DisplayAt: strPtr("2026-09-10T00:00:00Z")},
-			{ID: "later", Source: "https://example.com/later", DisplayAt: strPtr("2026-09-13T00:00:00Z")},
-		},
-	}}
-	playlistMap := map[string]any{"marker": "inline"}
-	mockJSON.EXPECT().Marshal(playlistMap).Return(raw, nil).Times(1)
-	mockJSON.EXPECT().Unmarshal(raw, gomock.Any()).DoAndReturn(func(_ []byte, v any) error {
-		*(v.(**dp1.Playlist)) = typed
-		return nil
-	}).Times(1)
-	mockDP1.EXPECT().
-		ResolveSeriesCastPlan(ctx, gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any()).
-		DoAndReturn(passthroughCastPlan).
-		AnyTimes()
-	mockCDP.EXPECT().Send(mocks.METHOD_EVALUATE, gomock.Any()).Return(playerOkResponse(), nil).Times(1)
-	mockStatusPoller.EXPECT().ForceRefresh().Times(1)
-
-	_, err := handler.Process(ctx, commands.Command{Type: commands.CMD_DISPLAY_PLAYLIST, Arguments: map[string]any{"dp1_call": playlistMap}})
-	require.NoError(t, err)
-	st, ok := active.Lookup("sched-1", "")
-	require.True(t, ok)
-	assert.Equal(t, sigverify.StatusUnsigned, st)
-
-	// Player reloads: the reconnect reconciler clears current, then the
-	// scheduler's recompute re-pushes the cached schedule (observer → Promote).
-	active.ClearCurrent()
-	_, ok = active.Lookup("sched-1", "")
-	require.False(t, ok)
-	mockCDP.EXPECT().Initialized().Return(true).AnyTimes()
-	mockCDP.EXPECT().Send(mocks.METHOD_EVALUATE, gomock.Any()).Return(playerOkResponse(), nil).Times(1)
-	sched.RecomputeNow(ctx)
-
-	st, ok = active.Lookup("sched-1", "")
-	assert.True(t, ok, "the re-pushed schedule restores its own verdict")
-	assert.Equal(t, sigverify.StatusUnsigned, st)
-}
-
 // TestCommandHandler_Process_DisplayPlaylist_InvalidatesBeforeSend pins the
-// pre-send invalidation: at the moment the CDP send runs — when the player
+// pre-send invalidation: at the moment the player send runs — when the player
 // may already be showing the new document — the previous document's slot
 // (same URL) must already be gone, so a concurrent status round can only
 // omit, never re-attest the old verdict for the new document.
@@ -545,15 +375,15 @@ func TestCommandHandler_Process_DisplayPlaylist_InvalidatesBeforeSend(t *testing
 	active := wireVerification(ts)
 
 	playlistURL := "https://feed.example/p.json"
-	active.Set("", playlistURL, sigverify.StatusValid) // the previous document, URL-only identity
+	active.Set("", playlistURL, sigverify.StatusValid, castAt) // the previous document, URL-only identity
 	unsigned := sigverify.Verify([]byte(`{"dpVersion":"1.1.0","title":"t","items":[]}`))
 	ts.mockDP1.EXPECT().ProcessPlaylistURLForCast(ts.ctx, playlistURL, gomock.Any()).Return(&dp1.Playlist{Playlist: dp1playlist.Playlist{
 		ID:    "",
 		Items: []dp1playlist.PlaylistItem{{ID: "i", Source: "https://example.com/a"}},
 	}, Verification: &unsigned}, dp1.CastPlan{}, nil).Times(1)
 	var atSend bool
-	ts.mockCDP.EXPECT().Send(mocks.METHOD_EVALUATE, gomock.Any()).DoAndReturn(func(string, map[string]any) (any, error) {
-		_, atSend = active.Lookup("", playlistURL)
+	ts.mockPlayer.EXPECT().Send(gomock.Any()).DoAndReturn(func(string) (any, error) {
+		_, atSend = active.Lookup(castAt, "", playlistURL)
 		return playerOkResponse(), nil
 	}).Times(1)
 	ts.mockStatusPoller.EXPECT().ForceRefresh().Times(1)
@@ -562,7 +392,7 @@ func TestCommandHandler_Process_DisplayPlaylist_InvalidatesBeforeSend(t *testing
 
 	require.NoError(t, err)
 	assert.False(t, atSend, "the previous verdict must be gone by the time the send runs")
-	st, ok := active.Lookup("", playlistURL)
+	st, ok := active.Lookup(castAt, "", playlistURL)
 	assert.True(t, ok)
 	assert.Equal(t, sigverify.StatusUnsigned, st, "and the new one published after acceptance")
 }
@@ -583,7 +413,7 @@ func TestCommandHandler_Process_DisplayPlaylist_PublishesInsidePushLock(t *testi
 	logger := zaptest.NewLogger(t, zaptest.Level(zap.FatalLevel))
 	ctx := context.Background()
 	mockExecutor := newRoutableExecutor(ctrl)
-	mockCDP := mocks.NewMockCDP(ctrl)
+	mockPlayer := mocks.NewMockPlayer(ctrl)
 	mockDP1 := mocks.NewMockDP1(ctrl)
 	mockStatusPoller := mocks.NewMockStatusPoller(ctrl)
 	mockJSON := mocks.NewMockJSON(ctrl)
@@ -593,8 +423,8 @@ func TestCommandHandler_Process_DisplayPlaylist_PublishesInsidePushLock(t *testi
 		func(c context.Context, _ time.Duration) error { <-c.Done(); return c.Err() },
 	).AnyTimes()
 
-	sched := playlistschedule.New(ctx, mocks.CommandSender{CDP: mockCDP}, mockClock, func() *time.Location { return time.UTC }, logger)
-	handler := commandrouter.New(mockExecutor, mocks.CommandSender{CDP: mockCDP}, mockDP1, mockStatusPoller, nil, nil, nil, sched, mockJSON, logger)
+	sched := playlistschedule.New(func() *time.Location { return time.UTC }, logger)
+	handler := commandrouter.New(mockExecutor, mocks.CommandSender{Player: mockPlayer}, mockDP1, mockStatusPoller, nil, nil, nil, sched, mockJSON, logger)
 	active := &sigverify.Active{}
 	commandrouter.SetSignatureVerification(handler, commandrouter.SignatureVerificationOptions{Active: active}, logger)
 
@@ -614,7 +444,7 @@ func TestCommandHandler_Process_DisplayPlaylist_PublishesInsidePushLock(t *testi
 	bDone := make(chan error, 1)
 	var bSawAttestation bool
 	sends := 0
-	mockCDP.EXPECT().Send(mocks.METHOD_EVALUATE, gomock.Any()).DoAndReturn(func(string, map[string]any) (any, error) {
+	mockPlayer.EXPECT().Send(gomock.Any()).DoAndReturn(func(string) (any, error) {
 		sends++
 		switch sends {
 		case 1: // A's send: kick off B, which must queue behind A's push lock.
@@ -624,7 +454,7 @@ func TestCommandHandler_Process_DisplayPlaylist_PublishesInsidePushLock(t *testi
 			}()
 			time.Sleep(50 * time.Millisecond)
 		case 2: // B's send: A's closure has finished and B invalidated before sending.
-			_, bSawAttestation = active.Lookup("A", urlA)
+			_, bSawAttestation = active.Lookup(castAt, "A", urlA)
 		}
 		return playerOkResponse(), nil
 	}).Times(2)
@@ -634,7 +464,7 @@ func TestCommandHandler_Process_DisplayPlaylist_PublishesInsidePushLock(t *testi
 	require.NoError(t, <-bDone)
 
 	assert.False(t, bSawAttestation, "at B's send the slot must carry no attestation: B invalidated before sending")
-	st, found := active.Lookup("B", urlB)
+	st, found := active.Lookup(castAt, "B", urlB)
 	assert.True(t, found)
 	assert.Equal(t, sigverify.StatusUnsigned, st)
 }
@@ -665,5 +495,147 @@ func TestNativeCommandBindsVerdictToOriginalDocument(t *testing.T) {
 			require.NoError(t, err)
 			require.NotContains(t, string(encoded), player.sent[0].Original.SHA256)
 		})
+	}
+}
+
+// TestCommandHandler_Process_DisplayPlaylist_BindsVerdictToTheHostCast: the
+// slot answers for occurrences of the cast the accepted reply named, and not
+// for the outgoing work (an earlier generation) or another host instance.
+func TestCommandHandler_Process_DisplayPlaylist_BindsVerdictToTheHostCast(t *testing.T) {
+	ts := setup(t)
+	defer ts.teardown()
+	active := wireVerification(ts)
+
+	raw := []byte(`{"dpVersion":"1.1.0","id":"app-1","title":"t","items":[{"id":"i","source":"https://example.com/a"}]}`)
+	command := inlineCast(ts, raw, inlineTyped("app-1"))
+	ts.mockPlayer.EXPECT().Send(gomock.Any()).Return(playerOkResponse(), nil).Times(1)
+	ts.mockStatusPoller.EXPECT().ForceRefresh().Times(1)
+
+	_, err := ts.handler.Process(ts.ctx, command)
+	require.NoError(t, err)
+
+	_, found := active.Lookup(sigverify.Fence{Instance: castAt.Instance, Generation: castAt.Generation - 1}, "app-1", "")
+	assert.False(t, found, "the outgoing work is still the previous cast")
+	_, found = active.Lookup(sigverify.Fence{Instance: "host-other", Generation: castAt.Generation}, "app-1", "")
+	assert.False(t, found, "another host instance did not receive this cast")
+	_, found = active.Lookup(castAt, "app-1", "")
+	assert.True(t, found)
+}
+
+// TestCommandHandler_Process_DisplayPlaylist_ReplyWithoutRuntimeAttestsNothing:
+// an accepted reply that names no host cast cannot put the verdict on anything
+// presented.
+func TestCommandHandler_Process_DisplayPlaylist_ReplyWithoutRuntimeAttestsNothing(t *testing.T) {
+	ts := setup(t)
+	defer ts.teardown()
+	active := wireVerification(ts)
+
+	raw := []byte(`{"dpVersion":"1.1.0","id":"app-1","title":"t","items":[{"id":"i","source":"https://example.com/a"}]}`)
+	command := inlineCast(ts, raw, inlineTyped("app-1"))
+	ts.mockPlayer.EXPECT().Send(gomock.Any()).
+		Return(map[string]any{"message": map[string]any{"ok": true}}, nil).Times(1)
+	ts.mockStatusPoller.EXPECT().ForceRefresh().Times(1)
+
+	_, err := ts.handler.Process(ts.ctx, command)
+	require.NoError(t, err)
+
+	_, found := active.Lookup(castAt, "app-1", "")
+	assert.False(t, found)
+}
+
+// TestCommandHandler_Process_SchedulePlay_AttestsNothing: the host only stores
+// a schedule_play cast and runs it after an unknown number of generation
+// bumps, so no fence names it; the verdict is omitted, never misplaced.
+func TestCommandHandler_Process_SchedulePlay_AttestsNothing(t *testing.T) {
+	ts := setup(t)
+	defer ts.teardown()
+	active := wireVerification(ts)
+
+	raw := []byte(`{"dpVersion":"1.1.0","id":"later-1","title":"t","items":[{"id":"i","source":"https://example.com/a"}]}`)
+	command := inlineCast(ts, raw, inlineTyped("later-1"))
+	command.Arguments["intent"] = map[string]any{"action": "schedule_play", "schedule_time": "2026-09-13T00:00:00Z"}
+	ts.mockPlayer.EXPECT().Send(gomock.Any()).Return(playerOkResponse(), nil).Times(1)
+	ts.mockStatusPoller.EXPECT().ForceRefresh().Times(1)
+
+	_, err := ts.handler.Process(ts.ctx, command)
+	require.NoError(t, err)
+
+	for gen := castAt.Generation; gen <= castAt.Generation+3; gen++ {
+		_, found := active.Lookup(sigverify.Fence{Instance: castAt.Instance, Generation: gen}, "later-1", "")
+		assert.False(t, found, "generation %d", gen)
+	}
+}
+
+// TestCheckStatus_CarriesTheFencedVerdict: the checkStatus reply reports the
+// same verdict the periodic player_status does, from the same fenced slot.
+func TestCheckStatus_CarriesTheFencedVerdict(t *testing.T) {
+	ts := setup(t)
+	defer ts.teardown()
+	active := wireVerification(ts)
+	s := controlSnapshot()
+	s.PresentedPlaylist = json.RawMessage(`{"id":"pl-1","items":[{"source":"https://example.org/same"}]}`)
+	commandrouter.SetNativeControls(ts.handler, &controlPlayer{state: s})
+	check := func() *string {
+		result, err := ts.handler.Process(ts.ctx, commands.Command{Type: "checkStatus"})
+		require.NoError(t, err)
+		return result.(map[string]any)["message"].(*status.PlayerStatus).SignatureStatus
+	}
+
+	assert.Nil(t, check(), "nothing recorded")
+	active.Set("pl-1", "", sigverify.StatusValid, sigverify.Fence{Instance: "host-one", Generation: 3})
+	assert.Nil(t, check(), "the presented occurrence predates the cast")
+	active.Set("pl-1", "", sigverify.StatusValid, sigverify.Fence{Instance: "host-one", Generation: 2})
+	got := check()
+	require.NotNil(t, got)
+	assert.Equal(t, "valid", *got)
+}
+
+// TestCommandHandler_Process_FutureOnlyCast_AttestsNothing: with no cohort due,
+// the host keeps the outgoing work on screen and restamps it at the reply's
+// generation until the first cohort activates. A re-cast of the same playlist
+// shares the id, so the fence cannot tell them apart: the verdict is omitted.
+func TestCommandHandler_Process_FutureOnlyCast_AttestsNothing(t *testing.T) {
+	ts := setup(t)
+	defer ts.teardown()
+	active := wireVerification(ts)
+
+	raw := []byte(`{"dpVersion":"1.1.0","id":"later-1","title":"t","items":[{"id":"i","source":"https://example.com/a","displayAt":"2999-01-01T00:00:00Z"}]}`)
+	typed := inlineTyped("later-1")
+	future := "2999-01-01T00:00:00Z"
+	typed.Items[0].DisplayAt = &future
+	command := inlineCast(ts, raw, typed)
+	ts.mockPlayer.EXPECT().Send(gomock.Any()).Return(playerOkResponse(), nil).AnyTimes()
+	ts.mockStatusPoller.EXPECT().ForceRefresh().AnyTimes()
+
+	_, err := ts.handler.Process(ts.ctx, command)
+	require.NoError(t, err)
+
+	for gen := castAt.Generation; gen <= castAt.Generation+2; gen++ {
+		_, found := active.Lookup(sigverify.Fence{Instance: castAt.Instance, Generation: gen}, "later-1", "")
+		assert.False(t, found, "generation %d", gen)
+	}
+}
+
+// TestCommandHandler_Process_ControllerSoftRefresh_AttestsNothing: a
+// controller's refresh:true becomes playback.update, which the host can defer
+// (keeping the outgoing document selected under the same id) and later
+// reselect at the reply's generation. No fence names what it will show.
+func TestCommandHandler_Process_ControllerSoftRefresh_AttestsNothing(t *testing.T) {
+	ts := setup(t)
+	defer ts.teardown()
+	active := wireVerification(ts)
+
+	raw := []byte(`{"dpVersion":"1.1.0","id":"pl-x","title":"t","items":[{"id":"i","source":"https://example.com/a"}]}`)
+	command := inlineCast(ts, raw, inlineTyped("pl-x"))
+	command.Arguments["refresh"] = true
+	ts.mockPlayer.EXPECT().Send(gomock.Any()).Return(playerOkResponse(), nil).AnyTimes()
+	ts.mockStatusPoller.EXPECT().ForceRefresh().AnyTimes()
+
+	_, err := ts.handler.Process(ts.ctx, command)
+	require.NoError(t, err)
+
+	for gen := castAt.Generation; gen <= castAt.Generation+2; gen++ {
+		_, found := active.Lookup(sigverify.Fence{Instance: castAt.Instance, Generation: gen}, "pl-x", "")
+		assert.False(t, found, "generation %d", gen)
 	}
 }

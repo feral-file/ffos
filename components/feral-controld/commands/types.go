@@ -274,10 +274,9 @@ const (
 
 	// Offline artwork caching commands (see components/feral-controld/offlinecache
 	// and "Offline Artwork Caching Inbound Messages" in
-	// docs/controld-inbound-controller-messages.md). Routed as a pre-CDP
-	// special case in commandrouter, same precedent as the mint-pairing
-	// commands above: these are controld-owned and never forwarded to
-	// window.handleCDPRequest.
+	// docs/controld-inbound-controller-messages.md). Routed as a special
+	// case in commandrouter, same precedent as the mint-pairing commands
+	// above: these are controld-owned and never forwarded to the player.
 	CMD_DOWNLOAD_PLAYLIST_ITEM    Type = "downloadPlaylistItem"
 	CMD_DOWNLOAD_PLAYLIST         Type = "downloadPlaylist"
 	CMD_CLEAR_PLAYLIST_ITEM_CACHE Type = "clearPlaylistItemCache"
@@ -288,7 +287,7 @@ const (
 	CMD_SET_CONTENT_POLICY        Type = "setContentPolicy"
 
 	// Series-playback device override (feral-file/ffos-user#425): controld-
-	// owned, never forwarded to window.handleCDPRequest — the player has no
+	// owned, never forwarded to the player — the player has no
 	// notion of a series to configure. Same precedent as the content-policy
 	// pair above.
 	CMD_GET_SERIES_PLAYBACK Type = "getSeriesPlayback"
@@ -300,7 +299,7 @@ const (
 	CMD_SET_AUTO_UPDATE Type = "setAutoUpdate"
 
 	// Media health (feral-file/ffos-user#392): controld-owned, never forwarded
-	// to window.handleCDPRequest. getMediaHealth returns one verdict per item
+	// to the player. getMediaHealth returns one verdict per item
 	// of the playlist on screen, read from the device's observation store.
 	CMD_GET_MEDIA_HEALTH Type = "getMediaHealth"
 	// CMD_SET_MEDIA_HEALTH was the web player's skip-map command. Nothing

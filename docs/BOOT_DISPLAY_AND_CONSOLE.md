@@ -43,7 +43,7 @@ hardware.
    no watermark; `airootfs/usr/share/plymouth/themes/ff1`) is shown by
    `plymouth-start` at boot, `plymouth-reboot/poweroff` at shutdown, and by
    `feral-kiosk-fallback.service`, which `feral-watchdog` starts after its
-   Chromium restart budget is exhausted: a stable "Something went wrong..."
+   kiosk restart budget is exhausted: a stable "Something went wrong..."
    instead of a black screen. `plymouth.ignore-serial-consoles` is required
    because plymouth otherwise treats `console=tty3` as a serial console and
    degrades to text mode. Plymouth is **not** in the initramfs HOOKS: the

@@ -37,12 +37,8 @@ func TestStreamingConfigNormalized(t *testing.T) {
 	}).normalized()
 	assert.Equal(t, 0.25, *independent.SampleRate)
 	assert.Equal(t, 1.0, *independent.PlayerSampleRate)
-	assert.Equal(t, DefaultStreamEndpoint, StreamEndpoint(nil))
-	assert.Equal(t, "https://logs.example.test", StreamEndpoint(&StreamingConfig{Endpoint: "https://logs.example.test"}))
-	assert.Equal(t, "test-token", StreamAPIKey(&StreamingConfig{APIKey: " test-token "}))
-	assert.Equal(t, "trusted-test", StreamEnvironment(&StreamingConfig{Environment: "trusted-test"}))
-	assert.Equal(t, 1.0, StreamSampleRate(&StreamingConfig{SampleRate: floatPtr(2)}))
-	assert.Equal(t, 0.25, StreamPlayerSampleRate(&StreamingConfig{PlayerSampleRate: floatPtr(0.25)}))
+	assert.Equal(t, "https://logs.example.test", (&StreamingConfig{Endpoint: "https://logs.example.test"}).normalized().Endpoint)
+	assert.Equal(t, "trusted-test", (&StreamingConfig{Environment: "trusted-test"}).normalized().Environment)
 }
 
 func TestStreamWriterGroupsByIdleTimeout(t *testing.T) {
@@ -86,7 +82,7 @@ func TestAddCloudflareKeepsDebugRecordsLocal(t *testing.T) {
 		SampleRate: floatPtr(1),
 	}, "FF1-1")
 	require.NoError(t, err)
-	streamed.Debug("periodic CDP diagnostic")
+	streamed.Debug("periodic player diagnostic")
 	streamed.Info("meaningful activity")
 	require.NoError(t, closer.Close())
 
@@ -101,6 +97,42 @@ func TestAddCloudflareRequiresAPIKey(t *testing.T) {
 	assert.Same(t, base, streamed)
 	assert.Nil(t, closer)
 	require.ErrorContains(t, err, "API key is empty")
+}
+
+// The player stream shares the daemon's delivery but keeps its own service
+// name and its own sampling rate: a player rate of 0 is off even while the
+// daemon streams, and the record carries only what the caller passed.
+func TestNewPlayerStreamUsesItsOwnServiceAndRate(t *testing.T) {
+	requests := make(chan []streamRecord, 1)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		requests <- decodeStreamRecords(t, r)
+		w.WriteHeader(http.StatusAccepted)
+	}))
+	defer server.Close()
+
+	off, err := NewPlayerStream(&StreamingConfig{Endpoint: server.URL, APIKey: "test-token", SampleRate: floatPtr(1), PlayerSampleRate: floatPtr(0)}, "FF1-1")
+	require.NoError(t, err)
+	assert.Nil(t, off)
+
+	_, err = NewPlayerStream(&StreamingConfig{Endpoint: server.URL, PlayerSampleRate: floatPtr(1)}, "FF1-1")
+	require.ErrorContains(t, err, "API key is empty")
+	_, err = NewPlayerStream(&StreamingConfig{Endpoint: server.URL, APIKey: "test-token", PlayerSampleRate: floatPtr(1)}, " ")
+	require.ErrorContains(t, err, "device id is empty")
+
+	stream, err := NewPlayerStream(&StreamingConfig{Endpoint: server.URL, APIKey: "test-token", Environment: "test", SampleRate: floatPtr(0), PlayerSampleRate: floatPtr(1)}, "FF1-1")
+	require.NoError(t, err)
+	require.NotNil(t, stream)
+	stream.Emit(time.Unix(10, 0), "error", "media")
+	require.NoError(t, stream.Close())
+
+	got := receiveRequest(t, requests)
+	require.Len(t, got, 1)
+	assert.Equal(t, "player", got[0].Service)
+	assert.Equal(t, "error", got[0].Level)
+	assert.Equal(t, "media", got[0].Message)
+	assert.Equal(t, "test", got[0].Environment)
+	assert.Equal(t, "FF1-1", got[0].DeviceID)
+	assert.NotEmpty(t, got[0].Context["session_id"])
 }
 
 func TestStreamWriterCutsContinuousSessionAtMaximumDuration(t *testing.T) {
@@ -272,7 +304,7 @@ func TestCloudflareCoreExcludesRoutineHubTraffic(t *testing.T) {
 	core := &cloudflareCore{writer: w, level: zapcore.InfoLevel}
 	entry := zapcore.Entry{Time: time.Now(), Level: zapcore.InfoLevel, Message: "Hub request served"}
 
-	for _, route := range []string{"metrics", "status", "status_v2", "player_logs"} {
+	for _, route := range []string{"metrics", "status", "status_v2"} {
 		require.NoError(t, core.Write(entry, []zapcore.Field{{
 			Key: "route", Type: zapcore.StringType, String: route,
 		}}))

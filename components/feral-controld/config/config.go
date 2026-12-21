@@ -229,8 +229,7 @@ type SignatureVerificationConfig struct {
 // All fields besides Enabled are optional; zero/empty values fall back to
 // offlinecache.OptionsFromConfig's built-in defaults, which are safe with
 // zero configuration beyond Enabled=true. The feature defaults OFF: it
-// spawns a second Chromium process and opens a second CDP connection to
-// the kiosk (see offlinecache.KioskReplay's doc on that risk), so it must
+// spawns a second, headless feral-display process for capture, so it must
 // be explicitly opted into per the plan's "Open risks".
 type OfflineCacheConfig struct {
 	// Automatic playback warms fresh media without an explicit download.
@@ -246,15 +245,16 @@ type OfflineCacheConfig struct {
 	// CaptureWindowMs bounds how long one capture observes network
 	// activity before finalizing; <=0 uses the capturer's own default.
 	CaptureWindowMs int `json:"captureWindowMs,omitempty"`
-	// HeadlessBinaryPath/HeadlessUserDataDir/HeadlessDebugPort configure
-	// the browser runtime and DevTools endpoint for offline capture and L1.
-	// The nightly probe runs feral-display with a fresh profile per render.
-	HeadlessBinaryPath          string `json:"headlessBinaryPath,omitempty"`
+	// HeadlessUserDataDir/HeadlessDebugPort configure the headless
+	// feral-display profile and DevTools endpoint for offline capture and
+	// L1. The nightly probe uses a fresh profile per render. The former
+	// headlessBinaryPath key is ignored like any unknown key: capture
+	// always runs /usr/bin/feral-display.
 	HeadlessUserDataDir         string `json:"headlessUserDataDir,omitempty"`
 	HeadlessDebugPort           int    `json:"headlessDebugPort,omitempty"`
 	HeadlessIdleTeardownSeconds int    `json:"headlessIdleTeardownSeconds,omitempty"`
-	// StaticServerAddr and MissPolicy configured the CDP replay path
-	// (loopback blob server, miss handling), which is deleted. Both are
+	// StaticServerAddr and MissPolicy configured the deleted kiosk replay path
+	// (loopback blob server, miss handling). Both are
 	// still accepted so an existing controld.json keeps parsing, and
 	// ignored.
 	StaticServerAddr string `json:"staticServerAddr,omitempty"`
@@ -841,7 +841,6 @@ func (c *Config) ProvisioningTuning(logger *zap.Logger) ProvisioningTuning {
 	return t
 }
 
-//go:generate mockgen -source=config.go -destination=../mocks/config.go -package=mocks -mock_names=ConfigManager=MockConfigManager
 type ConfigManager interface {
 	Load(*zap.Logger) (*Config, error)
 	Get() *Config

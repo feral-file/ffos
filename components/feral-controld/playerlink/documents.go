@@ -14,10 +14,9 @@ import (
 
 // documentCache holds playlist documents fetched with playlist.get, by digest.
 //
-// Why it exists (feral-file/feral-file#3597): on protocol version 1 every
-// snapshot carried each playlist in full, and controld re-read megabytes per
-// second that nothing consumed. On version 2 a snapshot carries references,
-// and a document crosses the socket once per digest.
+// Why it exists (feral-file/feral-file#3597): a snapshot carries references,
+// not documents (inline documents had controld re-read megabytes per second
+// that nothing consumed), so a document crosses the socket once per digest.
 //
 // A digest names exact bytes, so an entry never goes stale; it is only ever
 // unreferenced. Entries are immutable: callers receive the cached slice and
@@ -69,12 +68,8 @@ func validDigest(digest string) bool {
 	return true
 }
 
-// resolveDocuments fills the document fields of a version 2 snapshot from the
-// cache, fetching each missing digest once. A version 1 snapshot, which
-// already carries its documents, is returned untouched.
-//
-// Readers of Snapshot.Playlist, PresentedPlaylist and WaitingSource.Playlist
-// therefore need no knowledge of the protocol version.
+// resolveDocuments fills the document fields of a snapshot from the cache,
+// fetching each missing digest once.
 func (c *Client) resolveDocuments(ctx context.Context, s *Snapshot) error {
 	type slot struct {
 		ref      *PlaylistRef
@@ -145,8 +140,8 @@ func (c *Client) fetchDocument(ctx context.Context, digest string) (json.RawMess
 	return reply.Playlist, nil
 }
 
-// PlanOriginal reads only a playback.plan.v1 host's private projection.
-// Older hosts preserved arbitrary publisher extensions under the same name.
+// PlanOriginal reads the host's private playback.plan.v1 projection. The host
+// strips any publisher-supplied member of that name before storing its own.
 func PlanOriginal(raw json.RawMessage) *commands.OriginalDocument {
 	var plan struct {
 		Version  int `json:"version"`

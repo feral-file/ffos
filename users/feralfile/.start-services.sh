@@ -20,14 +20,6 @@ fi
 # Volume is best-effort: audio failure must not block service startup.
 pamixer --set-volume "$PACTL_PERCENT" || echo "WARN: pamixer failed to set volume to $PACTL_PERCENT"
 
-# Reset chromium OOM recovery state on each boot. Best-effort (F-03): a
-# permission/fs failure here costs one boot's OOM-counter reset, not the boot.
-if [ -d /var/lib/oom_state ]; then
-    echo "0" > /var/lib/oom_state/chromium-oom-kill-count || echo "WARN: could not reset chromium-oom-kill-count"
-    echo "0" > /var/lib/oom_state/chromium-oom-kill-handled-count || echo "WARN: could not reset chromium-oom-kill-handled-count"
-    echo "0" > /var/lib/oom_state/chromium-oom-kill-last-event || echo "WARN: could not reset chromium-oom-kill-last-event"
-fi
-
 # Backward compatibility: Disable and stop old services if they are enabled.
 # Best-effort for the same F-03 reason as the starts below: this cleanup runs
 # BEFORE controld — the only recovery path — ever starts, and a disable/stop
@@ -63,9 +55,8 @@ systemctl --user start system-ready.target || echo "WARN: system-ready.target fa
 # script runs under set -e, so a failed/timed-out blocking start (player,
 # display-restore, …) aborts everything after it — and controld is the only path
 # back into WiFi/SoftAP provisioning and LAN recovery on a device that boots
-# broken, so it must already be started by then. Start it directly rather than
-# relying on chromium-ready.target to pull it in: it is CDP-optional with
-# self-reconnect, so it must run whether or not a display/Chromium ever comes up
+# broken, so it must already be started by then. Start it directly: it
+# reconnects to the player socket on its own, so it must run whether or not a display/Chromium ever comes up
 # (e.g. a headless boot).
 # --no-block: controld is Type=notify and can exit before READY on a bad boot
 # (e.g. relayer handshake failure on a warm reboot). A blocking start would then

@@ -10,23 +10,24 @@ import (
 )
 
 // The provisioning domain must work from cold start with no relayer and (for the
-// non-narration packages) no CDP: a device that cannot reach the internet still has
-// to raise its SoftAP and serve the captive portal. Importing relayer/ (or cdp/ for
-// the pure provisioning-path packages) would silently re-couple provisioning to
-// infrastructure that is down in exactly the scenario provisioning exists for.
-// setupui is the deliberate exception for cdp: narration is fire-and-forget and
-// runtime-tolerant of a dead CDP target, which its own tests prove.
+// non-narration packages) no player: a device that cannot reach the internet still
+// has to raise its SoftAP and serve the captive portal. Importing relayer/ (or
+// playerlink/ for the pure provisioning-path packages) would silently re-couple
+// provisioning to infrastructure that is down in exactly the scenario provisioning
+// exists for. setupui is the deliberate exception for the player: narration is
+// fire-and-forget and tolerates a player that is not running, which its own tests
+// prove.
 var importDenylist = map[string][]string{
-	"wifictl":      {"/relayer", "/cdp"},
-	"softap":       {"/relayer", "/cdp"},
-	"portal":       {"/relayer", "/cdp"},
-	"provisioning": {"/relayer", "/cdp"},
+	"wifictl":      {"/relayer", "/playerlink", "/playercontrol"},
+	"softap":       {"/relayer", "/playerlink", "/playercontrol"},
+	"portal":       {"/relayer", "/playerlink", "/playercontrol"},
+	"provisioning": {"/relayer", "/playerlink", "/playercontrol"},
 	"setupui":      {"/relayer"},
 	"otagate":      {"/relayer"},
 	// control is the transport-independent authority (docs/ff1-control-v1.md,
 	// feral-file#3551): the hub and the relayer path call INTO it, so it must
 	// never import a transport or the router it gates.
-	"control": {"/relayer", "/hub", "/mediator", "/commandrouter", "/devicectl", "/cdp"},
+	"control": {"/relayer", "/hub", "/mediator", "/commandrouter", "/devicectl", "/playerlink", "/playercontrol"},
 }
 
 func TestProvisioningDomainImportIsolation(t *testing.T) {

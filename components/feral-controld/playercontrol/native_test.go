@@ -18,16 +18,17 @@ type fakePlayer struct {
 	fence  *playerlink.Preconditions
 	err    error
 	calls  int
-	// Selected playlist reported by Snapshot, in either protocol form.
-	playlist    json.RawMessage
+	// Selected playlist reported by Snapshot.
 	playlistRef *playerlink.PlaylistRef
 	waiting     *playerlink.WaitingSource
 	schedule    json.RawMessage
+	// receipt overrides the host's reply body.
+	receipt string
 }
 
 func (f *fakePlayer) Snapshot(context.Context) (playerlink.Snapshot, error) {
 	return playerlink.Snapshot{Instance: "new-runtime", Generation: 7, Revision: 9, Host: "responsive",
-		Playlist: f.playlist, PlaylistRef: f.playlistRef, WaitingSource: f.waiting, Schedule: f.schedule}, nil
+		PlaylistRef: f.playlistRef, WaitingSource: f.waiting, Schedule: f.schedule}, nil
 }
 func (f *fakePlayer) Call(_ context.Context, method string, params, result any, fence *playerlink.Preconditions) error {
 	f.calls++
@@ -36,6 +37,9 @@ func (f *fakePlayer) Call(_ context.Context, method string, params, result any, 
 		return f.err
 	}
 	data := []byte(`{"outcome":"accepted","generation":8,"revision":10,"occurrence":"new-work"}`)
+	if f.receipt != "" {
+		data = []byte(f.receipt)
+	}
 	return json.Unmarshal(data, result)
 }
 func cast() commands.Command {
@@ -295,8 +299,7 @@ func TestConditionalFallbackRefusedOverSelectedPlaylist(t *testing.T) {
 		sent   bool
 	}{
 		{"no playlist", &fakePlayer{}, true},
-		{"version 1 document", &fakePlayer{playlist: json.RawMessage(`{"items":[{"source":"https://example.org/cast"}]}`)}, false},
-		{"version 2 reference", &fakePlayer{playlistRef: &playerlink.PlaylistRef{ItemCount: 1}}, false},
+		{"playlist reference", &fakePlayer{playlistRef: &playerlink.PlaylistRef{ItemCount: 1}}, false},
 		{"timed cast awaiting activation", &fakePlayer{waiting: &playerlink.WaitingSource{PlaylistURL: "https://example.org/later"}}, false},
 		{"pending scheduled cast", &fakePlayer{schedule: json.RawMessage(`{"atMs":4102444800000}`)}, false},
 		{"no pending schedule", &fakePlayer{schedule: json.RawMessage(`null`)}, true},
@@ -350,4 +353,23 @@ func TestNativeNamesTheDevicesOwnCopy(t *testing.T) {
 
 	cmd.OfflineCapsuleID = "verified-capture"
 	require.NotContains(t, items()[0], "ffLocalSource", "a capsule brings its own files")
+}
+
+// A replace the host turned into a no-op (onlyIfNoPlaylist losing a race with
+// a selection at the same generation) answers "applied" without advancing the
+// generation. It names no cast, so the reply carries no runtime to fence on.
+func TestNoOpReplaceWithholdsRuntime(t *testing.T) {
+	f := &fakePlayer{receipt: `{"outcome":"applied","generation":7,"revision":10}`}
+	cmd := cast()
+	cmd.Arguments["onlyIfNoPlaylist"] = true
+	reply, err := (&Native{Player: f}).Send(context.Background(), cmd)
+	require.NoError(t, err)
+	msg := reply.(map[string]any)["message"].(map[string]any)
+	require.Equal(t, true, msg["ok"])
+	require.NotContains(t, msg, "runtime")
+
+	f = &fakePlayer{}
+	reply, err = (&Native{Player: f}).Send(context.Background(), cast())
+	require.NoError(t, err)
+	require.Contains(t, reply.(map[string]any)["message"], "runtime", "a replace that advanced names its cast")
 }

@@ -84,6 +84,10 @@ extern "C" int ff_host(int argc, char** argv) {
     ff::Presentation presentation(
         false, options.contains("--diagnostic-presentation-timing"),
         (std::filesystem::path(resources).parent_path() / "fonts").string());
+    // Answered from the socket, possibly on SwapControl's thread mid-swap;
+    // Presentation guards the record. The socket is only served by this loop
+    // and SwapControl, both of which end before presentation is destroyed.
+    protocol.set_presentation_layout([&presentation] { return presentation.layout(); });
     std::map<std::string, std::unique_ptr<ff::PublicBrowser>> clients;
     // Works that WebGL showed cannot read hardware-decoded video on this GPU.
     ff::SoftwareVideoWorks software_video(state_path + "/software-video-decode.json");

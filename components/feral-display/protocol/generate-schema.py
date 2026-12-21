@@ -64,7 +64,7 @@ inputs[0]['allOf']=[{'if':{'required':['referenceWidth']},'then':{'not':{'anyOf'
 
 methods={
     'hello':obj({'client':identifier,'versions':{'type':'array','minItems':1,'maxItems':16,'items':number(1,65535,True)}},('client','versions')),
-    **{name:empty for name in ('state.get','health.get','state.subscribe','artworkPermissions.get','policy.get','history.list','playback.refresh','playback.stop','playback.cancel')},
+    **{name:empty for name in ('state.get','health.get','state.subscribe','artworkPermissions.get','policy.get','history.list','playback.refresh','playback.stop','playback.cancel','presentation.layout')},
     'history.resolve':obj({'recordId':identifier},('recordId',)),
     'playlist.get':obj({'digest':identifier},('digest',)),
     'playback.replace':obj({'playlist':ref('playlist'),'index':number(0,max_items,True),'context':context,'playlistUrl':text(16384),'boot':boolean,'onlyIfNoPlaylist':boolean,'activationTimes':{'type':'array','maxItems':max_items,'items':nullable({'type':'integer'})}},('playlist',)),
@@ -114,7 +114,7 @@ for name in ('playback.replace','playback.update','schedule.set','boot.set'):
 
 request=obj({'v':{'const':1},'id':identifier,'method':{'type':'string','enum':list(methods)},'params':{'type':'object'},
     'instance':identifier,'generation':uint,'ifRevision':uint,'deadlineMs':{'type':'integer'},'key':identifier},('v','id','method'))
-queries=('state.get','health.get','state.subscribe','artworkPermissions.get','policy.get','history.list','history.resolve','playlist.get')
+queries=('state.get','health.get','state.subscribe','artworkPermissions.get','policy.get','history.list','history.resolve','playlist.get','presentation.layout')
 request['allOf']=[
     {'if':{'properties':{'method':{'not':{'const':'hello'}}}},'then':{'required':['deadlineMs']}},
     {'if':{'properties':{'method':{'not':enum('hello',*queries)}}},'then':{'required':['instance','generation','key']}},

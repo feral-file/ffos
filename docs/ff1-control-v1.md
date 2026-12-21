@@ -837,8 +837,8 @@ Unknown commands fail closed: they are owner-only.
 | Tier | Commands |
 |---|---|
 | owner | everything not listed below; specifically `sshAccess`, `clearDisplayCache`, `factoryReset`, `startWifiSetup`, `updateToLatestVersion`, `setAutoUpdate`, `setDeviceName`, `showPairingQRCode`, `getMintPairingSession`, `startMintPairingSession`, `joinMintPairingChannel`, `closeMintPairingSession`, `mintPairingApprovalDecision`, `setContentPolicy`, `setSeriesPlayback`, `analyticsToggle`, `betaFeaturesToggle`, `shutdown`, `disconnect`, `approveController`, `revokeController` (a controller may name only its own `ctl`, §5.5), `listControllers`, `registerController`, `releaseOwnership`, `setLanControl` |
-| controller | playback: `displayPlaylist`, `displayDefaultPlaylist`, `refreshArtwork`, `refreshPlaylist`, `checkStatus`, `moveToArtwork`, `updateIndex`, `setShuffle`, `setLoop`, `updateArtFraming`, `updateDisplaySettings`, `updateDefaultDuration`, `getRecentlyPlayed`, `playRecentlyPlayed`; status form (§9.1): `setStatusForm`, `getPlaylistItems`; offline cache: `downloadPlaylistItem`, `downloadPlaylist`, `clearPlaylistItemCache`, `clearPlaylistCache`, `getOfflineCacheStatus`; claim: `connect` (see below); device: `getDeviceStatus`, `deviceMetrics`, `rotate`, `setVolume`, `toggleMute`, `ddcPanelControl`, `ddcPanelStatus`, `setSleepSchedule`, `setSleepMode`, `sleepNow`, `wakeNow`, `reboot`, `runNetworkDiagnostics`, `getContentPolicy`, `getSeriesPlayback`, `getAutoUpdate`, `uploadLogs`; input to the work on screen: `sendKeyboardEvent`, `tapGesture`, `doubleTapGesture`, `longPressGesture`, `dragGesture`, `clickAndDragGesture`, `zoomGesture`, `cursorUpdate` |
-| internal | never accepted from any external principal, owner included (`permission_denied`): `resolveRecentlyPlayed` (router-internal), `ping`, `mintPairingDisplay`, `setupDisplay` (controld → player paint/probe commands that would otherwise fall through to the player over CDP), and `ff1Envelope` (an envelope inside an envelope) |
+| controller | playback: `displayPlaylist`, `displayDefaultPlaylist`, `refreshArtwork`, `checkStatus`, `moveToArtwork`, `setShuffle`, `setLoop`, `updateArtFraming`, `updateDisplaySettings`, `updateDefaultDuration`, `getRecentlyPlayed`, `playRecentlyPlayed`; status form (§9.1): `setStatusForm`, `getPlaylistItems`; offline cache: `downloadPlaylistItem`, `downloadPlaylist`, `clearPlaylistItemCache`, `clearPlaylistCache`, `getOfflineCacheStatus`; claim: `connect` (see below); device: `getDeviceStatus`, `deviceMetrics`, `rotate`, `setVolume`, `toggleMute`, `ddcPanelControl`, `ddcPanelStatus`, `setSleepSchedule`, `setSleepMode`, `sleepNow`, `wakeNow`, `reboot`, `runNetworkDiagnostics`, `getContentPolicy`, `getSeriesPlayback`, `getAutoUpdate`, `uploadLogs`; input to the work on screen: `sendKeyboardEvent`, `tapGesture`, `doubleTapGesture`, `longPressGesture`, `dragGesture`, `clickAndDragGesture`, `zoomGesture` |
+| internal | never accepted from any external principal, owner included (`permission_denied`): `resolveRecentlyPlayed` (router-internal), `mintPairingDisplay` (controld → player paint command that would otherwise fall through to the player), and `ff1Envelope` (an envelope inside an envelope) |
 | display (§5.7) | not a tier but a role outside the table: `displayPlaylist` in the exact Play shape (§5.7), the relay v2 orientation query (`getDeviceStatus` with `{}`), and the self-revoke; everything else `permission_denied`. `control.Permits(principal, cmd, req)` decides it, in the authority and in the router's re-check |
 
 **The controller tier is also the LAN-open set** (§7.2): what anyone on the
@@ -851,7 +851,7 @@ update, `shutdown`, which leaves the device off until someone presses its
 button, owner settings) is owner tier, on every route. A command added to
 the controller tier is checked against this test first.
 
-Input to the work on screen (keyboard, gestures, `cursorUpdate`) is in the
+Input to the work on screen (keyboard and gestures) is in the
 set by a second test: it reaches nothing the set does not already reach.
 Each event goes to the player's `input.dispatch` for the presented work
 only, never to the OS (the player refuses it while an overlay, sleep or a
@@ -880,8 +880,9 @@ state but `legacy`) a non-owner `connect` to a claimed device is answered
 `legacy` it behaves as before the protocol.
 
 The names are the real catalog: `commands/types.go`, the literal names
-`commandrouter` special-cases, and ff-player's `CastCommand` plus
-`CDPRequestHandler` commands. `pause`, `resume`, `pauseCasting`,
+`commandrouter` special-cases, and the command names the retired web player
+(ff-player) accepted, its `CastCommand` list plus its command handler's own
+commands, which controllers in the field still send. `pause`, `resume`, `pauseCasting`,
 `resumeCasting`, `nextArtwork` and `previousArtwork` exist in neither controld
 nor the player (ff-app's legacy command enum still names some of them; the
 player answers them `{ok:false}`), so they are unknown and owner-only.

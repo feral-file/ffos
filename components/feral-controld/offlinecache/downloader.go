@@ -281,10 +281,6 @@ func (d *downloader) endpoint() string {
 	return fmt.Sprintf("http://127.0.0.1:%d", d.debugPort)
 }
 
-func (d *downloader) usesFeralDisplay() bool {
-	return filepath.Base(d.binaryPath) == "feral-display"
-}
-
 // Acquire reserves the capture slot and ensures Chromium is running. If a
 // prior generation was killed (Close/idle-teardown) but has not finished
 // being reaped yet, Acquire waits for that reap before starting a
@@ -484,14 +480,7 @@ func (d *downloader) start(ctx context.Context, fresh bool) error {
 		// kiosk, or those requests never fire during capture.
 		"--autoplay-policy=no-user-gesture-required",
 		"--user-data-dir=" + profile,
-	}
-	if d.usesFeralDisplay() {
-		args = append(args, "--cef", "--ffos-headless", "--ozone-platform=headless")
-	} else {
-		// Plain Chromium, only when headlessBinaryPath names one. This was
-		// for a controld package updated on an older image, an update path
-		// now removed.
-		args = append(args, "--headless=new", "about:blank")
+		"--cef", "--ffos-headless", "--ozone-platform=headless",
 	}
 
 	// Wrap the spawn in a resource-capped transient systemd scope when
@@ -534,7 +523,7 @@ func (d *downloader) start(ctx context.Context, fresh bool) error {
 	done := make(chan struct{})
 	exited := make(chan struct{})
 	var scopeStopped chan struct{}
-	if scopeUnit != "" && d.usesFeralDisplay() {
+	if scopeUnit != "" {
 		scopeStopped = make(chan struct{})
 	}
 	d.mu.Lock()
@@ -1002,9 +991,9 @@ func (d *downloader) probeDebugEndpoint(ctx context.Context) bool {
 // reaper goroutine has actually finished cmd.Wait(). Callers must hold
 // d.mu; it is safe to call when no process is running (returns nil).
 //
-// Plain spawn: cancels the process context (killing Chromium via
-// CommandContext's contract) synchronously. Feral-display gets a short
-// window to handle SIGTERM before the same fallback on either spawn path.
+// The browser first gets a short window to handle SIGTERM
+// (stopFeralDisplay). A plain spawn then falls back to canceling the
+// process context (killing it via CommandContext's contract).
 //
 // Scoped spawn: `systemd-run --scope` creates the unit and then execs in
 // place, so cmd is NOT a surviving systemd-run parent — the PID it holds
@@ -1030,12 +1019,8 @@ func (d *downloader) probeDebugEndpoint(ctx context.Context) bool {
 // lock.
 func (d *downloader) stopLocked() <-chan struct{} {
 	done := d.procDone
-	if d.cmd != nil && d.usesFeralDisplay() {
+	if d.cmd != nil {
 		go d.stopFeralDisplay(d.cmd, d.scopeUnit, d.procExited, d.scopeStopped, d.procCancel)
-	} else if d.scopeUnit != "" && d.cmd != nil {
-		go d.stopScope(d.scopeUnit, done, d.procCancel)
-	} else if d.procCancel != nil {
-		d.procCancel()
 	}
 	d.cmd = nil
 	d.procCancel = nil
