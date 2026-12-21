@@ -109,6 +109,10 @@ feral-controld
 feral-sys-monitord
 feral-watchdog
 feral-display
+# The IPFS node feral-controld reads works through (docs/ipfs.md),
+# started as feral-ipfs.service. Without it no IPFS work that is not already
+# stored can play.
+kubo
 
 # Optional, individually enrolled owner access. Never enroll an image.
 tailscale

@@ -327,6 +327,34 @@ func TestConditionalFallbackRefusedOverSelectedPlaylist(t *testing.T) {
 	require.Equal(t, 1, f.calls)
 }
 
+// Only controld says where a work is loaded from, and the item keeps the
+// source the app and the downloads know it by.
+func TestNativeNamesTheDevicesOwnCopy(t *testing.T) {
+	cmd := cast()
+	cmd.Arguments["dp1_call"] = map[string]any{"items": []any{
+		map[string]any{"source": "https://ipfs.io/ipfs/x"},
+		map[string]any{"source": "https://example.org/b", "ffLocalSource": "https://someone-else.ipfs.invalid/"},
+	}}
+	local := func(source string) (string, bool) {
+		return "https://x.ipfs.invalid/", source == "https://ipfs.io/ipfs/x"
+	}
+	route := func(string, string) (string, bool) { return "https://gateway.test", true }
+	items := func() []any {
+		_, p, err := castOperationWithRoutes(cmd, route, local)
+		require.NoError(t, err)
+		return p["playlist"].(map[string]any)["items"].([]any)
+	}
+	first, second := items()[0].(map[string]any), items()[1].(map[string]any)
+	require.Equal(t, "https://ipfs.io/ipfs/x", first["source"])
+	require.Equal(t, "https://x.ipfs.invalid/", first["ffLocalSource"])
+	require.NotContains(t, first, "ffObservedGateway", "a work the device holds needs no gateway")
+	require.NotContains(t, second, "ffLocalSource")
+	require.Equal(t, "https://gateway.test", second["ffObservedGateway"])
+
+	cmd.OfflineCapsuleID = "verified-capture"
+	require.NotContains(t, items()[0], "ffLocalSource", "a capsule brings its own files")
+}
+
 // A replace the host turned into a no-op (onlyIfNoPlaylist losing a race with
 // a selection at the same generation) answers "applied" without advancing the
 // generation. It names no cast, so the reply carries no runtime to fence on.
