@@ -475,6 +475,9 @@ func (m *DeviceLocalMaterializer) fresh(source string, margin time.Duration) boo
 	return true
 }
 
+// jobEndingForTest, when set, runs as a job ends, before it leaves inflight.
+var jobEndingForTest atomic.Pointer[func()]
+
 // start begins (or joins) the job for item.
 //
 // A foreground job (the work a display request is waiting for) goes ahead of background
@@ -508,6 +511,9 @@ func (m *DeviceLocalMaterializer) start(item dp1playlist.PlaylistItem, foregroun
 
 	go func() {
 		defer func() {
+			if hook := jobEndingForTest.Load(); hook != nil {
+				(*hook)()
+			}
 			m.mu.Lock()
 			delete(m.inflight, key)
 			m.mu.Unlock()

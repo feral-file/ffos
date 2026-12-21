@@ -194,7 +194,11 @@ func (m *DeviceLocalMaterializer) retryLater(item dp1playlist.PlaylistItem, fail
 		m.mu.Lock()
 		delete(m.retryTimers, key)
 		m.mu.Unlock()
-		if m.base.Err() != nil {
+		// RetryNow can bring this forward to before the failed job has left
+		// inflight; start would then join that job instead of reading again.
+		select {
+		case <-failed.done:
+		case <-m.base.Done():
 			return
 		}
 		// A later cast may have stored the work in the meantime. Reading it

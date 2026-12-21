@@ -441,3 +441,27 @@ func TestIPFSPeerThatConnectsRetriesWaitingReads(t *testing.T) {
 	reader.down.Store(false)
 	require.Eventually(t, func() bool { return stored("b") }, 5*time.Second, 5*time.Millisecond, "the node came back")
 }
+
+// A retry that falls due while the failed read is still ending starts a new
+// read, not joins the old one (PR #286 review F1).
+func TestIPFSRetryDueAtOnceStartsANewRead(t *testing.T) {
+	restore := offlinecache.SetIPFSRetryDelaysForTest(0)
+	defer restore()
+	defer offlinecache.SlowJobEndingForTest(50 * time.Millisecond)()
+	store, _ := newTestStore(t)
+	var failures atomic.Int32
+	reader := &fakeIPFS{files: map[string]string{"index.html": "x"}}
+	reader.full = func() error {
+		if failures.Add(1) == 1 {
+			return errors.New("ipfs: no data arrived")
+		}
+		return nil
+	}
+	m := newTestMaterializer(t, store, nil, offlinecache.DeviceLocalMaterializerConfig{IPFS: reader, StagingDir: t.TempDir()})
+	source := "ipfs://" + ipfsCID + "/"
+	m.Ensure(t.Context(), []dp1playlist.PlaylistItem{{Source: source}}, 0)
+	require.Eventually(t, func() bool {
+		_, err := store.LoadItem(offlinecache.SourceKey(ipfsLocal(t, source)))
+		return err == nil
+	}, 5*time.Second, time.Millisecond)
+}
