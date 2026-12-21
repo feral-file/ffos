@@ -128,6 +128,12 @@ func TestHandlerServesIndexDownloadPreviewAndBlocksTraversal(t *testing.T) {
 	if strings.Contains(body, `src="preview/study`) {
 		t.Fatalf("svg must not render as inline preview: %s", body)
 	}
+	if !strings.Contains(body, "<time datetime=") || !strings.Contains(body, "UTC</time>") {
+		t.Fatalf("expected ISO datetime + UTC fallback in index: %s", body)
+	}
+	if gotCSP := rec.Header().Get("Content-Security-Policy"); !strings.Contains(gotCSP, "script-src 'sha256-") || strings.Contains(gotCSP, "script-src 'unsafe-inline'") {
+		t.Fatalf("expected strict SHA-256 script-src CSP, got: %q", gotCSP)
+	}
 
 	// Download serves attachment with sandbox CSP and RFC 5987 percent-encoded ';'; SVG is forced to octet-stream.
 	rec = httptest.NewRecorder()

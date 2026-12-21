@@ -143,7 +143,7 @@
       {{end}}
       <div class="info">
         <div class="name">{{.Name}}</div>
-        <div class="sub">{{.SizeLabel}} · {{.TimeLabel}}</div>
+        <div class="sub">{{.SizeLabel}} · <time datetime="{{.TimeISO}}">{{.TimeLabel}}</time></div>
       </div>
       <a class="dl" href="download/{{.EscapedName}}" download="{{.Name}}">Download</a>
     </li>
@@ -156,5 +156,6 @@
   {{end}}
   <footer>Served directly from this Art Computer on your Wi-Fi.</footer>
 </main>
+<script>document.querySelectorAll('time[datetime]').forEach(function(el){var d=new Date(el.getAttribute('datetime'));if(!isNaN(d)){el.textContent=new Intl.DateTimeFormat(undefined,{month:'short',day:'numeric',hour:'numeric',minute:'2-digit'}).format(d);}});</script>
 </body>
 </html>

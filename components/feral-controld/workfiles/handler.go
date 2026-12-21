@@ -1,7 +1,9 @@
 package workfiles
 
 import (
+	"crypto/sha256"
 	_ "embed"
+	"encoding/base64"
 	"errors"
 	"fmt"
 	"html/template"
@@ -19,21 +21,40 @@ import (
 //go:embed page.html
 var pageHTML string
 
-var pageTmpl = template.Must(template.New("workfiles").Parse(pageHTML))
+var (
+	pageTmpl = template.Must(template.New("workfiles").Parse(pageHTML))
+	pageCSP  = buildPageCSP(pageHTML)
+)
 
 const (
 	// fileDownloadWriteDeadline extends the hub's default 30s WriteTimeout for
 	// streaming larger saved outputs over local Wi-Fi.
 	fileDownloadWriteDeadline = 10 * time.Minute
 
-	pageCSP = "default-src 'none'; style-src 'unsafe-inline'; img-src 'self'; frame-ancestors 'none'; base-uri 'none'"
-	fileCSP = "default-src 'none'; sandbox"
+	notFoundCSP = "default-src 'none'; style-src 'unsafe-inline'; frame-ancestors 'none'; base-uri 'none'"
+	fileCSP     = "default-src 'none'; sandbox"
 )
+
+// buildPageCSP locks the index page's script-src to the exact SHA-256 hash of
+// the embedded static <script> block in page.html (formats <time> elements in
+// the viewer's local timezone), keeping arbitrary inline scripts forbidden.
+func buildPageCSP(doc string) string {
+	start := strings.Index(doc, "<script>")
+	end := strings.Index(doc, "</script>")
+	if start < 0 || end < 0 || end <= start+len("<script>") {
+		panic("workfiles: embedded page.html missing inline time formatter script")
+	}
+	script := doc[start+len("<script>") : end]
+	sum := sha256.Sum256([]byte(script))
+	hash := base64.StdEncoding.EncodeToString(sum[:])
+	return "default-src 'none'; style-src 'unsafe-inline'; script-src 'sha256-" + hash + "'; img-src 'self'; frame-ancestors 'none'; base-uri 'none'"
+}
 
 type pageFileView struct {
 	Name        string
 	EscapedName string
 	SizeLabel   string
+	TimeISO     string
 	TimeLabel   string
 	IsImage     bool
 }
@@ -139,11 +160,13 @@ func (h *Handler) serveIndex(w http.ResponseWriter, r *http.Request, sess Sessio
 
 	views := make([]pageFileView, 0, len(entries))
 	for _, e := range entries {
+		utc := e.ModTime.UTC()
 		views = append(views, pageFileView{
 			Name:        e.Name,
 			EscapedName: url.PathEscape(e.Name),
 			SizeLabel:   formatSize(e.Size),
-			TimeLabel:   e.ModTime.Local().Format("Jan 2, 15:04"),
+			TimeISO:     utc.Format(time.RFC3339),
+			TimeLabel:   utc.Format("Jan 2, 15:04 UTC"),
 			IsImage:     e.IsImage,
 		})
 	}
@@ -296,7 +319,7 @@ func writeNotFound(w http.ResponseWriter) {
 	w.Header().Set("Cache-Control", "no-store")
 	w.Header().Set("X-Content-Type-Options", "nosniff")
 	w.Header().Set("Referrer-Policy", "no-referrer")
-	w.Header().Set("Content-Security-Policy", pageCSP)
+	w.Header().Set("Content-Security-Policy", notFoundCSP)
 	w.WriteHeader(http.StatusNotFound)
 	_, _ = w.Write([]byte(`<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Link unavailable — FF1</title><style>body{margin:0;padding:48px 20px;background:#0f0f10;color:#f4f4f5;font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif;text-align:center}p{color:#a1a1aa;max-width:420px;margin:12px auto 0;line-height:1.5}</style></head><body><h1>This link is no longer active</h1><p>Open the QR code on the Art Computer to get a fresh link to the saved files.</p></body></html>`))
 }
