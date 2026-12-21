@@ -647,6 +647,12 @@ type Machine struct {
 	// event drains, and a stale event must not repaint the fresh raise —
 	// whose hotspot no phone has joined yet — with the portal-address QR.
 	apRaiseGen uint64
+	// apAttachGen counts every transition of the attached-phase latch
+	// (armed by observePortalTraffic, cleared by clearAttachLatchLocked).
+	// evStationPoll carries the attachGen it was measured under so readings
+	// queued before an Apple probe cannot be applied after apClientSeen
+	// flips true (or vice versa).
+	apAttachGen uint64
 	// stations answers "who is still associated" for the attached phase;
 	// nil when the wiring provides none (see Config.Stations).
 	stations softap.StationCounter
@@ -981,10 +987,12 @@ type event struct {
 	psk     string
 	hidden  bool
 	claimed bool
-	// gen is the apRaiseGen the evPortalClient event was queued under, so
-	// the loop can drop one that outlived its raise (see
-	// applyPortalClientAttached).
+	// gen is the apRaiseGen the evPortalClient or evStationPoll event was
+	// queued under, so the loop can drop one that outlived its raise.
 	gen uint64
+	// attachGen is the apAttachGen an evStationPoll reading was measured
+	// under, so the loop can drop readings from a previous attachment phase.
+	attachGen uint64
 	// present/known carry an evStationPoll reading: whether the attached
 	// phone was among the AP's stations, and whether the station list was
 	// known at all.
@@ -1288,7 +1296,7 @@ func (m *Machine) loop(ctx context.Context) {
 			case evPortalClient:
 				m.applyPortalClientAttached(ctx, ev.gen)
 			case evStationPoll:
-				m.applyStationPoll(ev.gen, ev.present, ev.known)
+				m.applyStationPoll(ev.gen, ev.attachGen, ev.present, ev.known)
 			}
 		case <-ticker.C():
 			m.onTick(ctx)
@@ -2972,6 +2980,7 @@ const (
 // never coming back. Caller holds mu.
 func (m *Machine) clearAttachLatchLocked() {
 	m.apClientSeen = false
+	m.apAttachGen++
 	m.apStationConnected = false
 	m.apStationConnectedAt = time.Time{}
 	m.apAttachPending = false
@@ -3039,12 +3048,12 @@ func (m *Machine) watchAttachedStations(ctx context.Context, gen uint64) {
 			return
 		case <-t.C:
 		}
-		present, known, wanted := m.readAttachedPresence(ctx, gen)
+		present, known, attachGen, wanted := m.readAttachedPresence(ctx, gen)
 		if !wanted {
 			return
 		}
 		select {
-		case m.events <- event{kind: evStationPoll, gen: gen, present: present, known: known}:
+		case m.events <- event{kind: evStationPoll, gen: gen, attachGen: attachGen, present: present, known: known}:
 		default:
 			m.logger.Warn("provisioning: event queue full, dropping a station poll reading")
 		}
@@ -3063,22 +3072,23 @@ func (m *Machine) watchAttachedStations(ctx context.Context, gen uint64) {
 // backstop from firing too (review bot on 6ba6f96). Until the neighbor table
 // has an answer — the first probe can land before the ARP entry is complete —
 // the aggregate is the fallback, which is the behavior this replaces.
-func (m *Machine) readAttachedPresence(ctx context.Context, gen uint64) (present, known, wanted bool) {
+func (m *Machine) readAttachedPresence(ctx context.Context, gen uint64) (present, known bool, attachGen uint64, wanted bool) {
 	m.mu.Lock()
 	wanted = gen == m.apRaiseGen && m.stationWatchWantedLocked()
 	attached := m.apClientSeen
+	attachGen = m.apAttachGen
 	ip, mac := m.apAttachIP, m.apAttachMAC
 	m.mu.Unlock()
 	if !wanted {
-		return false, false, false
+		return false, false, 0, false
 	}
 	if attached && mac == "" && ip != "" && m.neighborMAC != nil {
 		if resolved, ok := m.neighborMAC(ip); ok {
 			mac = resolved
 			m.mu.Lock()
-			// Only for the raise that asked: a teardown or a fresh attach
-			// under the read owns the field now.
-			if gen == m.apRaiseGen && m.apAttachIP == ip && m.apAttachMAC == "" {
+			// Only for the raise and attachment phase that asked: a teardown
+			// or a fresh attach under the read owns the field now.
+			if gen == m.apRaiseGen && attachGen == m.apAttachGen && m.apAttachIP == ip && m.apAttachMAC == "" {
 				m.apAttachMAC = mac
 			} else {
 				mac = m.apAttachMAC
@@ -3096,12 +3106,12 @@ func (m *Machine) readAttachedPresence(ctx context.Context, gen uint64) (present
 	macs, ok := m.stations.AttachedStations(pollCtx)
 	cancel()
 	if !ok {
-		return false, false, true
+		return false, false, attachGen, true
 	}
 
 	m.mu.Lock()
 	unignoredPresent := false
-	if gen == m.apRaiseGen {
+	if gen == m.apRaiseGen && attachGen == m.apAttachGen {
 		m.apLastStations = append(m.apLastStations[:0], macs...)
 		if !attached && len(m.apIgnoredMACs) > 0 {
 			live := make(map[string]struct{}, len(macs))
@@ -3126,22 +3136,22 @@ func (m *Machine) readAttachedPresence(ctx context.Context, gen uint64) (present
 	m.mu.Unlock()
 
 	if !attached {
-		return unignoredPresent, true, true
+		return unignoredPresent, true, attachGen, true
 	}
 	if mac == "" {
-		return len(macs) > 0, true, true
+		return len(macs) > 0, true, attachGen, true
 	}
 	for _, sta := range macs {
 		if strings.EqualFold(sta, mac) {
-			return true, true, true
+			return true, true, attachGen, true
 		}
 	}
-	return false, true, true
+	return false, true, attachGen, true
 }
 
 // applyStationPoll handles one evStationPoll on the loop goroutine. A
-// reading from another raise, or one landing after the AP went down, is
-// dropped.
+// reading from another raise, from another attachment phase, or landing
+// after the AP went down is dropped.
 //
 // While the portal-address QR is painted (apClientSeen), stationLeftPolls
 // consecutive reads without the attached phone mean it left: hand the latch
@@ -3151,9 +3161,9 @@ func (m *Machine) readAttachedPresence(ctx context.Context, gen uint64) (present
 // stationLeftPolls empty reads clear it back to idle copy. Consecutive unknown
 // reads (stationUnknownGiveUp) switch the poll off for the raise; the silence
 // re-arm remains. Like the idle re-arm, these are repaints, not transitions.
-func (m *Machine) applyStationPoll(gen uint64, present, known bool) {
+func (m *Machine) applyStationPoll(gen, attachGen uint64, present, known bool) {
 	m.mu.Lock()
-	if gen != m.apRaiseGen || !m.stationWatchWantedLocked() {
+	if gen != m.apRaiseGen || attachGen != m.apAttachGen || !m.stationWatchWantedLocked() {
 		m.mu.Unlock()
 		return
 	}

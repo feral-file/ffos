@@ -428,20 +428,20 @@ func TestStationPollSwapsBackWhenThePhoneLeaves(t *testing.T) {
 
 	// Phone present: nothing happens, however long.
 	for i := 0; i < 5; i++ {
-		h.m.applyStationPoll(gen, true, true)
+		h.m.applyStationPoll(gen, h.m.apAttachGen, true, true)
 	}
 	assert.Equal(t, 0, countReason(h, StateAPActive, ReasonAPClientLeft))
 
 	// One empty read is a transient, not a verdict.
-	h.m.applyStationPoll(gen, false, true)
+	h.m.applyStationPoll(gen, h.m.apAttachGen, false, true)
 	assert.Equal(t, 0, countReason(h, StateAPActive, ReasonAPClientLeft))
 	// A station reappearing resets the streak.
-	h.m.applyStationPoll(gen, true, true)
-	h.m.applyStationPoll(gen, false, true)
+	h.m.applyStationPoll(gen, h.m.apAttachGen, true, true)
+	h.m.applyStationPoll(gen, h.m.apAttachGen, false, true)
 	assert.Equal(t, 0, countReason(h, StateAPActive, ReasonAPClientLeft))
 
 	// The second consecutive empty read is the verdict.
-	h.m.applyStationPoll(gen, false, true)
+	h.m.applyStationPoll(gen, h.m.apAttachGen, false, true)
 	require.Equal(t, 1, countReason(h, StateAPActive, ReasonAPClientLeft), "one swap-back after stationLeftPolls empty reads")
 	all := h.notifier.details()
 	last := all[len(all)-1]
@@ -453,7 +453,7 @@ func TestStationPollSwapsBackWhenThePhoneLeaves(t *testing.T) {
 	assert.True(t, h.m.stationWatchWantedLocked(), "the poll keeps watching for the next station while the AP stays active")
 
 	// Further empty readings after the latch cleared are idle no-ops.
-	h.m.applyStationPoll(gen, false, true)
+	h.m.applyStationPoll(gen, h.m.apAttachGen, false, true)
 	assert.Equal(t, 1, countReason(h, StateAPActive, ReasonAPClientLeft))
 	assert.Equal(t, 0, countReason(h, StateAPActive, ReasonAPStationConnected))
 
@@ -480,14 +480,14 @@ func TestStationPollShowsImmediateConnectingFeedbackBeforeProbe(t *testing.T) {
 	require.True(t, h.m.stationWatchWantedLocked(), "active setup AP watches for station arrival")
 
 	// Idle empty reads do nothing.
-	h.m.applyStationPoll(gen, false, true)
-	h.m.applyStationPoll(gen, false, true)
+	h.m.applyStationPoll(gen, h.m.apAttachGen, false, true)
+	h.m.applyStationPoll(gen, h.m.apAttachGen, false, true)
 	assert.Equal(t, 0, countReason(h, StateAPActive, ReasonAPStationConnected))
 	assert.Equal(t, 0, countReason(h, StateAPActive, ReasonAPStationLeft))
 
 	// Station associates: one immediate repaint with StationConnected=true.
-	h.m.applyStationPoll(gen, true, true)
-	h.m.applyStationPoll(gen, true, true)
+	h.m.applyStationPoll(gen, h.m.apAttachGen, true, true)
+	h.m.applyStationPoll(gen, h.m.apAttachGen, true, true)
 	require.Equal(t, 1, countReason(h, StateAPActive, ReasonAPStationConnected))
 	all := h.notifier.details()
 	last := all[len(all)-1]
@@ -497,16 +497,16 @@ func TestStationPollShowsImmediateConnectingFeedbackBeforeProbe(t *testing.T) {
 	assert.Equal(t, "abc12345", last.Detail.PSK)
 
 	// One empty read is transient; second consecutive empty read restores join QR.
-	h.m.applyStationPoll(gen, false, true)
+	h.m.applyStationPoll(gen, h.m.apAttachGen, false, true)
 	assert.Equal(t, 0, countReason(h, StateAPActive, ReasonAPStationLeft))
-	h.m.applyStationPoll(gen, false, true)
+	h.m.applyStationPoll(gen, h.m.apAttachGen, false, true)
 	require.Equal(t, 1, countReason(h, StateAPActive, ReasonAPStationLeft))
 	last = h.notifier.details()[len(h.notifier.details())-1]
 	assert.False(t, last.Detail.StationConnected)
 	assert.False(t, last.Detail.ClientAttached)
 
 	// Re-associating then receiving an Apple probe transitions cleanly to Phase 2.
-	h.m.applyStationPoll(gen, true, true)
+	h.m.applyStationPoll(gen, h.m.apAttachGen, true, true)
 	require.Equal(t, 2, countReason(h, StateAPActive, ReasonAPStationConnected))
 	traffic := h.portals[len(h.portals)-1].cfg.TrafficObserved
 	traffic(portal.ClientApple, attachIP)
@@ -530,12 +530,12 @@ func TestStationPollGiveUpInPreProbePhaseRestoresJoinQR(t *testing.T) {
 	require.Equal(t, StateAPActive, h.m.State())
 	gen := h.m.apRaiseGen
 
-	h.m.applyStationPoll(gen, true, true)
+	h.m.applyStationPoll(gen, h.m.apAttachGen, true, true)
 	require.True(t, h.m.apStationConnected)
 	require.Equal(t, 1, countReason(h, StateAPActive, ReasonAPStationConnected))
 
 	for i := 0; i < stationUnknownGiveUp; i++ {
-		h.m.applyStationPoll(gen, false, false)
+		h.m.applyStationPoll(gen, h.m.apAttachGen, false, false)
 	}
 	assert.False(t, h.m.stationWatchWantedLocked(), "poll switched off after give-up")
 	assert.False(t, h.m.apStationConnected, "connecting latch cleared on give-up")
@@ -555,9 +555,9 @@ func TestIdleResetPreservesJoinQRWhileSilentStationRemainsAssociated(t *testing.
 	h.stations.set([]string{silentMAC}, true)
 
 	// One poll while attached records the associated station snapshot.
-	present, known, wanted := h.m.readAttachedPresence(ctx, gen)
+	present, known, attachGen, wanted := h.m.readAttachedPresence(ctx, gen)
 	require.True(t, present && known && wanted)
-	h.m.applyStationPoll(gen, present, known)
+	h.m.applyStationPoll(gen, attachGen, present, known)
 
 	// Advance past attachedIdleReset: join QR is restored and silentMAC ignored.
 	ticks := int(attachedIdleReset/(15*time.Second)) + 1
@@ -567,10 +567,10 @@ func TestIdleResetPreservesJoinQRWhileSilentStationRemainsAssociated(t *testing.
 	assert.False(t, h.m.apStationConnected)
 
 	// Next poll still sees silentMAC on the hotspot: must stay on join QR.
-	present, known, wanted = h.m.readAttachedPresence(ctx, gen)
+	present, known, attachGen, wanted = h.m.readAttachedPresence(ctx, gen)
 	require.True(t, known && wanted)
 	assert.False(t, present, "silentMAC is ignored until it leaves")
-	h.m.applyStationPoll(gen, present, known)
+	h.m.applyStationPoll(gen, attachGen, present, known)
 	assert.Equal(t, 0, countReason(h, StateAPActive, ReasonAPStationConnected))
 
 	// A fresh Apple portal request from that phone still triggers Step 2.
@@ -584,12 +584,12 @@ func TestIdleResetPreservesJoinQRWhileSilentStationRemainsAssociated(t *testing.
 	h.tickN(ctx, ticks)
 	require.Equal(t, 2, countReason(h, StateAPActive, ReasonAPClientIdle))
 	h.stations.set(nil, true)
-	present, known, wanted = h.m.readAttachedPresence(ctx, gen)
+	present, known, _, wanted = h.m.readAttachedPresence(ctx, gen)
 	require.True(t, !present && known && wanted)
 	h.stations.set([]string{silentMAC}, true)
-	present, known, wanted = h.m.readAttachedPresence(ctx, gen)
+	present, known, attachGen, wanted = h.m.readAttachedPresence(ctx, gen)
 	require.True(t, present && known && wanted)
-	h.m.applyStationPoll(gen, present, known)
+	h.m.applyStationPoll(gen, attachGen, present, known)
 	require.Equal(t, 1, countReason(h, StateAPActive, ReasonAPStationConnected))
 }
 
@@ -607,9 +607,9 @@ func TestIdleResetClearsSilentPreProbeStation(t *testing.T) {
 	const silentMAC = "aa:bb:cc:dd:ee:02"
 	h.stations.set([]string{silentMAC}, true)
 
-	present, known, wanted := h.m.readAttachedPresence(ctx, gen)
+	present, known, attachGen, wanted := h.m.readAttachedPresence(ctx, gen)
 	require.True(t, present && known && wanted)
-	h.m.applyStationPoll(gen, present, known)
+	h.m.applyStationPoll(gen, attachGen, present, known)
 	require.True(t, h.m.apStationConnected)
 
 	ticks := int(attachedIdleReset/(15*time.Second)) + 1
@@ -618,7 +618,7 @@ func TestIdleResetClearsSilentPreProbeStation(t *testing.T) {
 	assert.False(t, h.m.apStationConnected)
 
 	// Next poll still seeing silentMAC does not re-hide the join QR.
-	present, known, wanted = h.m.readAttachedPresence(ctx, gen)
+	present, known, _, wanted = h.m.readAttachedPresence(ctx, gen)
 	require.True(t, !present && known && wanted)
 }
 
@@ -634,14 +634,14 @@ func TestStationPollUnknownReadBreaksTheEmptyStreak(t *testing.T) {
 	gen := h.m.apRaiseGen
 	require.True(t, h.m.stationWatchWantedLocked(), "an attached Apple client wants the poll")
 
-	h.m.applyStationPoll(gen, false, true)
-	h.m.applyStationPoll(gen, false, false)
-	h.m.applyStationPoll(gen, false, true)
+	h.m.applyStationPoll(gen, h.m.apAttachGen, false, true)
+	h.m.applyStationPoll(gen, h.m.apAttachGen, false, false)
+	h.m.applyStationPoll(gen, h.m.apAttachGen, false, true)
 	assert.Equal(t, 0, countReason(h, StateAPActive, ReasonAPClientLeft), "the unknown read broke the streak, so these two empties are not consecutive")
 	assert.Equal(t, 1, h.m.apStationZero, "the streak restarted at the empty read after the unknown one")
 
 	// The next known-empty read is the second consecutive one: the verdict.
-	h.m.applyStationPoll(gen, false, true)
+	h.m.applyStationPoll(gen, h.m.apAttachGen, false, true)
 	require.Equal(t, 1, countReason(h, StateAPActive, ReasonAPClientLeft), "one swap-back after stationLeftPolls consecutive empty reads")
 }
 
@@ -654,21 +654,21 @@ func TestStationPollGivesUpOnUnknownReads(t *testing.T) {
 	h, _ := attachAppleClient(ctx, t)
 	gen := h.m.apRaiseGen
 	for i := 0; i < stationUnknownGiveUp-1; i++ {
-		h.m.applyStationPoll(gen, false, false)
+		h.m.applyStationPoll(gen, h.m.apAttachGen, false, false)
 	}
 	assert.True(t, h.m.stationWatchWantedLocked(), "still polling one short of the give-up")
 	// A known read in between resets the unknown streak.
-	h.m.applyStationPoll(gen, true, true)
+	h.m.applyStationPoll(gen, h.m.apAttachGen, true, true)
 	assert.Equal(t, 0, h.m.apStationUnknown)
 	for i := 0; i < stationUnknownGiveUp; i++ {
-		h.m.applyStationPoll(gen, false, false)
+		h.m.applyStationPoll(gen, h.m.apAttachGen, false, false)
 	}
 	assert.False(t, h.m.stationWatchWantedLocked(), "the poll is off for this raise")
 	assert.True(t, h.m.apClientSeen, "giving up keeps the attached phase painted")
 	assert.Equal(t, 0, countReason(h, StateAPActive, ReasonAPClientLeft))
 	// Empty reads after the give-up are dropped, not counted.
-	h.m.applyStationPoll(gen, false, true)
-	h.m.applyStationPoll(gen, false, true)
+	h.m.applyStationPoll(gen, h.m.apAttachGen, false, true)
+	h.m.applyStationPoll(gen, h.m.apAttachGen, false, true)
 	assert.Equal(t, 0, countReason(h, StateAPActive, ReasonAPClientLeft))
 
 	// The silence backstop is untouched.
@@ -684,11 +684,12 @@ func TestStationPollIgnoresOtherRaisesAndTornDownAPs(t *testing.T) {
 	ctx := context.Background()
 	h, _ := attachAppleClient(ctx, t)
 	gen := h.m.apRaiseGen
-	h.m.applyStationPoll(gen, false, true)
+	attachGen := h.m.apAttachGen
+	h.m.applyStationPoll(gen, attachGen, false, true)
 	require.Equal(t, 1, h.m.apStationZero)
 
 	// Stale generation: dropped.
-	h.m.applyStationPoll(gen-1, false, true)
+	h.m.applyStationPoll(gen-1, attachGen, false, true)
 	assert.Equal(t, 1, h.m.apStationZero)
 	assert.Equal(t, 0, countReason(h, StateAPActive, ReasonAPClientLeft))
 
@@ -697,8 +698,8 @@ func TestStationPollIgnoresOtherRaisesAndTornDownAPs(t *testing.T) {
 	h.m.ensureAPDown(ctx)
 	assert.Equal(t, 0, h.m.apStationZero)
 	assert.False(t, h.m.stationWatchWantedLocked())
-	h.m.applyStationPoll(gen, false, true)
-	h.m.applyStationPoll(gen, false, true)
+	h.m.applyStationPoll(gen, attachGen, false, true)
+	h.m.applyStationPoll(gen, attachGen, false, true)
 	assert.Equal(t, 0, countReason(h, StateAPActive, ReasonAPClientLeft))
 }
 
@@ -725,7 +726,7 @@ func TestStationWatcherStartsOncePerRaiseAndStops(t *testing.T) {
 		select {
 		case ev := <-h.m.events:
 			require.Equal(t, evStationPoll, ev.kind)
-			h.m.applyStationPoll(ev.gen, ev.present, ev.known)
+			h.m.applyStationPoll(ev.gen, ev.attachGen, ev.present, ev.known)
 		case <-deadline:
 			t.Fatal("the watcher's readings never produced the swap-back")
 		}
@@ -819,11 +820,11 @@ func TestStationPollTracksTheAttachedPhoneNotTheCount(t *testing.T) {
 	// Both devices on the hotspot: the attached phone is present.
 	h.stations.set([]string{attachedMAC, otherMAC}, true)
 	for i := 0; i < 3; i++ {
-		present, known, wanted := h.m.readAttachedPresence(ctx, gen)
+		present, known, attachGen, wanted := h.m.readAttachedPresence(ctx, gen)
 		require.True(t, wanted)
 		assert.True(t, known)
 		assert.True(t, present)
-		h.m.applyStationPoll(gen, present, known)
+		h.m.applyStationPoll(gen, attachGen, present, known)
 	}
 	assert.Equal(t, attachedMAC, h.m.apAttachMAC, "the neighbor table resolved the phone")
 	assert.Equal(t, 0, countReason(h, StateAPActive, ReasonAPClientLeft))
@@ -831,10 +832,10 @@ func TestStationPollTracksTheAttachedPhoneNotTheCount(t *testing.T) {
 	// The attached phone leaves; the other device stays associated.
 	h.stations.set([]string{otherMAC}, true)
 	for i := 0; i < stationLeftPolls; i++ {
-		present, known, wanted := h.m.readAttachedPresence(ctx, gen)
+		present, known, attachGen, wanted := h.m.readAttachedPresence(ctx, gen)
 		require.True(t, wanted)
 		assert.False(t, present, "a station list without the attached phone is not presence")
-		h.m.applyStationPoll(gen, present, known)
+		h.m.applyStationPoll(gen, attachGen, present, known)
 	}
 	assert.Equal(t, 1, countReason(h, StateAPActive, ReasonAPClientLeft),
 		"the phone that raised the address QR left, whatever else is on the hotspot")
@@ -853,10 +854,10 @@ func TestStationPollHoldsWhileTheAttachedPhoneStays(t *testing.T) {
 
 	for i := 0; i < stationLeftPolls+3; i++ {
 		traffic(portal.ClientApple, otherIP) // a second client's portal traffic
-		present, known, wanted := h.m.readAttachedPresence(ctx, gen)
+		present, known, attachGen, wanted := h.m.readAttachedPresence(ctx, gen)
 		require.True(t, wanted)
 		assert.True(t, present)
-		h.m.applyStationPoll(gen, present, known)
+		h.m.applyStationPoll(gen, attachGen, present, known)
 	}
 	assert.Equal(t, 0, countReason(h, StateAPActive, ReasonAPClientLeft))
 	assert.True(t, h.m.apClientSeen, "the address QR stays up for the phone that is still here")
@@ -874,7 +875,7 @@ func TestStationPollFallsBackToCountUntilTheNeighborTableAnswers(t *testing.T) {
 	h.neigh.set(nil) // the table has nothing for the attached phone yet
 
 	h.stations.set([]string{otherMAC}, true)
-	present, known, wanted := h.m.readAttachedPresence(ctx, gen)
+	present, known, _, wanted := h.m.readAttachedPresence(ctx, gen)
 	require.True(t, wanted)
 	assert.True(t, known)
 	assert.True(t, present, "unresolved: any station counts as the phone")
@@ -882,8 +883,9 @@ func TestStationPollFallsBackToCountUntilTheNeighborTableAnswers(t *testing.T) {
 
 	h.stations.set(nil, true)
 	for i := 0; i < stationLeftPolls; i++ {
-		present, known, _ = h.m.readAttachedPresence(ctx, gen)
-		h.m.applyStationPoll(gen, present, known)
+		var attachGen uint64
+		present, known, attachGen, _ = h.m.readAttachedPresence(ctx, gen)
+		h.m.applyStationPoll(gen, attachGen, present, known)
 	}
 	assert.Equal(t, 1, countReason(h, StateAPActive, ReasonAPClientLeft),
 		"an empty station list is still a departure while the fallback is in force")
@@ -895,7 +897,7 @@ func TestStationPollFallsBackToCountUntilTheNeighborTableAnswers(t *testing.T) {
 	h.m.applyPortalClientAttached(ctx, h.m.apRaiseGen)
 	h.neigh.set(map[string]string{attachIP: attachedMAC})
 	h.stations.set([]string{otherMAC}, true)
-	present, known, wanted = h.m.readAttachedPresence(ctx, h.m.apRaiseGen)
+	present, known, _, wanted = h.m.readAttachedPresence(ctx, h.m.apRaiseGen)
 	require.True(t, wanted)
 	assert.True(t, known)
 	assert.False(t, present, "resolved: only the attached phone counts")
@@ -910,10 +912,58 @@ func TestStationPollStopsWhenTheRaiseNoLongerWantsIt(t *testing.T) {
 	h, _ := attachAppleClient(ctx, t)
 	gen := h.m.apRaiseGen
 
-	_, _, wanted := h.m.readAttachedPresence(ctx, gen-1)
+	_, _, _, wanted := h.m.readAttachedPresence(ctx, gen-1)
 	assert.False(t, wanted, "a stale generation stops")
 
 	h.m.ensureAPDown(ctx)
-	_, _, wanted = h.m.readAttachedPresence(ctx, gen)
+	_, _, _, wanted = h.m.readAttachedPresence(ctx, gen)
 	assert.False(t, wanted, "a torn-down AP stops")
+}
+
+// TestStationPollRejectsPreAttachReadingsAfterAppleProbe: empty station
+// readings queued while the loop is busy before an iPhone associates must be
+// discarded once an Apple probe arms apClientSeen, so they cannot clear the
+// fresh attach latch and replace the Step 2 portal QR with "Phone connected".
+func TestStationPollRejectsPreAttachReadingsAfterAppleProbe(t *testing.T) {
+	ctx := context.Background()
+	fl := &fakeLink{up: false}
+	h := newLinkHarness(t, fl)
+	h.ap.info.PortalURL = "http://10.42.0.1"
+	h.wifi.setProfile(false)
+	h.m.onConnectivity(ctx, false, false)
+	require.Equal(t, StateAPActive, h.m.State())
+	gen := h.m.apRaiseGen
+
+	// Two empty station readings are captured before the iPhone associates.
+	h.stations.set(nil, true)
+	p1, k1, ag1, w1 := h.m.readAttachedPresence(ctx, gen)
+	p2, k2, ag2, w2 := h.m.readAttachedPresence(ctx, gen)
+	require.True(t, !p1 && k1 && w1)
+	require.True(t, !p2 && k2 && w2)
+
+	// iPhone associates and hits Apple's captive probe before the loop drains
+	// those two queued readings.
+	h.stations.set([]string{attachedMAC}, true)
+	traffic := h.portals[len(h.portals)-1].cfg.TrafficObserved
+	traffic(portal.ClientApple, attachIP)
+	require.Equal(t, 1, drainPortalClientEvents(t, h))
+	require.True(t, h.m.apClientSeen)
+	require.NotEqual(t, ag1, h.m.apAttachGen)
+
+	// Replaying the stale pre-attach empty readings must not clear apClientSeen.
+	h.m.applyStationPoll(gen, ag1, p1, k1)
+	h.m.applyStationPoll(gen, ag2, p2, k2)
+	assert.True(t, h.m.apClientSeen, "pre-attach empty reads must not clear the fresh Apple attach")
+	assert.Equal(t, 0, h.m.apStationZero)
+	assert.Equal(t, 0, countReason(h, StateAPActive, ReasonAPClientLeft))
+
+	// Step 2 paints and subsequent present readings keep Step 2 on screen.
+	h.m.applyPortalClientAttached(ctx, gen)
+	require.Equal(t, 1, countReason(h, StateAPActive, ReasonAPClientAttached))
+	p3, k3, ag3, w3 := h.m.readAttachedPresence(ctx, gen)
+	require.True(t, p3 && k3 && w3)
+	h.m.applyStationPoll(gen, ag3, p3, k3)
+	assert.True(t, h.m.apClientSeen)
+	assert.Equal(t, 0, countReason(h, StateAPActive, ReasonAPStationConnected),
+		"attached present readings must not overwrite Step 2 with pre-probe connecting copy")
 }

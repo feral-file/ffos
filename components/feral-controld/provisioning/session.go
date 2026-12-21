@@ -406,6 +406,7 @@ func (m *Machine) observePortalTraffic(gen uint64, kind portal.ClientKind, remot
 	first := kind == portal.ClientApple && !m.apClientSeen
 	if first {
 		m.apClientSeen = true
+		m.apAttachGen++
 		// The source of THIS request is the phone the address QR goes up
 		// for; the station poll resolves it to a station address and
 		// watches for that one leaving, not for the list emptying.
