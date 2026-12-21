@@ -22,3 +22,9 @@ func SlowJobEndingForTest(d time.Duration) func() {
 	jobEndingForTest.Store(&hook)
 	return func() { jobEndingForTest.Store(nil) }
 }
+
+func SetIPFSPeerRetryEveryForTest(d time.Duration) func() {
+	old := ipfsPeerRetryEvery
+	ipfsPeerRetryEvery = d
+	return func() { ipfsPeerRetryEvery = old }
+}

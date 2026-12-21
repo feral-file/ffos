@@ -54,7 +54,7 @@ drops what was still queued for the old one.
 
 **Failure.** A read ends after 60 s without a byte; a slow one that keeps arriving does not. It is tried again after 15 s, 1 min,
 5 min, then every 30 min while the work is on the playlist, and at once when a permanent peer connects (Feral File's node, or the
-node itself coming back). A work over the limits, or with nothing to open, is not retried.
+node itself coming back), at most once every 5 minutes. A work over the limits, or with nothing to open, is not retried.
 
 **Keeping.** Records do not expire: the bytes cannot change, and reading them again could fail once the holders are gone. Space is
 reclaimed by least recent play.

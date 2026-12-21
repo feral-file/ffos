@@ -237,14 +237,22 @@ type IPFSPeering interface {
 // ipfsPeeringPoll is how often the node is asked which permanent peers it has.
 var ipfsPeeringPoll = 15 * time.Second
 
-// watchPeering retries the waiting reads whenever a permanent peer connects
-// that was not connected at the last look, which includes the node itself
-// coming back. Kubo reconnects to such a peer by itself; nothing else tells
+// ipfsPeerRetryEvery is the least time between two retries a reconnection
+// brings forward. A peer that trims its connections drops and redials an FF1
+// every minute or so (prod-02 did, at kubo's default limits); without a floor
+// every waiting read would start again on each redial, and a work that peer
+// does not hold would be read once a minute.
+var ipfsPeerRetryEvery = 5 * time.Minute
+
+// watchPeering retries the waiting reads when a permanent peer connects that
+// was not connected at the last look, which includes the node itself coming
+// back, at most once per ipfsPeerRetryEvery. Kubo reconnects to such a peer by itself; nothing else tells
 // the waiting reads.
-func (m *DeviceLocalMaterializer) watchPeering(p IPFSPeering, every time.Duration) {
+func (m *DeviceLocalMaterializer) watchPeering(p IPFSPeering, every, retryEvery time.Duration) {
 	tick := time.NewTicker(every)
 	defer tick.Stop()
 	var last map[string]bool
+	var retried time.Time
 	for {
 		select {
 		case <-m.base.Done():
@@ -268,7 +276,8 @@ func (m *DeviceLocalMaterializer) watchPeering(p IPFSPeering, every time.Duratio
 			back = true
 		}
 		last = now
-		if back {
+		if back && (retried.IsZero() || time.Since(retried) >= retryEvery) {
+			retried = time.Now()
 			m.logger.Info("ipfs: a permanent peer connected; retrying waiting reads")
 			m.RetryNow()
 		}
