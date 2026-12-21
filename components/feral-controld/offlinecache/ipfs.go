@@ -246,13 +246,15 @@ var ipfsPeerRetryEvery = 5 * time.Minute
 
 // watchPeering retries the waiting reads when a permanent peer connects that
 // was not connected at the last look, which includes the node itself coming
-// back, at most once per ipfsPeerRetryEvery. Kubo reconnects to such a peer by itself; nothing else tells
+// back, at most once per ipfsPeerRetryEvery: a reconnection inside that time
+// is kept and acted on when it ends. Kubo reconnects to such a peer by itself; nothing else tells
 // the waiting reads.
 func (m *DeviceLocalMaterializer) watchPeering(p IPFSPeering, every, retryEvery time.Duration) {
 	tick := time.NewTicker(every)
 	defer tick.Stop()
 	var last map[string]bool
 	var retried time.Time
+	pending := false // a reconnection seen inside the window, not yet acted on
 	for {
 		select {
 		case <-m.base.Done():
@@ -276,8 +278,12 @@ func (m *DeviceLocalMaterializer) watchPeering(p IPFSPeering, every, retryEvery 
 			back = true
 		}
 		last = now
-		if back && (retried.IsZero() || time.Since(retried) >= retryEvery) {
-			retried = time.Now()
+		pending = pending || back
+		// Acted on once the window opens, while a permanent peer is there:
+		// one that came back inside the window and stayed must not wait for
+		// the ordinary retry, up to half an hour.
+		if pending && len(ids) > 0 && (retried.IsZero() || time.Since(retried) >= retryEvery) {
+			retried, pending = time.Now(), false
 			m.logger.Info("ipfs: a permanent peer connected; retrying waiting reads")
 			m.RetryNow()
 		}
