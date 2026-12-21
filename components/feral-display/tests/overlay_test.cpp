@@ -91,12 +91,33 @@ int main(){
   p.command("overlay.set",wifi);
   check(ff::overlay_panel(wifi).qr=="WIFI:T:WPA;S:FF1\\: test\\;;P:p\\\\\\;\\\";;","Wi-Fi QR must escape credentials");
   const auto join_panel=ff::overlay_panel(wifi);
-  check(join_panel.before_qr.size()==1&&join_panel.before_qr.front().markup=="Scan the QR code, then follow your phone's prompt to connect","Join title follows 3.1.0");
-  check(join_panel.after_qr.size()==1&&join_panel.after_qr.front().markup=="Nothing opened? Wi-Fi Settings → <b>FF1: test;</b>\nPassword <b>p\\;\"</b> · Keep connected\nStill stuck? Mobile data/VPN off → <b>http://10.42.0.1/</b>","Join fallback lines follow 3.1.0");
-  wifi["fields"]["client_attached"]=true;
-  const auto attached=ff::overlay_panel(wifi);
-  check(attached.qr==join_panel.qr&&attached.before_qr.front().markup==join_panel.before_qr.front().markup&&
-        attached.after_qr.front().markup==join_panel.after_qr.front().markup,"A phone on the hotspot must not change the join panel");
+  check(join_panel.before_qr.size()==2&&
+        join_panel.before_qr[0].markup=="Step 1 — Connect your phone"&&
+        join_panel.before_qr[1].markup=="Point your camera at the code, then tap Join",
+        "Join title follows step-1 setup copy");
+  check(join_panel.after_qr.size()==1&&join_panel.after_qr.front().markup=="Nothing opened? Wi-Fi Settings → <b>FF1: test;</b>\nPassword <b>p\\;\"</b> · Keep connected\nStill stuck? Mobile data/VPN off → <b>http://10.42.0.1/</b>","Join fallback lines carry recovery details");
+  auto connecting_req=wifi;
+  connecting_req["fields"]["station_connected"]=true;
+  const auto connecting_panel=ff::overlay_panel(connecting_req);
+  check(connecting_panel.qr.empty()&&!connecting_panel.qr_accent&&connecting_panel.before_qr.size()==2&&
+        connecting_panel.before_qr[0].markup=="<span foreground=\"#B9E5FF\">Phone connected</span>"&&
+        connecting_panel.before_qr[1].markup=="Hold on — opening Wi-Fi setup…"&&
+        connecting_panel.after_qr.size()==1&&
+        connecting_panel.after_qr.front().markup=="If a prompt appears on your phone, tap it. Otherwise, wait a moment.\nStill stuck? Mobile data/VPN off → <b>http://10.42.0.1/</b>",
+        "station_connected hides the join QR and shows immediate connecting feedback");
+  auto attached_req=wifi;
+  attached_req["fields"]["client_attached"]=true;
+  const auto attached=ff::overlay_panel(attached_req);
+  check(attached.qr=="http://10.42.0.1/"&&attached.qr_accent&&attached.before_qr.size()==2&&
+        attached.before_qr[0].markup=="<span foreground=\"#B9E5FF\">Step 2 — Scan this new code</span>"&&
+        attached.before_qr[1].markup=="Point your camera at the code, then tap to choose Wi-Fi"&&
+        attached.after_qr.size()==1&&
+        attached.after_qr.front().markup=="Still stuck? Mobile data/VPN off → <b>http://10.42.0.1/</b>\nWi-Fi <b>FF1: test;</b> · Password <b>p\\;\"</b> · Keep connected",
+        "An attached Apple phone reveals Step 2 with the accented portal URL QR");
+  auto attached_no_url=setup("softap_qr",{{"ssid","FF1"},{"client_attached",true}});
+  check(ff::overlay_panel(attached_no_url).qr=="WIFI:T:nopass;S:FF1;;","client_attached without portal_url keeps the join QR");
+  auto attached_bad_url=setup("softap_qr",{{"ssid","FF1"},{"portal_url","javascript:alert(1)"},{"client_attached",true}});
+  check(ff::overlay_panel(attached_bad_url).qr=="WIFI:T:nopass;S:FF1;;","client_attached with non-HTTP portal_url keeps the join QR");
   auto open=setup("softap_qr",{{"ssid","FF1"}});
   check(ff::overlay_panel(open).qr=="WIFI:T:nopass;S:FF1;;","Open hotspot encoding");
   auto claim=setup("claim_qr",{{"url","https://example.org/claim?a=1&b=2"},{"device_name","My Art Computer"}});
@@ -108,7 +129,7 @@ int main(){
         claim_panel.after_qr.size()==1&&claim_panel.after_qr[0].markup=="Keep this code private: it can be used to pair with this Art Computer.",
         "Claim copy follows 3.1.0 and must not ask for the same Wi-Fi");
 
-  for(auto bad:{setup("unknown"),setup("softap_qr"),setup("claim_qr",{{"url",12}}),setup("claim_qr",{{"url","javascript:alert(1)"}}),setup("joining",{{"client_attached","yes"}}),setup("joining",{{"extra",true}})}) {
+  for(auto bad:{setup("unknown"),setup("softap_qr"),setup("claim_qr",{{"url",12}}),setup("claim_qr",{{"url","javascript:alert(1)"}}),setup("joining",{{"client_attached","yes"}}),setup("joining",{{"station_connected","yes"}}),setup("joining",{{"extra",true}})}) {
    bool rejected=false;try{p.command("overlay.set",bad);}catch(const ff::Error&){rejected=true;}
    check(rejected&&p.overlay()==before,"Invalid narration must fail without erasing previous QR");
   }
@@ -118,7 +139,7 @@ int main(){
   p.command("overlay.set",setup("ready"));check(p.overlay()["owner"]=="pairing","Setup ready cannot erase another owner");
   wifi["fields"]["reason"]="  Try <again> & wait  ";
   auto join=ff::overlay_panel(wifi);
-  check(join.before_qr.size()==2&&join.before_qr[1].markup=="Try &lt;again&gt; &amp; wait","Join reason must appear above the QR, escaped and trimmed");
+  check(join.before_qr.size()==3&&join.before_qr[2].markup=="Try &lt;again&gt; &amp; wait","Join reason must appear above the QR, escaped and trimmed");
   check(join.after_qr.size()==1&&join.after_qr.front().markup.find("Wi-Fi Settings → <b>FF1: test;</b>")!=std::string::npos,"Join recovery must emphasize SSID below the QR");
   auto approval=ff::overlay_panel({{"owner","pairing"},{"state","approval"},{"fields",{{"browserName","   "}}}});
   check(approval.before_qr.front().markup=="The browser wants to play art on this Art Computer.","Fallback browser label opens the sentence");

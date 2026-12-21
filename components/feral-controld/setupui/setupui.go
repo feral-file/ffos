@@ -165,6 +165,21 @@ func (s *Service) ShowSoftAPQR(ssid, psk, portalURL string, passive bool) {
 	s.push(req)
 }
 
+func (s *Service) ShowSoftAPConnectingQR(ssid string, psk string, portalURL string) {
+	req := map[string]any{
+		"state":             stateSoftAPQR,
+		"ssid":              ssid,
+		"station_connected": true,
+	}
+	if strings.TrimSpace(psk) != "" {
+		req["password"] = psk
+	}
+	if strings.TrimSpace(portalURL) != "" {
+		req["portal_url"] = portalURL
+	}
+	s.push(req)
+}
+
 func (s *Service) ShowSoftAPPortalQR(ssid string, psk string, portalURL string) {
 	req := map[string]any{
 		"state":           stateSoftAPQR,

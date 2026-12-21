@@ -190,7 +190,7 @@ std::string title_card_link(const Json& playlist) {
   }
   return {};
 }
-UIRaster panel(std::vector<Block> before,const std::string& qr,std::vector<Block> after,int width,int height,const std::string& version) {
+UIRaster panel(std::vector<Block> before,const std::string& qr,std::vector<Block> after,int width,int height,const std::string& version,bool qr_accent=false) {
   require(width>0&&height>0&&width<=16384&&height<=16384,"graphics_error","Invalid UI dimensions");
   const double edge=std::min(width,height),qr_size=std::min(edge*.296,400.0),padding=edge*.022;
   auto text_width = [&](const Block& block) { return std::max(1, int(std::min(width*.86, edge*block.width_fraction))); };
@@ -215,8 +215,18 @@ UIRaster panel(std::vector<Block> before,const std::string& qr,std::vector<Block
     auto code=QRcode_encodeString(qr.c_str(),0,QR_ECLEVEL_L,QR_MODE_8,1);
     require(code!=nullptr,"graphics_error","QR payload cannot be encoded");
     y+=height*.05;const double box=qr_size+padding*2;
-    cairo_set_source_rgb(canvas.cr,1,1,1);rounded(canvas.cr,-box*.5,y,box,box,edge*.015);cairo_fill(canvas.cr);
-    draw_qr(canvas.cr, *code, -qr_size*.5, y+padding, qr_size, 2);
+    if (qr_accent) {
+      // Feral File light blue (AppColor.feralFileLightBlue, #B9E5FF) card with
+      // crisp black modules (~15.9:1 contrast) so Step 2 matches the brand
+      // palette while reading unmistakably different from Step 1's white card.
+      cairo_set_source_rgb(canvas.cr, 185.0/255.0, 229.0/255.0, 1.0);
+      rounded(canvas.cr, -box*.5, y, box, box, edge*.015);
+      cairo_fill(canvas.cr);
+      draw_qr(canvas.cr, *code, -qr_size*.5, y+padding, qr_size, 2);
+    } else {
+      cairo_set_source_rgb(canvas.cr,1,1,1);rounded(canvas.cr,-box*.5,y,box,box,edge*.015);cairo_fill(canvas.cr);
+      draw_qr(canvas.cr, *code, -qr_size*.5, y+padding, qr_size, 2);
+    }
     QRcode_free(code);
     y+=box;cairo_set_source_rgb(canvas.cr,1,1,1);
   }
@@ -419,7 +429,7 @@ UIRaster render_panel(const Json& overlay,int width,int height) {
   };
   const auto version = overlay.value("owner", "") == "setup"
       ? overlay.value("fields", Json::object()).value("version", "") : "";
-  return panel(blocks(content.before_qr), content.qr, blocks(content.after_qr), width, height, version);
+  return panel(blocks(content.before_qr), content.qr, blocks(content.after_qr), width, height, version, content.qr_accent);
 }
 // Released saved rows and old controld peers have no projection. Never
 // fill an explicitly empty field in a resolved card from publisher metadata.

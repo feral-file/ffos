@@ -1083,6 +1083,9 @@
                           "client_attached": {
                             "type": "boolean"
                           },
+                          "station_connected": {
+                            "type": "boolean"
+                          },
                           "passive": {
                             "type": "boolean"
                           },
