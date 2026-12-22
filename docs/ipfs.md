@@ -60,6 +60,9 @@ node checks each against its hash and refuses the archive at the first that diff
 serves only web pages is passed over. If no gateway helps, the peers get one more try with the full 60 s. Requests to a gateway go
 through the source guard, so a playlist cannot aim one at the home network.
 
+**After a restart** the player shows the cast it saved. controld's first pass starts that cast's reads, also with nothing on
+screen yet, and gives its works their local addresses, which a cast saved by a version before IPFS works lacks.
+
 **A new playlist** ends the reads of the old one at once, running ones too. What they fetched stays in the node's cache.
 
 **Failure.** A read ends after 60 s without a byte; a slow one that keeps arriving does not. It is tried again after 15 s, 1 min,

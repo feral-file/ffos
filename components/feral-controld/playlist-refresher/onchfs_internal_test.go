@@ -11,6 +11,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"go.uber.org/zap/zaptest"
 
+	"github.com/feral-file/ffos-user/components/feral-controld/contentpath"
 	"github.com/feral-file/ffos-user/components/feral-controld/dp1"
 	"github.com/feral-file/ffos-user/components/feral-controld/mocks"
 )
@@ -24,6 +25,10 @@ func (r *recordingOnchfs) Ensure(_ context.Context, items []dp1playlist.Playlist
 	r.items = append(r.items, items)
 	r.waits = append(r.waits, wait)
 	return 0
+}
+
+func (r *recordingOnchfs) LocalSource(source string) (string, bool) {
+	return contentpath.IPFSLocalSource(source)
 }
 
 // A refresh that brings onchfs works starts reading them without waiting
