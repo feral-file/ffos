@@ -28,11 +28,13 @@ the results in the private issue tracker.
 ## Next release (version to be chosen) — full-image Staging build request
 
 After `develop` is promoted to `staging`, the release operator dispatches
-`build-image-to-cf.yml` on `staging`. No agent dispatches it.
+`build-image-to-cf.yml` on `staging`. No agent dispatches it. Take the image
+that passed the bench checks below: the entry must be final before the Staging
+build.
 
 | Input | Value |
 | --- | --- |
-| version | to be chosen by the release operator (3.2.2 is on `release`; the development qualification images used 3.2.4 and 3.2.5) |
+| version | to be chosen by the release operator (3.2.5 is on `release`; development images used 3.2.6 and 3.2.7) |
 | environment | Staging |
 | pacman_snapshot | 2026/07/13 |
 | dev_iso | false |
@@ -40,16 +42,73 @@ After `develop` is promoted to `staging`, the release operator dispatches
 | update_required_version | false |
 | update_recovery_version | false |
 
-- **Why full-image.** The diff against `release` (3.2.2) touches both rails:
-  `components/**` (feral-controld, feral-display, feral-watchdog,
-  feral-sys-monitord) and `users/feralfile/**` (`ff1-burnin.sh` and
-  `migrate-legacy-playback.py`, both moved from system Chromium to
-  `feral-display --cef`; the factory test's measured items, `ff1-thermal.py`
-  and its load pages). `ffos` changes too (ffos #202, #203, #205) and must
-  be promoted in the same step: its image drops the `chromium` package, and its
-  image-build guard refuses a Chromium-free image built from an `ffos-user`
-  ref without the matching CEF callers.
-- **Contents.** Every browser task on the bundled CEF and no system Chromium
+This is the first release built from this repository alone. There is no
+`ffos_user_ref`, and a Production build takes the package set its Staging build
+recorded, so both must come from the same source tree.
+
+- **Contents, for people who use an FF1.**
+  - IPFS works are read by their address, from peers, through a node on the
+    device (`docs/ipfs.md`). Gateways are asked only when no peer delivers, and
+    every block is checked against its hash. A work has to arrive whole before
+    it plays; the first play of a large or uncommon one can take minutes (#263,
+    #286, #287, #292, #293).
+  - A work can save files, and its viewer fetches them on a phone over the LAN
+    from a QR code (#283).
+  - Wi-Fi setup: iPhones get the second QR code again (#282), and the setup
+    hotspot has a new random password for every setup (#291, #295).
+  - A video that does not loop no longer stays frozen on its last frame when
+    Repeat is turned on or it is cast again (#285).
+  - Works known to be broken are skipped (#261); on-chain works carried in the
+    playlist play (#262).
+- **Contents, underneath.** The device calls neither loopback nor the LAN for a
+  playlist: `playlistUrl`, `dynamicQuery` and catalog fetches go through the
+  source guard, so a playlist hosted on a LAN address is refused, and
+  dynamicQuery responses are capped at 16 MiB. 198.18.0.0/15, the fake-IP pool
+  of Clash, sing-box and Surge routers, is admitted (feral-file#3623). Playlists with
+  the legacy `dynamicQueries` array fail with "indexer dynamic queries are no
+  longer supported". The CEF SDK is `cef-158.0.7-p1`, which backports the fix
+  for CVE-2026-155242; its version strings are unchanged (#290). The device
+  package updater is gone: everything arrives in a full image (#209, #211).
+- **Update flags.** `update_min_version: true` matches the earlier Staging
+  builds. The Production request keeps all three `false`.
+- **Before promoting to `release`.** Bench the Staging image:
+  - a 3.2.5 → this-version OTA, and a 3.0.1 or 3.1.x → this-version OTA with a
+    cast saved: expect "Legacy playback migration: active" in the
+    `btrfs-subvolume-manager` journal and the cast resuming;
+  - setup with an iPhone and an Android phone that set this device up on an
+    earlier version. **Both must join with the new code although they remember
+    the hotspot with its old password.** Then a wrong Wi-Fi password once: the
+    phone must find the hotspot again by itself;
+  - IPFS: an `ipfs://` work, one on `ipfs.io`, one held only by Pinata or
+    Filebase, a page that loads a CDN library, and the S01:E01 list; the same
+    with only ports 80 and 443 open; 4K video during a fetch; a power cut
+    during a fetch; stored works with the WAN unplugged;
+  - selecting an IPFS work that is not stored yet while another one plays: it
+    appears once it has arrived;
+  - a work that saves files, and the download on a phone;
+  - a non-looping video at its end: Repeat, then casting it again;
+  - a cast by `playlistUrl`, a dynamicQuery playlist, and the default playlist
+    after a reboot;
+  - on the `cef-158.0.7-p1` SDK: a web work that loads media through blob URLs,
+    live HTML/JS and WebGL works, 4K30 H.264 on the hardware decoder and the
+    4096×4096 fallback. `/usr/share/feral-display/dependencies.json` must name
+    `cef-158.0.7-p1`.
+
+## 3.2.5 — full-image Production release
+
+Built on `release` on 2026-12-14 from ffos `238c0f93` and ffos-user `9e101c78`,
+after a Staging build of the same version on the same day.
+
+| Input | Staging | Production |
+| --- | --- | --- |
+| version | 3.2.5 | 3.2.5 |
+| environment | Staging | Production |
+| pacman_snapshot | 2026/07/13 | 2026/07/13 |
+| update_min_version | true | false |
+| update_required_version | false | false |
+| update_recovery_version | false | false |
+
+- **Contents since 3.2.2.** Every browser task on the bundled CEF and no system Chromium
   (#570, ffos #202), on the in-house CEF 158 SDK (#580); live HTML/JS works
   saved offline from the real player, and Keep cycling through the player with
   an overlay (#583, #585, #587); the offline Wi-Fi join QR shown for one minute
@@ -63,40 +122,7 @@ After `develop` is promoted to `staging`, the release operator dispatches
   controld and the factory check, because VCP 0x8D is a different function on
   the Toko board: `ddcPanelControl` `mute` now fails as an unknown action
   (ff-cli `panel --mute` too), `ddcPanelStatus` and the factory record no
-  longer carry `mute`, and units no longer get 8D written to 2 (#591); the
-  Feral File indexer client removed with the indexer's shutdown: a playlist
-  carrying the legacy `dynamicQueries` array now fails with "indexer dynamic
-  queries are no longer supported" and no request is made (this PR); a
-  playlist can no longer make controld call loopback or the LAN: `playlistUrl`,
-  `dynamicQuery` and catalog fetches go through the source guard, so a
-  playlist hosted on a LAN address is now refused, and dynamicQuery responses
-  are capped at 16 MiB; the source guard and feral-display's egress proxy now
-  admit 198.18.0.0/15, the fake-IP pool of Clash/sing-box/Surge routers
-  (feral-file#3623); the CEF SDK moved to `cef-158.0.7-p1`, which backports
-  Chromium's fix for CVE-2026-155242, a FileAPI use-after-free (CEF and
-  Chromium version strings are unchanged).
-- **Update flags.** `update_min_version: true` matches the earlier Staging
-  builds. The Production request keeps all three `false`.
-- **Before promoting to `release`.** Bench the Staging image:
-  - a 3.2.2 → this-version OTA, and confirm `chromium` is gone and
-    `controld.json` names `/usr/bin/feral-display`;
-  - a 3.0.1 or 3.1.x → this-version OTA with a cast saved: the legacy playback
-    import now reads the old profile with CEF 158 instead of Chromium, and no
-    bench has run that path yet. Expect "Legacy playback migration: active" in
-    the `btrfs-subvolume-manager` journal and the cast resuming;
-  - Keep on a live HTML/JS work that this device has already played, then play
-    it with the WAN unplugged;
-  - automatic updates switched off, then the nightly timer: no update runs,
-    and "Update now" still updates;
-  - a heavy WebGL work in a Toko for an hour, watching for the DIMM thermal
-    hold ("Cooling down") cycling.
-  - a cast by `playlistUrl` and a dynamicQuery playlist still play, and the
-    default playlist loads after a reboot (feral-file#3623 moved those fetches
-    onto the source guard);
-  - on the `cef-158.0.7-p1` SDK: a web work that loads media through blob
-    URLs, live HTML/JS and WebGL works, 4K30 H.264 on the hardware decoder and
-    the 4096×4096 fallback. `/usr/share/feral-display/dependencies.json` must
-    name `cef-158.0.7-p1`.
+  longer carry `mute`, and units no longer get 8D written to 2 (#591).
 
 ## 3.2.2 — full-image Staging build request
 
