@@ -1550,6 +1550,9 @@ void Playback::local_found(const std::string& id) {
 bool Playback::select_wanted() {
   if (!wanted_ || wanted_ == selected_->index || !local_ready_ || state_["paused"] == true || waiting_for_refresh_activation())
     return false;
+  // A refreshed list waits for the current work to end, and may not hold the
+  // wanted one any more. Applying it remaps or forgets the choice.
+  if (!state_.value("pendingUpdate", Json(nullptr)).is_null()) return false;
   const int index = *wanted_;
   const auto& item = doc(state_["playlist"])["items"][index];
   const auto loaded = loaded_item(item).at("source").get<std::string>();

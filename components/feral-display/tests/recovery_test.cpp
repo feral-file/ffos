@@ -497,6 +497,20 @@ void check_waiting_behind_good_art(const std::filesystem::path& directory) {
     check(w->on_screen() == "b", "The picked work follows once its copy lands");
   }
   {
+    // Nor does the picked work come back from the old list once a refresh has
+    // dropped it, though its copy lands before the refresh applies.
+    auto w = player();
+    w->arrive("a"); w->arrive("c"); w->arrive("d");
+    w->cast({item("a", 60), item("b", 0), item("c", 60)});
+    w->p.command("playback.select", {{"index", 1}});
+    w->run(20);
+    check(w->on_screen() == "c", "A ready work plays meanwhile");
+    w->p.command("playback.update", {{"items", {item("d", 60)}}});
+    w->arrive("b");
+    w->run(90);
+    check(w->on_screen() == "d", "The refreshed list plays, not the work it dropped");
+  }
+  {
     // A refresh that drops the waiting work is not held up by it.
     auto w = player();
     w->arrive("a"); w->arrive("d");
