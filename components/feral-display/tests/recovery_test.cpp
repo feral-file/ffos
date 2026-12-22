@@ -478,6 +478,25 @@ void check_waiting_behind_good_art(const std::filesystem::path& directory) {
     }
   }
   {
+    // One that cannot seek is loaded again, and the work the viewer picked
+    // still comes when its copy does.
+    auto w = player();
+    w->p.set_seek_handler([](const std::string&, double) { throw ff::Error("unavailable", "Not seekable"); });
+    w->arrive("a");
+    auto video = item("a", 0);
+    video["display"] = {{"loop", false}};
+    w->cast({video, item("b")});
+    w->run(12);
+    w->p.command("playback.select", {{"index", 1}});
+    const auto first = w->p.visible()->id;
+    w->p.ended(first);
+    w->run(30);
+    check(w->on_screen() == "a" && w->p.visible()->id != first && !w->told, "An ended video that cannot seek is loaded again");
+    w->arrive("b");
+    w->run(10);
+    check(w->on_screen() == "b", "The picked work follows once its copy lands");
+  }
+  {
     // A refresh that drops the waiting work is not held up by it.
     auto w = player();
     w->arrive("a"); w->arrive("d");

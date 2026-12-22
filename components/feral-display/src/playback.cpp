@@ -1853,7 +1853,16 @@ void Playback::tick(int64_t monotonic_ms, int64_t wall_time_ms) {
       if (local_wait_started_ && waited >= 15000 && outgoing_ended_ && presented_ && seek_ && overlay().is_null() &&
           state_["paused"] == false && state_["loop"] != "none") {
         outgoing_ended_ = false;
-        try { seek_(presented_->id, 0); } catch (const Error&) {}
+        bool rewound = true;
+        try { seek_(presented_->id, 0); } catch (const Error&) { rewound = false; }
+        // One that cannot seek is loaded again. The order, or the viewer's
+        // choice, comes back to the awaited work from there.
+        if (!rewound && on_screen && presented_->document == documents_.of(state_["playlist"])) {
+          auto next = state_;
+          next["index"] = presented_->index;
+          persist(std::move(next));
+          select(false, true);
+        }
       }
     } else if (selected_ && selected_->stage == "failed" && recovery_at_ == 0 && !unarrived_works_.empty() &&
                local_ready_ && due && state_["paused"] == false) {
