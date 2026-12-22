@@ -229,6 +229,34 @@ int main(){
    p.command("playback.pause",{{"paused",false}});
    check(p.desired()->id==id&&seeks.size()==1&&seeks.back()==std::pair{id,0.0},
      "Unpausing an ended work with repeat enabled rewinds it in place");
+   // The same when the pause lands before the queued EOF is processed: Repeat
+   // off would have held the final work, so it is the one that plays again.
+   for(const bool paused_first:{true,false}){
+    p.command("playback.mode",{{"loop","none"}});
+    p.command("playback.replace",{{"playlist",two_videos},{"index",1}});
+    auto last=show();seeks.clear();
+    p.ended(last);
+    if(paused_first){p.command("playback.pause",{{"paused",true}});p.tick(20100,20100);}
+    p.command("playback.mode",{{"loop","playlist"}});
+    if(paused_first){check(seeks.empty(),"A paused work is not restarted before it resumes");p.command("playback.pause",{{"paused",false}});}
+    p.tick(20200,20200);
+    check(p.desired()->id==last&&seeks.size()==1&&seeks.back()==std::pair{last,0.0},
+      "A final work whose EOF is still queued when Repeat is enabled plays again");
+   }
+   // A queued EOF that Repeat off would not have held still advances, whatever
+   // happens around it.
+   p.command("playback.mode",{{"loop","none"}});
+   p.command("playback.replace",{{"playlist",two_videos},{"index",0}});
+   auto earlier=show();seeks.clear();
+   p.ended(earlier);p.command("playback.pause",{{"paused",true}});
+   p.command("playback.mode",{{"loop","playlist"}});p.command("playback.pause",{{"paused",false}});
+   p.tick(20300,20300);
+   check(p.desired()->index==1&&seeks.empty(),"A finished work before the last one gives way to the next");
+   auto repeating=show();
+   p.ended(repeating);p.command("playback.pause",{{"paused",true}});p.command("playback.mode",{{"loop","playlist"}});
+   p.command("playback.pause",{{"paused",false}});p.tick(20400,20400);
+   check(p.desired()->index==0&&seeks.empty(),"Pausing at the end under Repeat playlist does not replay the work");
+   p.command("playback.replace",{{"playlist",one_video}});id=show();
    // Manual media.seek clears the held-EOF flag so enabling repeat does not double-seek.
    p.command("playback.mode",{{"loop","none"}});
    p.ended(id);p.tick(21000,21000);

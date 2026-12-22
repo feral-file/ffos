@@ -1329,6 +1329,14 @@ Json Playback::dispatch(std::string_view method, const Json& p) {
   } else throw Error("unknown_method", "Method is not supported by this runtime");
   const bool was_paused = state_["paused"].get<bool>();
   const std::string previous_loop = state_["loop"].get<std::string>();
+  // A queued EOF is settled by the mode it happened under: the final work of
+  // Repeat off is held, so enabling Repeat replays it instead of moving on.
+  // The next tick would do this, but never while paused.
+  if (method == "playback.mode" && p.contains("loop") && eos_pending_ && previous_loop == "none" && selected_ && showing(selected_->index) &&
+      play_order(state_).back() == selected_->index) {
+    eos_pending_ = false;
+    eos_held_ = true;
+  }
   if (was_offline_capture) finish_offline_capture(false);
   persist(std::move(next));
   if(method=="policy.set"&&presented_){
