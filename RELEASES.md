@@ -65,7 +65,7 @@ recorded, so both must come from the same source tree.
     It no longer takes the network, the screen or the whole device with it
     until someone pulls the plug (#288, #296).
   - An update that cannot start returns to the version before it by itself, and
-    one cut off by a power cut while it installs no longer makes the next
+    from this version on, one cut off while it installs no longer makes the next
     update fail (#299, #300).
 - **Contents, underneath.** The device calls neither loopback nor the LAN for a
   playlist: `playlistUrl`, `dynamicQuery` and catalog fetches go through the
@@ -83,7 +83,9 @@ recorded, so both must come from the same source tree.
     cast saved: expect "Legacy playback migration: active" in the
     `btrfs-subvolume-manager` journal and the cast resuming;
   - a power cut while an update installs, then the update again: the device
-    starts the version before it, and the second update succeeds;
+    starts the version before it. The second update succeeds when the device
+    already runs this version; from 3.2.5, whose own updater does the work, it
+    fails once and the third succeeds;
   - setup with an iPhone and an Android phone that set this device up on an
     earlier version. **Both must join with the new code although they remember
     the hotspot with its old password.** Then a wrong Wi-Fi password once: the
