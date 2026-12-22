@@ -198,6 +198,10 @@ class Playback {
   int64_t started_at_ = 0;
   bool thermal_hold_ = false, service_failure_ = false;
   bool eos_pending_ = false;
+  // Set when a non-looping source reached EOF and playback stayed on this
+  // occurrence (for example Repeat off on the final slot), until rewound or
+  // replaced.
+  bool eos_held_ = false;
   int64_t now_ = 0, selected_at_ = 0, progress_at_ = 0, presented_at_ = 0, pause_at_ = 0;
   // Start of the current slot when it differs from the renderer's own start:
   // a slot already shown keeps its pacing while connectivity replaces the
@@ -213,6 +217,17 @@ class Playback {
   // to play: these are worth another try once it does. By the source they load
   // from, because a refresh moves and removes items.
   std::set<std::string> unarrived_works_;
+  // The work the viewer asked for (a selection, or the opening work of a cast)
+  // until its copy is there. Another work may play meanwhile, and take the
+  // slot for good when it never ends or repeats, so the order alone would not
+  // come back to it. Works reached by automatic advancing are not remembered.
+  std::optional<int> wanted_;
+  // The work on screen reached its end after another one was selected.
+  bool outgoing_ended_ = false;
+  // select() for a work the viewer asked for.
+  void choose();
+  // Selects the wanted work once its copy is there.
+  bool select_wanted();
   // Selects the next item that can load now. wrap ignores "loop: none".
   bool select_ready(bool wrap = false);
   bool clock_started_ = false;
@@ -291,6 +306,7 @@ class Playback {
   Json skipped_indices() const;
   bool showing(int index) const;
   static bool same_publisher_item(const Json& a, const Json& b);
+  bool restart_ended_presented();
   bool adopt_presented();
   bool waiting_for_refresh_activation() const;
   void advance(bool skipping_failure = false, bool source_ended = false);

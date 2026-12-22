@@ -12,10 +12,24 @@ IPFS="${FF_IPFS_BIN:-/usr/bin/ipfs}"
 export IPFS_PATH="${FF_IPFS_REPO:-/home/feralfile/.cache/feral-ipfs}"
 SOCKET="${FF_IPFS_SOCKET:-${RUNTIME_DIRECTORY:?}/api.sock}"
 
+# Not Kubo's own file but the first thing it reads: a power cut that emptied it
+# would stop every command below. Written here, whole, before any of them.
+write_limits() {
+  mkdir -p "$IPFS_PATH"
+  # A home router's connection table is small. The connection manager only
+  # trims after the fact (the office FF1 reached 270 against a mark of 80), so
+  # the resource manager holds the hard limit.
+  echo '{"System": {"Conns": 160, "ConnsOutbound": 160}}' > "$IPFS_PATH/libp2p-resource-limit-overrides.json"
+}
+
+write_limits
+# `repo stat` opens the block store and the database, so a repository a power
+# cut damaged is replaced here instead of failing the daemon on every start.
 if ! grep -qx "$("$IPFS" version --repo 2>/dev/null)" "$IPFS_PATH/version" 2>/dev/null ||
-  ! "$IPFS" config show >/dev/null 2>&1; then
+  ! "$IPFS" --offline repo stat --size-only >/dev/null 2>&1; then
   rm -rf -- "$IPFS_PATH"
   "$IPFS" init --empty-repo >/dev/null
+  write_limits
 fi
 rm -f -- "$SOCKET" "$IPFS_PATH/api"
 
@@ -36,7 +50,8 @@ set_json AutoTLS.Enabled false
 set_json Discovery.MDNS.Enabled false
 set_json Pubsub.Enabled false
 
-# Works come from peers only. No gateway is asked, whoever runs it.
+# The node itself asks peers only. When none delivers, feral-controld asks a
+# gateway for the blocks and gives them to the node to check (ipfs/gateway.go).
 set_json HTTPRetrieval.Enabled false
 
 # Two independent ways to learn who holds a work: the DHT, which nobody runs,
@@ -81,19 +96,19 @@ set_json Swarm.AddrFilters '[
   "/ip6/fc00::/ipcidr/7", "/ip6/fe80::/ipcidr/10"
 ]'
 
-# A home router's connection table is small. The connection manager only trims
-# after the fact (the office FF1 reached 270 against a mark of 80), so the
-# resource manager holds the hard limit.
 set_json Swarm.ConnMgr '{"Type":"basic","LowWater":40,"HighWater":80,"GracePeriod":"20s"}'
 set_json Swarm.ResourceMgr '{"Enabled":true,"MaxMemory":"256MB"}'
-cat > "$IPFS_PATH/libp2p-resource-limit-overrides.json" <<'JSON'
-{"System": {"Conns": 160, "ConnsOutbound": 160}}
-JSON
 
 # Kubo reports how it is used to its makers unless told not to.
 set_json Plugins '{"Plugins":{"telemetry":{"Config":{"Mode":"off"}}}}'
 
 # Kubo only: the offline store keeps what plays.
 set_json Datastore.StorageMax '"5GB"'
+# A block file is on the disk before it takes its name. Otherwise a power cut
+# can leave an empty file under a valid hash, and Kubo, which checks a block
+# when it arrives and not when it reads it back, would hand it out as art.
+spec="$("$IPFS" config Datastore.Spec | sed 's/"sync": false/"sync": true/')"
+grep -q '"sync": true' <<< "$spec"
+set_json Datastore.Spec "$spec"
 
 exec "$IPFS" daemon --enable-gc --migrate=false

@@ -33,7 +33,8 @@ import (
 
 // IPFSReader fetches a verified work into a folder (ipfs.Reader).
 type IPFSReader interface {
-	Fetch(ctx context.Context, ref contentpath.IPFSRef, dir string) (*ipfs.Tree, error)
+	// gateway is the one the playlist named for the work, "" for none.
+	Fetch(ctx context.Context, ref contentpath.IPFSRef, gateway, dir string) (*ipfs.Tree, error)
 }
 
 // ipfsConcurrentJobs bounds works fetched at once. Three is what the office
@@ -57,6 +58,21 @@ var ipfsFreshUntil = time.Date(9999, 1, 1, 0, 0, 0, 0, time.UTC)
 // ipfsRetryDelays space out reads of a work that failed; the last one repeats.
 var ipfsRetryDelays = []time.Duration{15 * time.Second, time.Minute, 5 * time.Minute, 30 * time.Minute}
 
+// ipfsFailure is a work whose last read failed.
+type ipfsFailure struct {
+	reads int
+	// retry is the pending read. nil while that read runs, and for good when
+	// the content itself is the problem or does not fit the store: reading it
+	// again would download it again only to refuse it again.
+	retry *time.Timer
+	// noRoom is a final failure of the playlist, not of the work: another
+	// playlist may leave room for it.
+	noRoom bool
+	// selectedAt is when selecting the work last brought its retry forward
+	// (Prioritize).
+	selectedAt time.Time
+}
+
 // errDisplaced ends a running read of a work the viewer selected and then
 // left, while its slot is the one kept for the selection.
 var errDisplaced = errors.New("device-local: another work is selected now")
@@ -66,14 +82,13 @@ var errDisplaced = errors.New("device-local: another work is selected now")
 // queues again as an ordinary read. A job that is not over the ordinary
 // bound just carries on as one.
 func (m *DeviceLocalMaterializer) displace(job *deviceLocalJob) {
-	cancel := job.cancel.Load()
-	if cancel == nil || job.foreground.Load() || !m.ipfsAdmission.over() || !job.kept.Swap(false) {
+	if job.cancel == nil || job.foreground.Load() || !m.ipfsAdmission.over() || !job.kept.Swap(false) {
 		return
 	}
-	(*cancel)(errDisplaced)
+	job.cancel(errDisplaced)
 }
 
-// errNoLongerPlaying ends a queued read whose playlist has gone.
+// errNoLongerPlaying ends a read, queued or running, whose playlist has gone.
 var errNoLongerPlaying = errors.New("device-local: the work is no longer on the playlist")
 
 var ipfsFetches = prometheus.NewCounterVec(prometheus.CounterOpts{
@@ -169,7 +184,7 @@ func (m *DeviceLocalMaterializer) Prioritize(items []dp1playlist.PlaylistItem, i
 	for _, job := range m.inflight {
 		waiting = append(waiting, job)
 	}
-	retrying := len(m.retries) > 0
+	retrying := len(m.failures) > 0
 	m.mu.Unlock()
 	if len(waiting) == 0 && !retrying {
 		return
@@ -208,10 +223,10 @@ func (m *DeviceLocalMaterializer) Prioritize(items []dp1playlist.PlaylistItem, i
 	// time, which can be half an hour away. Once per ipfsSelectedRetryEvery
 	// for a work: the player selects every work in turn as it plays, and
 	// one nobody holds must not be read again on each round.
-	if t := m.retryTimers[SourceKey(selected)]; t != nil && selected != "" &&
-		m.now().Sub(m.selectedRetry[SourceKey(selected)]) >= ipfsSelectedRetryEvery && t.Stop() {
-		m.selectedRetry[SourceKey(selected)] = m.now()
-		t.Reset(0)
+	if f := m.failures[SourceKey(selected)]; f != nil && selected != "" && f.retry != nil &&
+		m.now().Sub(f.selectedAt) >= ipfsSelectedRetryEvery && f.retry.Stop() {
+		f.selectedAt = m.now()
+		f.retry.Reset(0)
 	}
 	m.mu.Unlock()
 	for _, job := range waiting {
@@ -223,7 +238,53 @@ func (m *DeviceLocalMaterializer) Prioritize(items []dp1playlist.PlaylistItem, i
 			m.displace(job)
 		}
 	}
+	m.dropUnwanted()
+}
+
+// dropUnwanted ends every IPFS read whose work is on no list any more, and
+// forgets such works' failures. A running read has to end too: three large
+// works nobody will watch would otherwise hold every slot for as long as
+// they take. What they fetched stays in the node's cache.
+func (m *DeviceLocalMaterializer) dropUnwanted() {
+	m.mu.Lock()
+	for key, job := range m.inflight {
+		if job.cancel != nil && !m.protected[key] && !m.active[key] {
+			job.cancel(errNoLongerPlaying)
+		}
+	}
+	for key, f := range m.failures {
+		if !m.protected[key] && !m.active[key] {
+			f.stop()
+			delete(m.failures, key)
+		}
+	}
+	m.mu.Unlock()
 	m.ipfsAdmission.wake()
+}
+
+func (f *ipfsFailure) stop() {
+	if f.retry != nil {
+		f.retry.Stop()
+	}
+}
+
+// failed reports whether source's last read failed and its own retry, if it
+// has one, decides when it is read again.
+func (m *DeviceLocalMaterializer) failed(source string) bool {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.failures[SourceKey(source)] != nil
+}
+
+// ForgetFailures makes the next Ensure read every work that failed, as if for
+// the first time. For a cast: the viewer asked for the work again.
+func (m *DeviceLocalMaterializer) ForgetFailures() {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	for _, f := range m.failures {
+		f.stop()
+	}
+	clear(m.failures)
 }
 
 // wanted reports whether the work is on the list last passed to Ensure or on
@@ -235,23 +296,32 @@ func (m *DeviceLocalMaterializer) wanted(key string) bool {
 	return m.protected[key] || m.active[key]
 }
 
-// retryLater starts the read again after a pause, unless the content itself
-// is the problem or the playlist has moved on.
+// retryLater records a failed read and starts it again after a pause, unless
+// the content itself is the problem or the playlist has moved on.
 func (m *DeviceLocalMaterializer) retryLater(item dp1playlist.PlaylistItem, failed *deviceLocalJob) {
 	err := failed.err
-	if errors.Is(err, ipfs.ErrNotFound) || errors.Is(err, errNothingToOpen) || errors.Is(err, ipfs.ErrTooLarge) ||
-		errors.Is(err, errDeviceLocalCleared) {
+	if errors.Is(err, errDeviceLocalCleared) {
 		return
 	}
 	key := SourceKey(item.Source)
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	n := m.retries[key]
-	m.retries[key] = n + 1
-	m.retryTimers[key] = time.AfterFunc(ipfsRetryDelays[min(n, len(ipfsRetryDelays)-1)], func() {
-		m.mu.Lock()
-		delete(m.retryTimers, key)
-		m.mu.Unlock()
+	if !m.protected[key] && !m.active[key] {
+		return
+	}
+	f := m.failures[key]
+	if f == nil {
+		f = &ipfsFailure{}
+		m.failures[key] = f
+	}
+	f.stop()
+	f.retry, f.noRoom = nil, errors.Is(err, errPlaylistFillsStore)
+	if errors.Is(err, ipfs.ErrNotFound) || errors.Is(err, errNothingToOpen) || errors.Is(err, ipfs.ErrTooLarge) || f.noRoom {
+		return
+	}
+	delay := ipfsRetryDelays[min(f.reads, len(ipfsRetryDelays)-1)]
+	f.reads++
+	f.retry = time.AfterFunc(delay, func() {
 		// RetryNow can bring this forward to before the failed job has left
 		// inflight; start would then join that job instead of reading again.
 		select {
@@ -262,14 +332,19 @@ func (m *DeviceLocalMaterializer) retryLater(item dp1playlist.PlaylistItem, fail
 		// A later cast may have stored the work in the meantime. Reading it
 		// again would cost a slot, the staging space, and perhaps older works
 		// reclaimed to make room.
-		if !m.wanted(key) || m.fresh(item.Source, deviceLocalRefreshWithin) {
-			m.mu.Lock()
-			delete(m.retries, key)
-			delete(m.selectedRetry, key)
-			m.mu.Unlock()
-			return
+		stored := m.fresh(item.Source, deviceLocalRefreshWithin)
+		m.mu.Lock()
+		current := m.failures[key] == f
+		if current {
+			f.retry = nil
+			if stored {
+				delete(m.failures, key)
+			}
 		}
-		m.start(item, false, int(failed.rank.Load()))
+		m.mu.Unlock()
+		if current && !stored {
+			m.start(item, false, int(failed.rank.Load()))
+		}
 	})
 }
 
@@ -279,10 +354,10 @@ func (m *DeviceLocalMaterializer) retryLater(item dp1playlist.PlaylistItem, fail
 func (m *DeviceLocalMaterializer) RetryNow() {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	for _, t := range m.retryTimers {
+	for _, f := range m.failures {
 		// Stop fails for a timer that has fired: its retry is under way.
-		if t.Stop() {
-			t.Reset(0)
+		if f.retry != nil && f.retry.Stop() {
+			f.retry.Reset(0)
 		}
 	}
 }
@@ -353,7 +428,11 @@ func (m *DeviceLocalMaterializer) watchPeering(p IPFSPeering, every, retryEvery 
 // from. done removes the staged files.
 func (m *DeviceLocalMaterializer) ipfsWork(ctx context.Context, source string) (resources []Resource, blobs map[string]blobBody, done func(), err error) {
 	done = func() {}
-	defer func() { ipfsFetches.WithLabelValues(ipfsResult(err)).Inc() }()
+	defer func() {
+		if !errors.Is(context.Cause(ctx), errNoLongerPlaying) {
+			ipfsFetches.WithLabelValues(ipfsResult(err)).Inc()
+		}
+	}()
 	ref, ok := contentpath.ParseIPFSSourceURL(source)
 	if !ok {
 		return nil, nil, done, fmt.Errorf("ipfs: not a device-local IPFS source")
@@ -399,8 +478,11 @@ const ipfsReclaimRounds = 3
 // fetchWithRoom fetches ref, dropping older works while the disk is too full
 // for it: oldest played first, never one the current playlist shows.
 func (m *DeviceLocalMaterializer) fetchWithRoom(ctx context.Context, ref contentpath.IPFSRef, source, dir string) (*ipfs.Tree, error) {
+	m.mu.Lock()
+	gateway := m.gateways[SourceKey(source)]
+	m.mu.Unlock()
 	for round := 0; ; round++ {
-		tree, err := m.ipfs.Fetch(ctx, ref, dir)
+		tree, err := m.ipfs.Fetch(ctx, ref, gateway, dir)
 		var full *ipfs.DiskFullError
 		if !errors.As(err, &full) || round == ipfsReclaimRounds || !m.reclaim(full.Need, SourceKey(source)) {
 			return tree, err //nolint:wrapcheck // already names itself

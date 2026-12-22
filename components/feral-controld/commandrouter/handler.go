@@ -175,6 +175,8 @@ func (h *handler) setPolicyRefresher(refresher PolicyRefresher) { h.policyRefres
 // waiting at most wait for the first one.
 type DeviceLocalMaterializer interface {
 	Ensure(ctx context.Context, items []dp1playlist.PlaylistItem, wait time.Duration) int
+	// ForgetFailures makes the next Ensure try works that failed before.
+	ForgetFailures()
 }
 
 // deviceLocalOpenWait bounds how long a display request waits for its first onchfs work to
@@ -1135,6 +1137,7 @@ func (h *handler) Process(ctx context.Context, command commands.Command) (interf
 			}
 			if h.onchfs != nil {
 				items, wait := deviceLocalOpening(playlist.Items, command.Arguments["startItem"])
+				h.onchfs.ForgetFailures()
 				h.onchfs.Ensure(ctx, items, wait)
 			}
 			command.Arguments["contentContext"] = string(contentContext)

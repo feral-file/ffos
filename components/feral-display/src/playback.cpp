@@ -480,6 +480,7 @@ void Playback::select(bool recovering,bool skipping_failure) {
     offline_slot_started_at_.reset();
   release_input();
   eos_pending_ = false;
+  eos_held_ = false;
   const bool previous_autoplay_hold = selected_ && selected_->autoplay_hold;
   selected_.reset();
   live_observed_ = nullptr;
@@ -521,6 +522,11 @@ void Playback::select(bool recovering,bool skipping_failure) {
   selected_->autoplay_hold = recovering ? previous_autoplay_hold : !global_policy_.at("autoplay").get<bool>();
   selected_at_ = progress_at_ = now_;
   local_wait_started_.reset();
+}
+void Playback::choose() {
+  select();
+  // Asleep or held for heat nothing is selected, yet the choice stands.
+  wanted_ = state_["stopped"] == true ? std::nullopt : std::optional<int>(state_["index"].get<int>());
 }
 bool Playback::broken(const Json& item) const {
   return broken_sources_.contains(item.at("source").get_ref<const std::string&>());
@@ -584,6 +590,21 @@ bool Playback::same_publisher_item(const Json& a, const Json& b) {
   return true;
 }
 
+bool Playback::restart_ended_presented() {
+  if (!selected_ || !presented_ || presented_->id != selected_->id || selected_->stage != "presented")
+    return false;
+  if (seek_) {
+    try {
+      seek_(selected_->id, 0);
+      offline_slot_started_at_ = pause_at_ = now_;
+      eos_pending_ = false;
+      eos_held_ = false;
+      return true;
+    } catch (const Error&) {}
+  }
+  return false;
+}
+
 // A cast that lands on the work already on screen (same slot, identical
 // item) keeps its renderer: re-sending a playlist must not restart a
 // generative work. The occurrence moves to the new cast and generation so
@@ -607,8 +628,12 @@ bool Playback::adopt_presented() {
   // (loop, autoplay, manifest), and only an identical item is surely the same.
   if (!same_publisher_item(item, selected_->item)) return false;
   if (!allowed(item, state_) || held_slot_blocked(playlist, index, state_)) return false;
+  // A work that already reached EOF must play again from the start on a new
+  // cast: rewind in place when seekable, or fall back to select() to reload.
+  const bool ended_source = eos_held_ || eos_pending_;
+  if (ended_source && !seek_) return false;
   if (index != state_["index"]) { auto next = state_; next["index"] = index; persist(std::move(next)); }
-  // eos_pending_ is kept: a kept renderer that already ended must still advance.
+  if (ended_source && !restart_ended_presented()) return false;
   exhausted_items_.clear(); unarrived_works_.clear(); clear_recovery(); presentation_failure_ = nullptr;
   auto& kept = *selected_;
   kept.item = item; kept.generation = generation_; kept.cast_id = cast_id_;
@@ -859,7 +884,7 @@ void Playback::system_boot(const std::string& id){
     restored["started"] = !same_hold;
   }
   next["systemBootId"]=id;persist(std::move(next));
-  if(action){++generation_;if(!same_hold)cast_id_=uuid();if(action==2)select();}
+  if(action){++generation_;if(!same_hold)cast_id_=uuid();wanted_.reset();if(action==2)choose();}
 }
 
 Json Playback::command(std::string_view method, const Json& p, bool admitted) {
@@ -989,10 +1014,12 @@ Json Playback::dispatch(std::string_view method, const Json& p) {
       }
       next["cohortPlan"]=plan;
       persist(std::move(next));++generation_;
+      if (retire || restore_frame) wanted_.reset();
       if (retire) select();
       else if (restore_frame) {
         clear_recovery();
         eos_pending_ = false;
+        eos_held_ = false;
         presentation_failure_ = media_status_ = nullptr;
         engine_status_ = packaged_engine_;
         selected_ = presented_;
@@ -1141,6 +1168,7 @@ Json Playback::dispatch(std::string_view method, const Json& p) {
     release_input();
     clear_recovery();
     eos_pending_ = false;
+    eos_held_ = false;
     presentation_failure_ = nullptr;
     presented_.reset();
     live_observed_ = nullptr;
@@ -1192,6 +1220,7 @@ Json Playback::dispatch(std::string_view method, const Json& p) {
     require(p.contains("seconds") && p["seconds"].is_number(),"invalid_params","Expected seconds");
     auto seconds=p["seconds"].get<double>();require(std::isfinite(seconds)&&seconds>=0&&seconds<=86400000,"invalid_params","Invalid seek position");
     require(bool(seek_),"unavailable","No media backend");seek_(presented_->id,seconds);
+    if (selected_ && selected_->id == presented_->id) { eos_pending_ = false; eos_held_ = false; }
     return {{"outcome","accepted"},{"occurrence",presented_->id}};
   }
   if(method=="presentation.set"){
@@ -1211,7 +1240,7 @@ Json Playback::dispatch(std::string_view method, const Json& p) {
     return {{"outcome","accepted"},{"generation",generation_},{"revision",revision_},{"occurrence",id},{"acceptedCompositionRevision",composition_revision_}};
   }
   auto next = state_;
-  bool reselection = false, generation = false;
+  bool reselection = false, generation = false, repeats_one = false;
   const bool preempts_offline_capture =
       method == "playback.replace" || method == "playback.select" || method == "playback.refresh" ||
       method == "playback.stop" || method == "playback.cancel" || method == "playback.sleep" ||
@@ -1258,7 +1287,6 @@ Json Playback::dispatch(std::string_view method, const Json& p) {
       on_screen = is_on_screen();
     }
     next["index"] = index; next["stopped"] = false; reselection = was_offline_capture || !on_screen;
-    if (on_screen) offline_slot_started_at_ = pause_at_ = now_;
   } else if (method == "playback.refresh") { fields(p, {}); require(selected_.has_value(), "no_artwork", "No active artwork to refresh"); reselection = true; }
   else if (method == "playback.stop" || method == "playback.cancel") { fields(p, {}); next["stopped"] = true; next["cohortPlan"]=nullptr; next["schedule"]=nullptr; next["pendingUpdate"]=nullptr; next["updateOutcome"]=nullptr; reselection = generation = true; }
   else if (method == "playback.sleep") { fields(p, {"sleeping"}); next["sleeping"] = boolean(p, "sleeping"); reselection = was_offline_capture || next["sleeping"] != state_["sleeping"]; }
@@ -1282,6 +1310,7 @@ Json Playback::dispatch(std::string_view method, const Json& p) {
       next["order"]=order;
     }
     reselection = was_offline_capture;
+    repeats_one = next["loop"] == "one" && state_["loop"] != "one";
   } else if (method == "settings.set") { validate_settings(p); next["settings"].update(p); }
   else if (method == "policy.set") {
     fields(p, {"version", "showMatureContent", "strictPersonal", "blockUnratedCurated"});
@@ -1306,6 +1335,24 @@ Json Playback::dispatch(std::string_view method, const Json& p) {
     if(method=="schedule.set")next["scheduleOutcome"]=nullptr;
   } else throw Error("unknown_method", "Method is not supported by this runtime");
   const bool was_paused = state_["paused"].get<bool>();
+  const std::string previous_loop = state_["loop"].get<std::string>();
+  // A queued EOF is settled by the mode it happened under: Repeat off holds a
+  // work that no playable one follows, so enabling Repeat replays it instead of
+  // moving on. The next tick would do this, but never while paused.
+  const auto last_playable = [&] {
+    const auto& items = doc(state_["playlist"])["items"];
+    const auto order = play_order(state_);
+    const bool passing = passes_broken(items, state_);
+    const auto at = std::find(order.begin(), order.end(), selected_->index);
+    return at != order.end() && std::none_of(at + 1, order.end(), [&](int i) {
+      return allowed(items[i], state_) && !(passing && broken(items[i]));
+    });
+  };
+  if (method == "playback.mode" && p.contains("loop") && eos_pending_ && previous_loop == "none" && selected_ && showing(selected_->index) &&
+      last_playable()) {
+    eos_pending_ = false;
+    eos_held_ = true;
+  }
   if (was_offline_capture) finish_offline_capture(false);
   persist(std::move(next));
   if(method=="policy.set"&&presented_){
@@ -1321,12 +1368,45 @@ Json Playback::dispatch(std::string_view method, const Json& p) {
     if (presented_) refresh_display(*presented_);
   }
   if (generation) { ++generation_; cast_id_=uuid(); }
+  const bool chosen = generation || method == "playback.select";
+  if (chosen) wanted_.reset();
   if (reselection && method == "playback.replace" && adopt_presented()) reselection = false;
+  if (!reselection && method == "playback.select") {
+    if (eos_held_ || eos_pending_) {
+      if (!restart_ended_presented()) reselection = true;
+    } else {
+      offline_slot_started_at_ = pause_at_ = now_;
+    }
+  }
+  if (!reselection && method == "playback.mode" && p.contains("loop") && state_["loop"] != "none" &&
+      state_["sleeping"] == false) {
+    const bool paused = state_["paused"] == true;
+    if (eos_held_) {
+      // Leaving Repeat off while held on the final frame restarts the work
+      // from the beginning without jumping straight off it (matching 3.1.0,
+      // and allowing Repeat off -> playlist -> one without leaving the work).
+      // A paused work restarts when it resumes.
+      if (!paused && !restart_ended_presented()) reselection = true;
+    } else if (previous_loop == "none" && selected_ && presented_ && selected_->id == presented_->id &&
+               selected_->stage == "presented" && duration() > 0 &&
+               (paused ? pause_at_ : now_) - offline_slot_started_at_.value_or(presented_at_) >= duration() * 1000) {
+      // A timer-held final slot gets a fresh slot rather than jumping on the
+      // next tick, while leaving a running generative renderer untouched.
+      offline_slot_started_at_ = pause_at_ = now_;
+    }
+  }
+  if (!reselection && method == "playback.pause" && state_["paused"] == false && was_paused &&
+      eos_held_ && state_["loop"] != "none" && state_["sleeping"] == false) {
+    if (!restart_ended_presented()) reselection = true;
+  }
   if (reselection && method == "playback.refresh") {
     // A reload asks for this work again, broken or not: keep the index.
     exhausted_items_.clear();
     select(false, true);
-  } else if (reselection) select();
+  } else if (reselection) chosen ? choose() : select();
+  // Repeat one asks for the work it is set on, whatever was asked for before.
+  if (repeats_one && selected_ && wanted_ != selected_->index)
+    wanted_ = selected_->stage == "loading" ? std::optional<int>(selected_->index) : std::nullopt;
   if (method == "playback.pause") {
     if (selected_) selected_->autoplay_hold = false;
     if (presented_) presented_->autoplay_hold = false;
@@ -1518,14 +1598,40 @@ void Playback::progress(const std::string& id) {
 }
 void Playback::awaiting_local(const std::string& id) {
   if (!selected_ || selected_->id != id || selected_->stage != "loading") return;
-  if (!local_wait_started_) { local_wait_started_ = selected_at_; ++revision_; }
+  if (!local_wait_started_) {
+    local_wait_started_ = selected_at_;
+    // An earlier failure to ask for the copy is over, and must not cover the
+    // art on screen for as long as this takes.
+    if (presented_ && presented_->cast_id == cast_id_) clear_recovery();
+    ++revision_;
+  }
   // Nothing is loading yet, so the load deadlines start when the copy arrives.
   selected_at_ = progress_at_ = now_;
 }
 void Playback::local_found(const std::string& id) {
-  if (!selected_ || selected_->id != id || !local_wait_started_) return;
+  if (!selected_ || selected_->id != id) return;
+  if (!offline_capture_active_ && wanted_ == selected_->index) wanted_.reset();
+  if (!local_wait_started_) return;
   local_wait_started_.reset();
   ++revision_;
+}
+bool Playback::select_wanted() {
+  if (!wanted_ || wanted_ == selected_->index || !local_ready_ || state_["paused"] == true || waiting_for_refresh_activation())
+    return false;
+  // A refreshed list waits for the current work to end, and may not hold the
+  // wanted one any more. Applying it remaps or forgets the choice.
+  if (!state_.value("pendingUpdate", Json(nullptr)).is_null()) return false;
+  const int index = *wanted_;
+  const auto& item = doc(state_["playlist"])["items"][index];
+  const auto loaded = loaded_item(item).at("source").get<std::string>();
+  if (!virtual_cache_source(loaded) || !local_ready_(loaded) || !allowed(item, state_) || landing(index, state_) != index) return false;
+  auto next = state_;
+  next["index"] = index;
+  persist(std::move(next));
+  // Tried once: a copy that turns out not to load is an ordinary failure.
+  wanted_.reset();
+  select();
+  return true;
 }
 bool Playback::select_ready(bool wrap) {
   if (!local_ready_ || state_["paused"] == true || waiting_for_refresh_activation()) return false;
@@ -1538,17 +1644,21 @@ bool Playback::select_ready(bool wrap) {
   // select() below skips its own broken-work pass, so it is applied here, with
   // its exceptions (repeat one, nothing else playable).
   const bool pass_broken = passes_broken(items, state_);
+  // The work on screen is always ready. Coming back to it would restart it.
+  // Its index counts only while its list is the current one.
+  const int shown = presented_ && presented_->cast_id == cast_id_ && presented_->document == documents_.of(state_["playlist"])
+                        ? presented_->index : -1;
   for (size_t n = 1; n < order.size(); ++n) {
     if (!wrap && pos + n >= order.size() && state_["loop"] == "none") return false;
     const int index = order[(pos + n) % order.size()];
-    if (exhausted_items_.contains(index) || !allowed(items[index], state_) || (pass_broken && broken(items[index]))) continue;
+    if (index == shown || !allowed(items[index], state_) || (pass_broken && broken(items[index]))) continue;
     const auto loaded = loaded_item(items[index]).at("source").get<std::string>();
+    if (exhausted_items_.contains(index) && !unarrived_works_.contains(loaded)) continue;
     if (virtual_cache_source(loaded) && !local_ready_(loaded)) continue;
-    // The work on screen is always ready. Coming back to it would restart it.
-    if (presented_ && presented_->cast_id == cast_id_ && presented_->index == index) continue;
     auto next = state_;
     next["index"] = index;
     persist(std::move(next));
+    if (unarrived_works_.erase(loaded)) exhausted_items_.erase(index);
     select(false, true);
     return true;
   }
@@ -1582,7 +1692,7 @@ void Playback::composed(const std::string& id, uint64_t display_revision,
 void Playback::presented(const std::string& id) {
   if (offline_capture_active_) return;
   if (!selected_ || selected_->id != id || !selected_->navigation_committed || selected_->stage == "failed" || (presented_ && presented_->id == id)) return;
-  selected_->stage = "presented"; presented_ = selected_; presented_at_ = now_; ++revision_;
+  selected_->stage = "presented"; presented_ = selected_; presented_at_ = now_; outgoing_ended_ = false; ++revision_;
   record_play(true);
   presentation_failure_=nullptr;
   if (state_["paused"] == true) {
@@ -1634,7 +1744,10 @@ void Playback::failed(const std::string& id, std::string reason, SourceFault fau
     presented_.reset();++revision_;return;
   }
   if (!selected_ || selected_->id != id || selected_->stage == "failed") return;
-  release_input(); selected_->stage = "failed"; selected_->error = std::move(reason);
+  release_input();
+  eos_pending_ = false;
+  eos_held_ = false;
+  selected_->stage = "failed"; selected_->error = std::move(reason);
   work_files_ = nullptr;
   if (overlay_.is_object() && overlay_.value("owner", "") == "work_files") overlay_ = nullptr;
   local_wait_started_.reset();
@@ -1678,7 +1791,11 @@ void Playback::advance(bool skipping_failure, bool source_ended) {
   // The old list only supplies the outgoing frame. Its next slot may itself
   // be a work the refreshed source has scheduled for later.
   if (!selected_ || state_["paused"] == true) return;
-  if(apply_pending_update() || waiting_for_refresh_activation())return;
+  if (apply_pending_update()) return;
+  if (waiting_for_refresh_activation()) {
+    if (source_ended) eos_held_ = true;
+    return;
+  }
   auto next = state_; const auto& items = doc(next["playlist"])["items"];
   const auto order = play_order(next);
   const bool passing = passes_broken(items, next);
@@ -1709,20 +1826,19 @@ void Playback::advance(bool skipping_failure, bool source_ended) {
     // clip. A renderer that cannot seek is reloaded, as on 3.1.0.
     if (!skipping_failure && order[pos] == selected_->index && presented_ &&
         presented_->id == selected_->id && selected_->stage == "presented") {
-      if (!source_ended) { offline_slot_started_at_ = now_; return; }
-      if (seek_) {
-        try { seek_(selected_->id, 0); offline_slot_started_at_ = now_; return; }
-        catch (const Error&) {}
-      }
+      if (!source_ended && !eos_held_) { offline_slot_started_at_ = now_; return; }
+      if (restart_ended_presented()) return;
     }
     next["index"] = order[pos]; persist(std::move(next)); select(false,skipping_failure); return;
   }
-  if (last_resort) { next["index"] = *last_resort; persist(std::move(next)); select(false, true); }
+  if (last_resort) { next["index"] = *last_resort; persist(std::move(next)); select(false, true); return; }
+  if (source_ended) eos_held_ = true;
 }
 void Playback::ended(const std::string& id) {
   // Keep a completion that raced initial pausing; tick only consumes it after
   // presentation. A retired occurrence can never advance the replacement.
   if (selected_ && selected_->id == id && (selected_->stage=="committed"||selected_->stage=="presented") && selected_->display.value("loop", true) == false) eos_pending_ = true;
+  else if (presented_ && presented_->id == id && presented_->display.value("loop", true) == false) outgoing_ended_ = true;
 }
 void Playback::execute_schedule(int64_t wall_time_ms){
   const auto task=state_["schedule"];
@@ -1741,7 +1857,7 @@ void Playback::execute_schedule(int64_t wall_time_ms){
     outcome["error"]={{"code",error.code},{"message",error.what()}};
   }
   next["scheduleOutcome"]=outcome;persist(std::move(next));
-  if(action){++generation_;cast_id_=uuid();if(action==2)select();}
+  if(action){++generation_;cast_id_=uuid();wanted_.reset();if(action==2)choose();}
 }
 void Playback::tick(int64_t monotonic_ms, int64_t wall_time_ms) {
   wall_now_=wall_time_ms;
@@ -1791,23 +1907,43 @@ void Playback::tick(int64_t monotonic_ms, int64_t wall_time_ms) {
   if (offline_capture_active_) return;
   if(now_<storage_retry_at_)return;
   try {
-    if (local_wait_started_ && selected_) {
+    const bool due = now_ >= local_scan_at_ && (wanted_ || local_wait_started_ || !unarrived_works_.empty());
+    if (due) local_scan_at_ = now_ + 5000;
+    const bool look = due && selected_ && overlay().is_null();
+    if (look && select_wanted()) {
+    } else if (local_wait_started_ && selected_) {
       // Fetching a work by its address can take minutes. The current art stays
       // up, and after a short wait the next work that is ready goes first; the
-      // order comes round to this one again. Only when nothing else can play
-      // for five minutes is the viewer told.
-      if (now_ - *local_wait_started_ >= 300000) {
+      // order comes round to this one again. Only when nothing at all can play
+      // for five minutes is the viewer told: with a work of this cast on
+      // screen the wait has no limit.
+      const bool on_screen = presented_ && presented_->cast_id == cast_id_;
+      const auto waited = now_ - *local_wait_started_;
+      // A refresh lets the current work finish first, and this one has not begun.
+      if (look && waited >= 15000 && (state_["paused"] == true || !apply_pending_update()) &&
+          !select_ready(!on_screen) && waited >= 300000 && !on_screen) {
         unarrived_works_.insert(loaded_item(selected_->item).at("source").get<std::string>());
         failed(selected_->id, "This work has not arrived from the IPFS network yet");
-      } else if (now_ - *local_wait_started_ >= 15000 && now_ >= local_scan_at_ && overlay().is_null()) {
-        local_scan_at_ = now_ + 5000;
-        select_ready();
+      }
+      // A video that ended meanwhile plays again rather than stand still.
+      if (local_wait_started_ && waited >= 15000 && outgoing_ended_ && presented_ && seek_ && overlay().is_null() &&
+          state_["paused"] == false && state_["loop"] != "none") {
+        outgoing_ended_ = false;
+        bool rewound = true;
+        try { seek_(presented_->id, 0); } catch (const Error&) { rewound = false; }
+        // One that cannot seek is loaded again. The order, or the viewer's
+        // choice, comes back to the awaited work from there.
+        if (!rewound && on_screen && presented_->document == documents_.of(state_["playlist"])) {
+          auto next = state_;
+          next["index"] = presented_->index;
+          persist(std::move(next));
+          select(false, true);
+        }
       }
     } else if (selected_ && selected_->stage == "failed" && recovery_at_ == 0 && !unarrived_works_.empty() &&
-               local_ready_ && now_ >= local_scan_at_ && state_["paused"] == false) {
+               local_ready_ && due && state_["paused"] == false) {
       // Every work had its turn and the viewer was told. Any of them may
       // arrive now, not only the one the list stopped on.
-      local_scan_at_ = now_ + 5000;
       const auto& items = doc(state_["playlist"])["items"];
       std::set<std::string> arrived;
       for (const auto& work : unarrived_works_) if (local_ready_(work)) arrived.insert(work);
@@ -1842,7 +1978,7 @@ void Playback::tick(int64_t monotonic_ms, int64_t wall_time_ms) {
         next["schedule"]=state_["schedule"];
         if (applied) plan["started"] = true;
         next["cohortPlan"]=plan;next["scheduleOutcome"]=outcome;persist(std::move(next));++generation_;++revision_;
-        if(applied){cast_id_=uuid();select();}
+        if(applied){cast_id_=uuid();choose();}
       }
     }
     if (!state_["schedule"].is_null() && state_["schedule"].value("atMs", INT64_MAX) <= wall_time_ms) {
@@ -1874,7 +2010,10 @@ void Playback::tick(int64_t monotonic_ms, int64_t wall_time_ms) {
     if(recovery_attempt_&&selected_&&presented_&&selected_->id==presented_->id&&now_-presented_at_>=60000){
       clear_recovery();++revision_;
     }
-    if(eos_pending_ && selected_ && presented_ && selected_->id==presented_->id && state_["paused"] == false && state_["sleeping"] == false) { advance(false, true); eos_pending_=false; }
+    if(eos_pending_ && selected_ && presented_ && selected_->id==presented_->id && state_["paused"] == false && state_["sleeping"] == false) {
+      advance(false, true); eos_pending_=false;
+      outgoing_ended_ = selected_ && presented_ && selected_->id != presented_->id;
+    }
     const bool selected_presented = selected_ && presented_ && selected_->id == presented_->id;
     if (selected_ && (selected_presented || (offline_slot_started_at_ && overlay().is_null())) &&
         (selected_->stage != "failed" || recovery_attempt_ < 3) &&

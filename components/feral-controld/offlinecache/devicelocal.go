@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"net/url"
 	"os"
 	"path"
@@ -245,13 +246,13 @@ type DeviceLocalMaterializer struct {
 	ipfs          IPFSReader
 	staging       string
 	ipfsAdmission *deviceLocalAdmission
-	retries       map[string]int // failed IPFS reads by SourceKey; guarded by mu
-	// retryTimers are the pending retries by SourceKey; guarded by mu.
-	// RetryNow brings them forward.
-	retryTimers map[string]*time.Timer
-	// selectedRetry is when a work's retry was last brought forward because
-	// the viewer selected it, by SourceKey; guarded by mu.
-	selectedRetry map[string]time.Time
+	// failures are the works on the playlist whose last read failed, by
+	// SourceKey; guarded by mu. While one is here only its own retry reads
+	// the work again: Ensure runs every few minutes and leaves it alone.
+	failures map[string]*ipfsFailure
+	// gateways is, by SourceKey, the gateway a playlist named for a work;
+	// guarded by mu.
+	gateways map[string]string
 	// playing is a fingerprint of the last list and position Prioritize saw;
 	// guarded by mu.
 	playing uint64
@@ -312,13 +313,15 @@ type deviceLocalJob struct {
 	// foreground marks the work a display request is waiting to show; admission puts
 	// it ahead of background work (deviceLocalAdmission).
 	foreground atomic.Bool
-	// kept marks a job that took its slot as foreground, and cancel ends its
-	// read once it runs: a selected IPFS work the viewer has left gives the
-	// kept slot to the next selection (displace).
-	kept   atomic.Bool
-	cancel atomic.Pointer[context.CancelCauseFunc]
+	// kept marks a job that took its slot as foreground: a selected IPFS
+	// work the viewer has left gives the kept slot to the next selection
+	// (displace).
+	kept atomic.Bool
 	// barrier is the clear epoch when the job was created (fence only).
 	barrier uint64
+	// cancel ends an IPFS read whose playlist has gone, or that gives its
+	// slot up (displace); nil for other schemes.
+	cancel context.CancelCauseFunc
 }
 
 // ClearFence is the part of Service a producer outside its worker needs to
@@ -337,6 +340,10 @@ const deviceLocalBrowserPolicyVersion = 2
 
 // errDeviceLocalCleared reports a job whose work was cleared while it was read.
 var errDeviceLocalCleared = errors.New("device-local: the work was cleared while it was being read")
+
+// errPlaylistFillsStore reports a work that does not fit the disk budget with
+// nothing left to evict but the playlist's own works.
+var errPlaylistFillsStore = errors.New("device-local: the playlist's works fill the store")
 
 // errNoResolver reports a device-local scheme this build has no resolver for
 // (its config disabled it, or nothing wired one).
@@ -383,7 +390,7 @@ func NewDeviceLocalMaterializer(cfg DeviceLocalMaterializerConfig) *DeviceLocalM
 		standalone: cfg.Standalone, maxBytes: cfg.MaxBytes, onReady: cfg.OnReady, now: cfg.Now,
 		inflight: map[string]*deviceLocalJob{},
 		evict:    cfg.Evict, fence: cfg.Fence,
-		ipfs: cfg.IPFS, staging: cfg.StagingDir, retries: map[string]int{}, retryTimers: map[string]*time.Timer{}, selectedRetry: map[string]time.Time{},
+		ipfs: cfg.IPFS, staging: cfg.StagingDir, failures: map[string]*ipfsFailure{}, gateways: map[string]string{},
 	}
 	if m.evict == nil {
 		m.evict = m.evictStandalone
@@ -427,17 +434,28 @@ func (m *DeviceLocalMaterializer) Ensure(ctx context.Context, items []dp1playlis
 	var first *deviceLocalJob
 	seen := map[string]bool{}
 	protected := map[string]bool{}
+	gateways := map[string]string{}
+	named := items
 	items = m.deviceRead(items)
+	for i, item := range items { // the same length and order as named
+		if g := contentpath.IPFSGateway(named[i].Source); g != "" && item.Source != named[i].Source { //nolint:gosec // G602: see above
+			gateways[SourceKey(item.Source)] = g
+		}
+	}
 	for _, item := range items {
 		if contentpath.IsDeviceLocalSource(item.Source) {
 			protected[SourceKey(item.Source)] = true
 		}
 	}
 	m.mu.Lock()
+	if !maps.Equal(m.protected, protected) {
+		maps.DeleteFunc(m.failures, func(_ string, f *ipfsFailure) bool { return f.noRoom })
+	}
 	m.protected = protected
+	m.gateways = gateways
 	m.mu.Unlock()
-	// Jobs still queued for the previous playlist stop waiting.
-	m.ipfsAdmission.wake()
+	// Reads for the previous playlist end, queued or running.
+	m.dropUnwanted()
 	for rank, item := range items {
 		if !contentpath.IsDeviceLocalSource(item.Source) || seen[item.Source] {
 			continue
@@ -448,6 +466,9 @@ func (m *DeviceLocalMaterializer) Ensure(ctx context.Context, items []dp1playlis
 		seen[item.Source] = true
 		if m.fresh(item.Source, deviceLocalRefreshWithin) {
 			ready++
+			continue
+		}
+		if m.failed(item.Source) {
 			continue
 		}
 		// The first work is what the display request waits for; it must not queue
@@ -534,12 +555,15 @@ func (m *DeviceLocalMaterializer) start(item dp1playlist.PlaylistItem, foregroun
 	if m.fence != nil {
 		job.barrier = m.fence.ClearBarrier()
 	}
+	ctx := m.base
+	if byAddress { // an IPFS read ends when it stalls or is not wanted, not at a deadline
+		ctx, job.cancel = context.WithCancelCause(m.base)
+	}
 	m.inflight[key] = job
 	m.mu.Unlock()
 	admission.enqueue(job)
 
 	go func() {
-		requeue := false
 		defer func() {
 			if hook := jobEndingForTest.Load(); hook != nil {
 				(*hook)()
@@ -548,7 +572,13 @@ func (m *DeviceLocalMaterializer) start(item dp1playlist.PlaylistItem, foregroun
 			delete(m.inflight, key)
 			m.mu.Unlock()
 			close(job.done)
-			if requeue && m.wanted(key) {
+			if job.cancel != nil {
+				job.cancel(nil)
+			}
+			// The playlist came back while this read was ending: whoever asked
+			// for the work joined this job and is owed another.
+			// A read that gave its slot up queues again the same way.
+			if (errors.Is(job.err, errNoLongerPlaying) || errors.Is(job.err, errDisplaced)) && m.wanted(key) {
 				m.start(item, false, int(job.rank.Load()))
 			}
 		}()
@@ -559,28 +589,25 @@ func (m *DeviceLocalMaterializer) start(item dp1playlist.PlaylistItem, foregroun
 			return
 		}
 		defer admission.release()
-		// An IPFS read ends when it stalls, or when it gives its slot up
-		// (displace); the others at a deadline.
-		ctx, cancel := context.WithCancelCause(m.base)
-		defer cancel(nil)
-		if byAddress {
-			job.cancel.Store(&cancel)
-			// The selection may have moved on between the slot and here.
-			m.displace(job)
-		} else {
-			var stop context.CancelFunc
-			ctx, stop = context.WithTimeout(ctx, deviceLocalJobTimeout)
-			defer stop()
+		// The selection may have moved on between the slot and here.
+		m.displace(job)
+		ctx := ctx
+		if !byAddress {
+			var cancel context.CancelFunc
+			ctx, cancel = context.WithTimeout(m.base, deviceLocalJobTimeout)
+			defer cancel()
 		}
 		started := m.now()
 		job.err = m.materialize(ctx, item, job.barrier)
 		label := truncateSourceForLog(item.Source)
+		if job.err != nil && errors.Is(context.Cause(ctx), errNoLongerPlaying) {
+			job.err = errNoLongerPlaying
+			return
+		}
 		if job.err != nil && errors.Is(context.Cause(ctx), errDisplaced) {
-			// Not a failure: the read goes back in the queue, in play order.
-			// What the node already holds of it is kept.
+			// Not a failure. What the node already holds of the work is kept.
 			m.logger.Info("device-local: read gave its slot to the work now selected", zap.String("source", label))
 			job.err = errDisplaced
-			requeue = true
 			return
 		}
 		if job.err != nil {
@@ -595,8 +622,7 @@ func (m *DeviceLocalMaterializer) start(item dp1playlist.PlaylistItem, foregroun
 			// The player watches the store for these. A refresh here would
 			// resolve the whole playlist over the network once per work.
 			m.mu.Lock()
-			delete(m.retries, key)
-			delete(m.selectedRetry, key)
+			delete(m.failures, key)
 			m.mu.Unlock()
 			return
 		}
@@ -640,6 +666,7 @@ func (m *DeviceLocalMaterializer) materialize(ctx context.Context, item dp1playl
 	for evicted := 0; isDiskPressure(err) && evicted < deviceLocalMaxEvictions; evicted++ {
 		victim, ok := m.oldestEvictable(key)
 		if !ok {
+			err = fmt.Errorf("%w: %w", errPlaylistFillsStore, err)
 			break
 		}
 		if evictErr := m.evict(victim); evictErr != nil {

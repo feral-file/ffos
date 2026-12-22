@@ -170,7 +170,7 @@ Screenshot capture reads the active Cage output through `grim`, apart from the p
 
 ### Mobile provisioning: SoftAP + captive portal
 
-First-run and offline-recovery provisioning is done over a NetworkManager Wi-Fi hotspot (`softap`) and a device-served captive portal (`portal`), coordinated by the `provisioning` state machine and executed by `wifictl`. There is no BLE/GATT surface. The AP SSID is `FF1-<device_id>`, WPA2-PSK derived from the device id, and the portal binds `:80`. See `docs/api-design.md`, "SoftAP provisioning and captive portal", for the contract and `docs/DEVICE_LIFECYCLE.md` for the flow.
+First-run and offline-recovery provisioning is done over a NetworkManager Wi-Fi hotspot (`softap`) and a device-served captive portal (`portal`), coordinated by the `provisioning` state machine and executed by `wifictl`. There is no BLE/GATT surface. The AP SSID is `FF1-<device_id>`, with a new random WPA2 password for every setup, and the portal binds `:80`. See `docs/api-design.md`, "SoftAP provisioning and captive portal", for the contract and `docs/DEVICE_LIFECYCLE.md` for the flow.
 
 ---
 
@@ -210,7 +210,7 @@ Each service owns its own state files exclusively. No service should read or wri
 | `feral-controld` | `/home/feralfile/.state/media-health/store.db` | The media observation store (feral-file/ffos-user#392, `components/feral-controld/mediahealth`): one bbolt record per playlist item source with this device's verdict (`ok`/`broken`/`suspect`), category, reason, layer and play statistics. Permanent and unbounded by count; cleared by factory reset; a full-image OTA carries it best effort (`ota-control-state.sh`). Written by the accept-time L0 pass, the during-play lookahead and the player's list of finished plays; read for the set of broken sources the player skips and the `player_status.mediaHealth` annotation. The directory is the unit the carry and the reset operate on |
 | `feral-controld` | `/home/feralfile/.cache/offline-artworks/` | The offline cache's content-addressed store (layout in `components/feral-controld/offlinecache/store.go`). Written on every device, the offline cache feature on or off: onchfs works are read from chain into it and served by its replay (ffos-user#427, `components/feral-controld/onchfs`). With the feature off only onchfs records live there, bounded at 512 MiB by their producer. |
 | updater scripts | `/home/feralfile/ff1-config.json` | Device branch, current version, update channel URLs (read-only at runtime by services) |
-| system | `/etc/hostname` | Device hostname (read-only at runtime; used by `controld` for mDNS identity, the SoftAP SSID/PSK, and the device id) |
+| system | `/etc/hostname` | Device hostname (read-only at runtime; used by `controld` for mDNS identity, the SoftAP SSID, and the device id) |
 | `feral-watchdog` | `/home/feralfile/.state/failed_recovery_version` | Version of a recovery candidate that failed to boot |
 | `feral-watchdog` | `/home/feralfile/.state/watchdog-chromium-fallback.json` | Consecutive boots that ended in a Chromium fallback-hold reboot (ffos-user#254); at the cap the watchdog parks on the fallback screen instead of rebooting. Deleted on the first healthy native socket probe; an unreadable record reads as zero (reboot, never park) |
 
