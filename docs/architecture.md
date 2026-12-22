@@ -170,7 +170,7 @@ Screenshot capture reads the active Cage output through `grim`, apart from the p
 
 ### Mobile provisioning: SoftAP + captive portal
 
-First-run and offline-recovery provisioning is done over a NetworkManager Wi-Fi hotspot (`softap`) and a device-served captive portal (`portal`), coordinated by the `provisioning` state machine and executed by `wifictl`. There is no BLE/GATT surface. The AP SSID is `FF1-<device_id>`, with a new random WPA2 password on every raise, and the portal binds `:80`. See `docs/api-design.md`, "SoftAP provisioning and captive portal", for the contract and `docs/DEVICE_LIFECYCLE.md` for the flow.
+First-run and offline-recovery provisioning is done over a NetworkManager Wi-Fi hotspot (`softap`) and a device-served captive portal (`portal`), coordinated by the `provisioning` state machine and executed by `wifictl`. There is no BLE/GATT surface. The AP SSID is `FF1-<device_id>`, with a new random WPA2 password for every setup, and the portal binds `:80`. See `docs/api-design.md`, "SoftAP provisioning and captive portal", for the contract and `docs/DEVICE_LIFECYCLE.md` for the flow.
 
 ---
 

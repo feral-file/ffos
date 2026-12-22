@@ -665,6 +665,8 @@ func TestRecheckBlinkReRaisesWhenNetworkStillGone(t *testing.T) {
 		"one radio pass, not two")
 	assert.Equal(t, portal.JoinIdle, h.m.Status().State,
 		"the re-raise must not wipe the retained join status (no resetJoinStatus)")
+	assert.Equal(t, []bool{false, true}, h.ap.keptPassword,
+		"a phone in the middle of this setup can come back after the recheck")
 }
 
 // TestRecheckBlinkEmptyScanTriesMRUBlind pins #404 item 2: an EMPTY,
