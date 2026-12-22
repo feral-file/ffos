@@ -29,7 +29,6 @@ const (
 	CrashReasonChromiumCrash CrashReason = "chromium_crash"
 	CrashReasonGPUHang       CrashReason = "gpu_hang"
 	CrashReasonDiskFull      CrashReason = "disk_full"
-	CrashReasonRamCritical   CrashReason = "ram_critical"
 )
 
 // NewVmagentClient creates a new vmagent client instance

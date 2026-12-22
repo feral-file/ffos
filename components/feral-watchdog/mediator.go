@@ -40,13 +40,6 @@ type MemoryMetrics struct {
 	UsedCapacity float64 `json:"used_capacity"`
 }
 
-func (p MemoryMetrics) CapacityPercent() (float64, error) {
-	if p.MaxCapacity == 0 {
-		return 0, errors.New("max capacity is 0")
-	}
-	return p.UsedCapacity / p.MaxCapacity * 100, nil
-}
-
 type ScreenMetrics struct {
 	Width       int     `json:"width"`
 	Height      int     `json:"height"`
@@ -84,7 +77,6 @@ type Mediator struct {
 	dbus                *godbus.DBusClient
 	logger              *zap.Logger
 	diskHandler         *DiskHandler
-	memoryHandler       *MemoryHandler
 	gpuHandler          *GPUHandler
 	thermalHandler      *ThermalHandler
 }
@@ -92,7 +84,6 @@ type Mediator struct {
 func NewMediator(
 	dbus *godbus.DBusClient,
 	disk *DiskHandler,
-	ram *MemoryHandler,
 	gpu *GPUHandler,
 	thermal *ThermalHandler,
 	logger *zap.Logger) *Mediator {
@@ -100,7 +91,6 @@ func NewMediator(
 		dbus:           dbus,
 		logger:         logger,
 		diskHandler:    disk,
-		memoryHandler:  ram,
 		gpuHandler:     gpu,
 		thermalHandler: thermal,
 	}
@@ -189,9 +179,6 @@ func (m *Mediator) ProcessMetrics(ctx context.Context, metrics *SysMetrics) {
 		m.isProcessingMetrics = false
 		m.mu.Unlock()
 	}()
-
-	// Check memory usage
-	m.memoryHandler.checkMemoryUsage(ctx, metrics)
 
 	// Check disk usage
 	m.diskHandler.checkDiskUsage(ctx, metrics)

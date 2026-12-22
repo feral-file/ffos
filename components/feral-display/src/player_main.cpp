@@ -2,16 +2,26 @@
 // space media decoder must not map Chromium or initialize the Go runtime.
 #include <dlfcn.h>
 #include <filesystem>
+#include <fstream>
 #include <iostream>
 #include <string_view>
 
 int launch_sandbox(int argc, char** argv);
+// Artwork is the first thing the kernel OOM killer takes, before the playback
+// host and every daemon. Chromium lowers its own processes again (0-300), but
+// the launcher, the outer bwrap and the network broker keep 1000, and bwrap's
+// --die-with-parent takes the whole artwork with them. Best effort: artwork
+// must still start where /proc is read-only.
+static void die_first() { std::ofstream("/proc/self/oom_score_adj") << 1000; }
 __attribute__((no_stack_protector)) int main(int argc, char** argv) {
   std::string_view role = argc > 1 ? argv[1] : "";
   const char* library = "libff_host.so";
   const char* symbol = "ff_host";
   bool cef_child = false;
-  if (role == "--launch-browser" || role == "--launch-media") return launch_sandbox(argc, argv);
+  if (role == "--launch-browser" || role == "--launch-media") {
+    die_first();
+    return launch_sandbox(argc, argv);
+  }
   if (role == "host" || role == "host-lan" || role == "inside" ||
       role == "serve" || role == "serve-lan" || role == "relay") {
     library = "libff_network.so";
@@ -32,6 +42,8 @@ __attribute__((no_stack_protector)) int main(int argc, char** argv) {
       }
     }
   }
+  // Offline capture starts the browser without launch_sandbox.
+  if (std::string_view(symbol) == "ff_browser" && !cef_child) die_first();
   std::error_code executable_error;
   auto executable = std::filesystem::canonical("/proc/self/exe", executable_error);
   // The headless worker gives Chromium an absolute subprocess path. A

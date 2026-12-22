@@ -36,8 +36,8 @@ shellcheck scripts/verify.sh scripts/install-build-packages.sh scripts/agent-iso
 log "Checking OTA feed eligibility"
 bash scripts/test-version-info.sh
 
-log "Checking native player earlyoom preference"
-bash scripts/test-earlyoom-player.sh
+log "Checking what dies first when memory runs out"
+bash scripts/test-memory-pressure.sh
 
 log "Checking owner Tailscale integration"
 bash -n archiso-ff1/airootfs/usr/local/bin/feral-tailscale

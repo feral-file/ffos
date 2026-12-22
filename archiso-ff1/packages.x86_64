@@ -100,7 +100,6 @@ pamixer
 
 # Debug / Monitoring
 lm_sensors
-earlyoom
 
 # Feralfile
 # feral-setupd (the Rust BLE provisioning daemon) is removed: feral-controld now

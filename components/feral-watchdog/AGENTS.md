@@ -18,7 +18,7 @@ for the current recovery contract; the native cutover replaces CDP monitoring.
   remain capped at eight hours and must never acquire the updater lock.
 - `chromium-kiosk.service` and existing metric names are operational identifiers,
   not evidence of CDP ownership. It now launches the native CEF host under Cage.
-- RAM critical remains 95%: restart after 15 seconds, reboot after 60 seconds.
+- There is no RAM rule; the kernel OOM killer takes the artwork (ffos#288).
   GPU recovery keeps its existing delayed escalation and cancellation contract.
 - Thermal protection (`thermal.go`) is a level-triggered native hold, on while
   either part asks for it. The memory module: ten seconds at the critical

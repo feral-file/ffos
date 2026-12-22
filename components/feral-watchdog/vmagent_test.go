@@ -114,10 +114,6 @@ func TestVmagentClient_SendCrashRebootMetric(t *testing.T) {
 			name:   "disk full",
 			reason: CrashReasonDiskFull,
 		},
-		{
-			name:   "ram critical",
-			reason: CrashReasonRamCritical,
-		},
 	}
 
 	for _, tt := range tests {

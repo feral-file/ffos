@@ -51,8 +51,8 @@ type CommandHandler struct {
 	mu             sync.Mutex
 	isCleaningDisk bool
 	// kioskOpInFlight serializes every operation on chromium-kiosk.service
-	// (restartKiosk, showKioskFallback): the RAM and GPU handlers restart the
-	// kiosk from their own goroutines, and a restart interleaved with the
+	// (restartKiosk, showKioskFallback): the GPU handler restarts the
+	// kiosk from its own goroutine, and a restart interleaved with the
 	// fallback sequence would leave plymouth holding DRM master under a
 	// crash-looping kiosk.
 	kioskOpInFlight bool
@@ -132,7 +132,7 @@ func (c *CommandHandler) restartKiosk(ctx context.Context) {
 // already been stopped by then, so holding for 15 minutes on a black screen
 // would be strictly worse than the old behavior. A failed kiosk stop is also
 // unavailable: cage would still own DRM. kioskFallbackBusy means nothing was
-// done: a RAM/GPU restart held the lock.
+// done: a GPU restart held the lock.
 func (c *CommandHandler) showKioskFallback(ctx context.Context) kioskFallbackResult {
 	c.mu.Lock()
 	if c.kioskOpInFlight {
@@ -227,12 +227,12 @@ func (c *CommandHandler) reportFallbackParked(ctx context.Context, consecutiveRe
 // rebootSystem initiates a system reboot, unless an update is in progress.
 //
 // The update gate (ffos#124) is the single choke point for every reboot
-// path — RAM, GPU, disk-full and the Chromium ladder — because each of them
+// path — GPU, disk-full and the Chromium ladder — because each of them
 // can fire mid-update for reasons the update itself causes (IO starvation,
 // the ISO download filling the disk). Rebooting then throws the update away;
 // skipping is safe because every update ends in its own reboot, or, on
-// failure, removes its download and releases the lock. The disk and RAM
-// handlers re-request their reboot on later ticks, so a condition that
+// failure, removes its download and releases the lock. The disk
+// handler re-requests its reboot on later ticks, so a condition that
 // outlives a failed update still reboots once the lock is gone. The GPU
 // handler is one-shot (it reboots on the gpu_hanging event's timer), so a
 // GPU hang during an update that then fails is not rebooted until the next
@@ -263,8 +263,8 @@ func (c *CommandHandler) rebootSystem(ctx context.Context, reason CrashReason) {
 	}
 }
 
-// rebootDeferLogInterval rate-limits the "reboot deferred" line: the disk and
-// RAM handlers re-request their reboot on every metrics tick, and an update
+// rebootDeferLogInterval rate-limits the "reboot deferred" line: the disk
+// handler re-requests its reboot on every metrics tick, and an update
 // can run for an hour on a slow link.
 const rebootDeferLogInterval = time.Minute
 

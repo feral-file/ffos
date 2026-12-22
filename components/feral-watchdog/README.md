@@ -73,8 +73,8 @@ After 10s from the cleanup:
 
 ### RAM
 
-If RAM usage > 95% for more than 15s, then restart kiosk. If RAM usage > 95% for > 15s again with 60s after a restart, then reboot.
-After restart kiosk, freeze the monitor for 5s, wait for the service restarting before checking again.
+No rule. The kernel kills an artwork that needs more memory than there is (ffos#288). High use alone is not a fault: a heavy
+work can play at 96% for hours, and restarting it only loads it again.
 
 ## Vmagent Integration
 
@@ -109,4 +109,3 @@ Where `<reason>` can be:
 - `chromium_crash` - Too many Chromium restarts
 - `gpu_hang` - GPU hanging detected
 - `disk_full` - Disk remains full after cleanup
-- `ram_critical` - RAM usage remains critical after kiosk restart
