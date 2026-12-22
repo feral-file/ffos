@@ -50,12 +50,13 @@ and images are there and nothing lists them. An SVG brings its folder only when 
 **File types.** By extension, then by the first bytes, as an IPFS gateway does it, since that is how artists saw their work served.
 
 **Order.** Three at a time, in play order from the work the viewer selected: the one loading, or the one on screen when none
-is. The selected work goes first, in a fourth slot kept for it, so reads that stall cannot hold it back (feral-file#3673). A new playlist
+is. The selected work goes first, in a fourth slot kept for it, so reads that stall cannot hold it back (feral-file#3673). When the selection moves on, a read still in that slot gives it up and queues again. A new playlist
 drops what was still queued for the old one.
 
 **Failure.** A read ends after 60 s without a byte; a slow one that keeps arriving does not. It is tried again after 15 s, 1 min,
 5 min, then every 30 min while the work is on the playlist, and at once when a permanent peer connects (Feral File's node, or the
-node itself coming back), at most once every 5 minutes. A work over the limits, or with nothing to open, is not retried.
+node itself coming back), at most once every 5 minutes. A work the viewer selects is also tried at once, at most once every
+5 minutes for that work. A work over the limits, or with nothing to open, is not retried.
 
 **Keeping.** Records do not expire: the bytes cannot change, and reading them again could fail once the holders are gone. Space is
 reclaimed by least recent play.

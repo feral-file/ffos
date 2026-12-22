@@ -163,6 +163,7 @@ func (a *deviceLocalAdmission) acquire(ctx context.Context, j *deviceLocalJob, w
 		if (fg && a.running < a.total) ||
 			(!fg && a.running < a.background && a.waitingFG == 0 && a.first(j)) {
 			a.running++
+			j.kept.Store(fg)
 			return true
 		}
 		a.cond.Wait()
@@ -178,6 +179,14 @@ func (a *deviceLocalAdmission) first(j *deviceLocalJob) bool {
 		}
 	}
 	return true
+}
+
+// over reports whether more reads run than background work may hold: the
+// slot kept for foreground work is taken.
+func (a *deviceLocalAdmission) over() bool {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return a.running > a.background
 }
 
 func (a *deviceLocalAdmission) release() {
@@ -240,6 +249,9 @@ type DeviceLocalMaterializer struct {
 	// retryTimers are the pending retries by SourceKey; guarded by mu.
 	// RetryNow brings them forward.
 	retryTimers map[string]*time.Timer
+	// selectedRetry is when a work's retry was last brought forward because
+	// the viewer selected it, by SourceKey; guarded by mu.
+	selectedRetry map[string]time.Time
 	// playing is a fingerprint of the last list and position Prioritize saw;
 	// guarded by mu.
 	playing uint64
@@ -300,6 +312,11 @@ type deviceLocalJob struct {
 	// foreground marks the work a display request is waiting to show; admission puts
 	// it ahead of background work (deviceLocalAdmission).
 	foreground atomic.Bool
+	// kept marks a job that took its slot as foreground, and cancel ends its
+	// read once it runs: a selected IPFS work the viewer has left gives the
+	// kept slot to the next selection (displace).
+	kept   atomic.Bool
+	cancel atomic.Pointer[context.CancelCauseFunc]
 	// barrier is the clear epoch when the job was created (fence only).
 	barrier uint64
 }
@@ -366,7 +383,7 @@ func NewDeviceLocalMaterializer(cfg DeviceLocalMaterializerConfig) *DeviceLocalM
 		standalone: cfg.Standalone, maxBytes: cfg.MaxBytes, onReady: cfg.OnReady, now: cfg.Now,
 		inflight: map[string]*deviceLocalJob{},
 		evict:    cfg.Evict, fence: cfg.Fence,
-		ipfs: cfg.IPFS, staging: cfg.StagingDir, retries: map[string]int{}, retryTimers: map[string]*time.Timer{},
+		ipfs: cfg.IPFS, staging: cfg.StagingDir, retries: map[string]int{}, retryTimers: map[string]*time.Timer{}, selectedRetry: map[string]time.Time{},
 	}
 	if m.evict == nil {
 		m.evict = m.evictStandalone
@@ -522,6 +539,7 @@ func (m *DeviceLocalMaterializer) start(item dp1playlist.PlaylistItem, foregroun
 	admission.enqueue(job)
 
 	go func() {
+		requeue := false
 		defer func() {
 			if hook := jobEndingForTest.Load(); hook != nil {
 				(*hook)()
@@ -530,6 +548,9 @@ func (m *DeviceLocalMaterializer) start(item dp1playlist.PlaylistItem, foregroun
 			delete(m.inflight, key)
 			m.mu.Unlock()
 			close(job.done)
+			if requeue && m.wanted(key) {
+				m.start(item, false, int(job.rank.Load()))
+			}
 		}()
 		if !admission.acquire(m.base, job, func() bool { return !byAddress || m.wanted(key) }) {
 			if job.err = m.base.Err(); job.err == nil {
@@ -538,15 +559,30 @@ func (m *DeviceLocalMaterializer) start(item dp1playlist.PlaylistItem, foregroun
 			return
 		}
 		defer admission.release()
-		ctx := m.base
-		if !byAddress { // an IPFS read ends when it stalls, not at a deadline
-			var cancel context.CancelFunc
-			ctx, cancel = context.WithTimeout(m.base, deviceLocalJobTimeout)
-			defer cancel()
+		// An IPFS read ends when it stalls, or when it gives its slot up
+		// (displace); the others at a deadline.
+		ctx, cancel := context.WithCancelCause(m.base)
+		defer cancel(nil)
+		if byAddress {
+			job.cancel.Store(&cancel)
+			// The selection may have moved on between the slot and here.
+			m.displace(job)
+		} else {
+			var stop context.CancelFunc
+			ctx, stop = context.WithTimeout(ctx, deviceLocalJobTimeout)
+			defer stop()
 		}
 		started := m.now()
 		job.err = m.materialize(ctx, item, job.barrier)
 		label := truncateSourceForLog(item.Source)
+		if job.err != nil && errors.Is(context.Cause(ctx), errDisplaced) {
+			// Not a failure: the read goes back in the queue, in play order.
+			// What the node already holds of it is kept.
+			m.logger.Info("device-local: read gave its slot to the work now selected", zap.String("source", label))
+			job.err = errDisplaced
+			requeue = true
+			return
+		}
 		if job.err != nil {
 			m.logger.Warn("device-local: work not materialized", zap.String("source", label), zap.Error(job.err))
 			if byAddress {
@@ -560,6 +596,7 @@ func (m *DeviceLocalMaterializer) start(item dp1playlist.PlaylistItem, foregroun
 			// resolve the whole playlist over the network once per work.
 			m.mu.Lock()
 			delete(m.retries, key)
+			delete(m.selectedRetry, key)
 			m.mu.Unlock()
 			return
 		}

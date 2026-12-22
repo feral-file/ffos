@@ -46,12 +46,32 @@ const ipfsConcurrentJobs = 3
 // otherwise keep the selected work from starting at all (feral-file#3673).
 const ipfsSelectedJobs = 1
 
+// ipfsSelectedRetryEvery is the least time between two retries of one work
+// that selecting it brings forward.
+var ipfsSelectedRetryEvery = 5 * time.Minute
+
 // ipfsFreshUntil is the expiry of a record that has none. The store and the
 // player both read a record without a date as one to replace.
 var ipfsFreshUntil = time.Date(9999, 1, 1, 0, 0, 0, 0, time.UTC)
 
 // ipfsRetryDelays space out reads of a work that failed; the last one repeats.
 var ipfsRetryDelays = []time.Duration{15 * time.Second, time.Minute, 5 * time.Minute, 30 * time.Minute}
+
+// errDisplaced ends a running read of a work the viewer selected and then
+// left, while its slot is the one kept for the selection.
+var errDisplaced = errors.New("device-local: another work is selected now")
+
+// displace ends job's read when it holds the kept slot and is no longer the
+// selection, so the work selected now can start (feral-file#3673). The job
+// queues again as an ordinary read. A job that is not over the ordinary
+// bound just carries on as one.
+func (m *DeviceLocalMaterializer) displace(job *deviceLocalJob) {
+	cancel := job.cancel.Load()
+	if cancel == nil || job.foreground.Load() || !m.ipfsAdmission.over() || !job.kept.Swap(false) {
+		return
+	}
+	(*cancel)(errDisplaced)
+}
 
 // errNoLongerPlaying ends a queued read whose playlist has gone.
 var errNoLongerPlaying = errors.New("device-local: the work is no longer on the playlist")
@@ -169,6 +189,15 @@ func (m *DeviceLocalMaterializer) Prioritize(items []dp1playlist.PlaylistItem, i
 	m.mu.Lock()
 	m.active = active
 	m.selected = selected
+	// A selected work that failed earlier is tried again now, not at its
+	// time, which can be half an hour away. Once per ipfsSelectedRetryEvery
+	// for a work: the player selects every work in turn as it plays, and
+	// one nobody holds must not be read again on each round.
+	if t := m.retryTimers[SourceKey(selected)]; t != nil && selected != "" &&
+		m.now().Sub(m.selectedRetry[SourceKey(selected)]) >= ipfsSelectedRetryEvery && t.Stop() {
+		m.selectedRetry[SourceKey(selected)] = m.now()
+		t.Reset(0)
+	}
 	m.mu.Unlock()
 	for _, job := range waiting {
 		if rank, ok := ranks[job.source]; ok {
@@ -176,6 +205,7 @@ func (m *DeviceLocalMaterializer) Prioritize(items []dp1playlist.PlaylistItem, i
 		}
 		if contentpath.DeviceLocalSourceScheme(job.source) == contentpath.SchemeIPFS {
 			job.foreground.Store(job.source == selected)
+			m.displace(job)
 		}
 	}
 	m.ipfsAdmission.wake()
@@ -220,6 +250,7 @@ func (m *DeviceLocalMaterializer) retryLater(item dp1playlist.PlaylistItem, fail
 		if !m.wanted(key) || m.fresh(item.Source, deviceLocalRefreshWithin) {
 			m.mu.Lock()
 			delete(m.retries, key)
+			delete(m.selectedRetry, key)
 			m.mu.Unlock()
 			return
 		}

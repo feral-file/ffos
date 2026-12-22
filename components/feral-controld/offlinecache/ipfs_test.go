@@ -197,32 +197,60 @@ func TestIPFSSelectedWorkStartsBehindStalledReads(t *testing.T) {
 	close(reader.gate)
 }
 
-// A selected work that was still waiting when the viewer moved on gives its
-// place up: left counted as waiting, it would hold the ordinary reads back.
-func TestIPFSSelectionThatMovesOnFreesTheQueue(t *testing.T) {
+// The viewer selects a second work while the first selected one is still
+// being read and every ordinary slot is stalled. The first gives the kept
+// slot up, the second starts at once, and the first is read again later
+// (feral-file#3673, PR #294 review F1).
+func TestIPFSKeptSlotFollowsTheSelection(t *testing.T) {
 	store, _ := newTestStore(t)
 	reader := &fakeIPFS{files: map[string]string{"index.html": "x"}, gate: make(chan struct{})}
 	m := newTestMaterializer(t, store, nil, offlinecache.DeviceLocalMaterializerConfig{IPFS: reader, StagingDir: t.TempDir()})
 	var items []dp1playlist.PlaylistItem
-	for _, q := range []string{"a", "b", "c", "d", "e", "f", "g"} {
+	for _, q := range []string{"a", "b", "c", "d", "e", "f"} {
 		items = append(items, dp1playlist.PlaylistItem{Source: "ipfs://" + ipfsCID + "/?" + q})
 	}
 	m.Ensure(t.Context(), items, 0)
 	require.Eventually(t, func() bool { return len(reader.fetched()) == 3 }, 5*time.Second, 5*time.Millisecond)
 	m.Prioritize(items, 4) // e takes the kept slot
 	require.Eventually(t, func() bool { return len(reader.fetched()) == 4 }, 5*time.Second, 5*time.Millisecond)
-	m.Prioritize(items, 5) // f is selected and has to wait: every slot is busy
-	time.Sleep(50 * time.Millisecond)
-	require.Len(t, reader.fetched(), 4)
-	m.Prioritize(items, 0) // back to a, which is being read
 
-	// Two reads end: fewer than three are busy, so the next in play order
-	// from a goes, which is d.
-	reader.gate <- struct{}{}
-	reader.gate <- struct{}{}
-	require.Eventually(t, func() bool { return len(reader.fetched()) >= 5 }, 5*time.Second, 5*time.Millisecond)
-	assert.Equal(t, "d", reader.fetched()[4])
+	m.Prioritize(items, 5) // f: no read has finished
+	require.Eventually(t, func() bool { return len(reader.fetched()) == 5 }, 5*time.Second, 5*time.Millisecond)
+	assert.Equal(t, "f", reader.fetched()[4])
+
 	close(reader.gate)
+	m.DrainForTest()
+	require.Eventually(t, func() bool { return len(reader.fetched()) == 7 }, 5*time.Second, 5*time.Millisecond)
+	m.DrainForTest()
+	assert.ElementsMatch(t, []string{"a", "b", "c", "d", "e", "e", "f"}, reader.fetched(), "e is read again after giving its slot up")
+	for _, item := range items {
+		_, err := store.LoadItem(offlinecache.SourceKey(ipfsLocal(t, item.Source)))
+		assert.NoError(t, err, item.Source)
+	}
+}
+
+// A work that failed waits to be retried, up to half an hour. Selecting it
+// tries it again at once, and not a second time inside the window.
+func TestIPFSSelectingAFailedWorkRetriesItNow(t *testing.T) {
+	store, _ := newTestStore(t)
+	reader := &fakeIPFS{files: map[string]string{"index.html": "x"}, err: errors.New("the node is not up yet")}
+	m := newTestMaterializer(t, store, nil, offlinecache.DeviceLocalMaterializerConfig{IPFS: reader, StagingDir: t.TempDir()})
+	items := []dp1playlist.PlaylistItem{{Source: "ipfs://" + ipfsCID + "/?a"}, {Source: "ipfs://" + ipfsCID + "/?b"}}
+	m.Ensure(t.Context(), items, 0)
+	require.Eventually(t, func() bool { return len(reader.fetched()) == 2 }, 5*time.Second, 5*time.Millisecond)
+	m.DrainForTest()
+
+	m.Prioritize(items, 1) // the viewer selects b, 15 s before its retry
+	require.Eventually(t, func() bool { return len(reader.fetched()) == 3 }, 5*time.Second, 5*time.Millisecond)
+	assert.Equal(t, "b", reader.fetched()[2])
+	m.DrainForTest()
+
+	m.Prioritize(items, 0)
+	require.Eventually(t, func() bool { return len(reader.fetched()) == 4 }, 5*time.Second, 5*time.Millisecond)
+	m.DrainForTest()
+	m.Prioritize(items, 1) // b again, inside the window
+	time.Sleep(100 * time.Millisecond)
+	assert.Equal(t, []string{"b", "a"}, reader.fetched()[2:], "b is not read a third time")
 }
 
 // A list replaced by one of the same length, at the same position, ranks the
