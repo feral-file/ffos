@@ -647,13 +647,6 @@ func (r *refresher) processPlayingPlaylist(forceCast bool) (err error) {
 	}
 
 	if !nativeRefreshMatches(playerStatus, nativeFence) {
-		// A cast the player restored after a restart had no display request to
-		// start its reads. With none of its works stored nothing appears until
-		// they are read, so this cannot wait for one to appear. Nothing is
-		// sent: status holds only today's part of a dated playlist.
-		if r.onchfs != nil && playerStatus.Playlist != nil && castWaitsForItsFirstWork(playerStatus, nativeFence) {
-			r.onchfs.Ensure(r.context, playerStatus.Playlist.Items, 0)
-		}
 		return nil
 	}
 
@@ -2106,17 +2099,6 @@ func (r *refresher) sendPlayerCommand(command commands.Command, fences ...*playe
 		ctx = playercontrol.WithFence(ctx, fences[0])
 	}
 	return r.player.Send(ctx, command)
-}
-
-// castWaitsForItsFirstWork reports whether the player holds the fenced cast
-// with nothing on screen, from this cast or an earlier one.
-func castWaitsForItsFirstWork(s *status.PlayerStatus, fence *playerlink.Preconditions) bool {
-	if s.Runtime == nil {
-		return false
-	}
-	r := s.Runtime
-	return r.Instance == fence.Instance && r.Generation == fence.Generation &&
-		r.Presented == nil && r.Selected != nil && r.Selected.Generation == fence.Generation
 }
 
 // Status describes what is actually presented, whereas command generations

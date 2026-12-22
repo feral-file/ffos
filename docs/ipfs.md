@@ -60,8 +60,9 @@ node checks each against its hash and refuses the archive at the first that diff
 serves only web pages is passed over. If no gateway helps, the peers get one more try with the full 60 s. Requests to a gateway go
 through the source guard, so a playlist cannot aim one at the home network.
 
-**After a restart** the player shows the cast it saved, and controld starts that cast's reads even with nothing on screen yet. A cast
-saved by a version before this one keeps loading its works from their gateways until it is cast again.
+**The selected work is always read.** Whatever the player waits for, controld starts its read when nothing else has: after a restart
+with nothing stored, and when a dated playlist moves to a day whose work is not here yet. A cast saved by a version before this one
+keeps loading its works from their gateways until it is cast again.
 
 **A new playlist** ends the reads of the old one at once, running ones too. What they fetched stays in the node's cache.
 

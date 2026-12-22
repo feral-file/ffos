@@ -165,6 +165,11 @@ func (m *DeviceLocalMaterializer) deviceRead(items []dp1playlist.PlaylistItem) [
 // screen, which a playlist update may have replaced since: the selection is
 // then at another place in items, or not in it. Not in it, it still goes
 // first, and the rest stay in order from index.
+//
+// It also starts the read of the selected work when nothing has: a cast
+// restored after a restart and the next day of a dated playlist come up without
+// a display request, and a pass over the playlist waits for one of its works
+// to be on screen, which without a read none ever is.
 func (m *DeviceLocalMaterializer) Prioritize(items []dp1playlist.PlaylistItem, index int, loading string) {
 	if m.ipfs == nil || index < 0 || index >= len(items) {
 		return
@@ -172,10 +177,22 @@ func (m *DeviceLocalMaterializer) Prioritize(items []dp1playlist.PlaylistItem, i
 	selected, _ := contentpath.IPFSLocalSource(items[index].Source)
 	if loading != "" {
 		selected, _ = contentpath.IPFSLocalSource(loading)
+		listed := false
 		for i := range items {
 			if local, ok := contentpath.IPFSLocalSource(items[i].Source); ok && local == selected {
-				index = i
+				index, listed = i, true
 				break
+			}
+		}
+		if m.unread(loading) {
+			if listed {
+				m.Ensure(m.base, slices.Concat(items[index:], items[:index]), 0)
+			} else {
+				m.mu.Lock()
+				m.active = map[string]bool{SourceKey(selected): true}
+				m.selected = selected
+				m.mu.Unlock()
+				m.start(dp1playlist.PlaylistItem{Source: selected}, false, 0)
 			}
 		}
 	}
@@ -207,7 +224,8 @@ func (m *DeviceLocalMaterializer) Prioritize(items []dp1playlist.PlaylistItem, i
 		return
 	}
 	ranks := make(map[string]int64, len(items))
-	active := make(map[string]bool, len(items))
+	active := make(map[string]bool, len(items)+1)
+	active[SourceKey(selected)] = true // it may be on another list than items
 	for i := range items {
 		// Last first, so a work listed twice keeps its sooner place.
 		n := len(items) - 1 - i
@@ -239,6 +257,19 @@ func (m *DeviceLocalMaterializer) Prioritize(items []dp1playlist.PlaylistItem, i
 		}
 	}
 	m.dropUnwanted()
+}
+
+// unread reports whether the device has to read source and nothing has started:
+// it is not stored, being read, or waiting for its own retry.
+func (m *DeviceLocalMaterializer) unread(source string) bool {
+	local, ok := m.LocalSource(source)
+	if !ok || m.fresh(local, deviceLocalRefreshWithin) {
+		return false
+	}
+	key := SourceKey(local)
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.inflight[key] == nil && m.failures[key] == nil
 }
 
 // dropUnwanted ends every IPFS read whose work is on no list any more, and
