@@ -2,7 +2,9 @@ package softap
 
 import (
 	"context"
+	"encoding/binary"
 	"errors"
+	"net"
 	"os"
 	"path/filepath"
 	"sync"
@@ -10,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/mdlayher/netlink"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.uber.org/zap"
@@ -192,4 +195,42 @@ func TestNeighborMACReadsCompleteEntriesOnly(t *testing.T) {
 	procNetARP = filepath.Join(dir, "absent")
 	_, ok = NeighborMAC("10.42.0.22")
 	assert.False(t, ok)
+}
+
+// A phone trying an old hotspot password is in the kernel's list until its
+// handshake fails. Only a station that completed it counts.
+func TestJoinedStationNeedsTheHandshake(t *testing.T) {
+	mac := net.HardwareAddr{2, 0, 0, 0, 0, 1}
+	const associated = 1 << 7
+	station := func(flags []uint32) []byte {
+		ae := netlink.NewAttributeEncoder()
+		ae.Bytes(nl80211AttrMAC, mac)
+		ae.Nested(nl80211AttrStaInfo, func(info *netlink.AttributeEncoder) error {
+			info.Uint8(7, 200) // signal, an attribute to skip
+			if flags != nil {
+				b := binary.NativeEndian.AppendUint32(nil, flags[0])
+				info.Bytes(nl80211StaInfoFlags, binary.NativeEndian.AppendUint32(b, flags[1]))
+			}
+			return nil
+		})
+		b, err := ae.Encode()
+		require.NoError(t, err)
+		return b
+	}
+	for name, tc := range map[string]struct {
+		flags []uint32 // mask, set
+		want  bool
+	}{
+		"joined":            {[]uint32{nl80211StaFlagAuthBit | associated, nl80211StaFlagAuthBit | associated}, true},
+		"handshake pending": {[]uint32{nl80211StaFlagAuthBit | associated, associated}, false},
+		"flag not reported": {[]uint32{associated, associated}, true},
+		"no flags reported": {nil, true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			got, ok, err := joinedStation(station(tc.flags))
+			require.NoError(t, err)
+			assert.Equal(t, tc.want, ok)
+			assert.Equal(t, mac.String(), got)
+		})
+	}
 }

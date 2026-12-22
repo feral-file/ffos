@@ -74,29 +74,24 @@ func newBackend(id string, reply func(argv []string) ([]byte, error)) (*nmBacken
 	return b, exec
 }
 
-// --- credentials / PSK derivation ---------------------------------------------
+// --- credentials -------------------------------------------------------------
 
-func TestNumericPSK(t *testing.T) {
-	// Pinned expected values: the PSK must stay stable across releases for a
-	// given device_id (users may have it written down), so a hash/derivation
-	// change should fail loudly here, not slip through.
-	cases := []struct {
-		id   string
-		want string
-	}{
-		{"a1b2c3", "28677962"},
-		{"FF1-8EVTK3RE", "36169297"},
-		{"a1b2c3d4e5f6", "86106003"},
-		{"x", "62385986"},
+// Every raise has a new password, so a phone from an earlier setup cannot
+// re-join by itself; keepPassword is for the phone retrying a failed join.
+func TestUpPasswordIsNewUnlessKept(t *testing.T) {
+	b, _ := newBackend("a1b2c3", func([]string) ([]byte, error) { return nil, nil })
+	up := func(keep bool) string {
+		t.Helper()
+		info, err := b.Up(context.Background(), keep)
+		require.NoError(t, err)
+		require.Regexp(t, "^[0-9]{8}$", info.PSK) // WPA2 minimum, digits only
+		return info.PSK
 	}
-	for _, tc := range cases {
-		t.Run(tc.id, func(t *testing.T) {
-			got := numericPSK(tc.id)
-			assert.Equal(t, tc.want, got)
-			assert.Len(t, got, 8)
-			assert.Regexp(t, "^[0-9]{8}$", got) // WPA2 minimum, digits only
-		})
-	}
+	first := up(true) // nothing to keep yet
+	assert.Equal(t, first, up(true))
+	second := up(false)
+	assert.NotEqual(t, first, second) // equal once in 10^8 runs
+	assert.Equal(t, second, up(true))
 }
 
 // TestUpFailsWhenCleanupFails: `device wifi hotspot` always CREATES a profile,
@@ -111,7 +106,7 @@ func TestUpFailsWhenCleanupFails(t *testing.T) {
 		return nil, nil
 	})
 
-	_, err := b.Up(context.Background())
+	_, err := b.Up(context.Background(), false)
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "cleanup of existing")
 	for _, call := range exec.recorded() {
@@ -124,50 +119,48 @@ func TestUpFailsWhenCleanupFails(t *testing.T) {
 // the nmcli command line, and run() folds args + captured output into its
 // error, which callers log. A failed raise must redact the key from both.
 func TestUpFailureErrorNeverContainsPSK(t *testing.T) {
-	psk := numericPSK("a1b2c3")
+	var psk string
 	b, _ := newBackend("a1b2c3", func(argv []string) ([]byte, error) {
 		if argv[1] == "connection" {
 			return nil, nil // pre-create cleanup Down succeeds
 		}
 		// nmcli error output can echo the offending command line, PSK included.
+		psk = argv[len(argv)-1]
 		return []byte("Error: hotspot create failed for password " + psk),
 			fakeExitError{msg: "exit status 1"}
 	})
 
-	_, err := b.Up(context.Background())
+	_, err := b.Up(context.Background(), false)
 	require.Error(t, err)
+	require.NotEmpty(t, psk)
 	assert.NotContains(t, err.Error(), psk, "PSK must never appear in the error: %s", err)
 	assert.Contains(t, err.Error(), "[redacted]")
 }
 
-func TestCredentials(t *testing.T) {
-	b, _ := newBackend("  a1b2c3  ", nil) // whitespace trimmed from /etc/hostname
-	info, err := b.credentials()
-	require.NoError(t, err)
-	assert.Equal(t, "FF1-a1b2c3", info.SSID)
-	assert.Equal(t, "28677962", info.PSK) // numericPSK("a1b2c3")
+func TestSSID(t *testing.T) {
+	for hostname, want := range map[string]string{
+		"  a1b2c3  ":   "FF1-a1b2c3",   // whitespace trimmed from /etc/hostname
+		"FF1-8EVTK3RE": "FF1-8EVTK3RE", // provisioned hostnames carry the prefix
+	} {
+		b, _ := newBackend(hostname, nil)
+		ssid, err := b.ssid()
+		require.NoError(t, err)
+		assert.Equal(t, want, ssid)
+	}
 }
 
-func TestCredentialsAlreadyPrefixedHostname(t *testing.T) {
-	b, _ := newBackend("FF1-8EVTK3RE", nil) // provisioned hostnames carry the prefix
-	info, err := b.credentials()
-	require.NoError(t, err)
-	assert.Equal(t, "FF1-8EVTK3RE", info.SSID) // no FF1-FF1- doubling
-	assert.Equal(t, "36169297", info.PSK)      // numericPSK of the full device_id
-}
-
-func TestCredentialsEmptyHostname(t *testing.T) {
+func TestSSIDEmptyHostname(t *testing.T) {
 	b, _ := newBackend("   ", nil)
-	_, err := b.credentials()
+	_, err := b.ssid()
 	require.Error(t, err)
 }
 
-func TestCredentialsHostnameReadError(t *testing.T) {
+func TestSSIDHostnameReadError(t *testing.T) {
 	exec := &scriptedExec{reply: func(argv []string) ([]byte, error) { return nil, nil }}
 	b := NewNetworkManager(exec, zap.NewNop(), "", func() (string, error) {
 		return "", assert.AnError
 	}).(*nmBackend)
-	_, err := b.Up(context.Background())
+	_, err := b.Up(context.Background(), false)
 	require.Error(t, err)
 }
 
@@ -177,10 +170,9 @@ func TestUp(t *testing.T) {
 	b, exec := newBackend("a1b2c3d4e5f6", func(argv []string) ([]byte, error) {
 		return []byte("Hotspot active"), nil
 	})
-	info, err := b.Up(context.Background())
+	info, err := b.Up(context.Background(), false)
 	require.NoError(t, err)
 	assert.Equal(t, "FF1-a1b2c3d4e5f6", info.SSID)
-	assert.Equal(t, "86106003", info.PSK) // numericPSK("a1b2c3d4e5f6")
 	// The address lookup is NOT part of Up: beacons are live the moment nmcli
 	// returns, and anything between here and the portal's net.Listen widens
 	// the window where a captive probe gets a RST (see Backend.PortalURL).
@@ -195,7 +187,7 @@ func TestUp(t *testing.T) {
 	assert.Contains(t, call, "device wifi hotspot")
 	assert.Contains(t, call, "con-name "+ProfileName)
 	assert.Contains(t, call, "ssid FF1-a1b2c3d4e5f6")
-	assert.Contains(t, call, "password 86106003")
+	assert.Contains(t, call, "password "+info.PSK)
 }
 
 func TestPortalURLReadsActiveAddress(t *testing.T) {
@@ -270,7 +262,7 @@ func TestUpWithIface(t *testing.T) {
 	b := NewNetworkManager(exec, zap.NewNop(), "wlan0", func() (string, error) {
 		return "a1b2c3d4e5f6", nil
 	}).(*nmBackend)
-	_, err := b.Up(context.Background())
+	_, err := b.Up(context.Background(), false)
 	require.NoError(t, err)
 	assert.Contains(t, strings.Join(exec.recorded()[1], " "), "ifname wlan0")
 }
@@ -279,7 +271,7 @@ func TestUpFailure(t *testing.T) {
 	b, _ := newBackend("a1b2c3d4e5f6", func(argv []string) ([]byte, error) {
 		return []byte("Error: no wifi device"), fakeExitError{msg: "exit status 1"}
 	})
-	_, err := b.Up(context.Background())
+	_, err := b.Up(context.Background(), false)
 	require.Error(t, err)
 }
 

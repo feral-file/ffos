@@ -163,9 +163,10 @@ const (
 
 	// ReasonAPStationConnected marks the repeat StateAPActive announcement the
 	// machine emits as soon as a phone associates with the setup AP (before
-	// any HTTP captive probe arrives). It keeps the join QR on screen so
-	// Android and retries stay intact, while giving the person holding an
-	// iPhone immediate visual confirmation during the DHCP + probe wait.
+	// any HTTP captive probe arrives). The screen replaces the join QR with
+	// "Phone connected" during the DHCP + probe wait. Only a phone that used
+	// this raise's password gets here (softap.Backend.Up), so a phone from an
+	// earlier setup cannot take the code away from the person setting up.
 	ReasonAPStationConnected = "ap-station-connected"
 	// ReasonAPStationLeft marks the reverse repaint when a station associated
 	// and dropped before any captive probe arrived, returning to the idle join
@@ -692,6 +693,12 @@ type Machine struct {
 	// applies. Reset by any known read, at attach, and with the latch.
 	apStationUnknown  int
 	apStationWatchOff bool
+	// keepAPPassword makes the next raise reuse the last hotspot password
+	// (softap.Backend.Up). Set by a join, and cleared once a raise succeeds or
+	// the machine leaves setup, so only the retry of a failed join uses it. Loop goroutine
+	// only, like the raise itself.
+	keepAPPassword bool
+
 	// apDownPending records a failed softap.Down: the persisted hotspot profile
 	// may still exist (possibly still broadcasting) even though apUp is false.
 	// ensureAPDown retries the deletion on every reconcile until it succeeds,
@@ -2226,6 +2233,10 @@ func (m *Machine) applyJoin(ctx context.Context, ssid, psk string, hidden bool) 
 	// failure re-raise re-arms a fresh timer under the retained policy, so a
 	// typo inside a bounded session keeps that session's own bound.
 	m.cancelSessionTimer()
+	// If the join fails, the phone's portal page waits for the hotspot to come
+	// back and offers the retry, so that one raise keeps the password the
+	// phone already has.
+	m.keepAPPassword = true
 	m.notify(StateJoining, Detail{SSID: ssid, Message: "Connecting to " + ssid})
 
 	// Constraint 2: AP (and its portal) down before the station-mode join. A
@@ -2572,6 +2583,7 @@ func (m *Machine) reconcile(ctx context.Context) {
 			m.logger.Error("provisioning: failed to raise setup AP; will retry", zap.Error(err))
 		}
 	case StateOnline, StateUnprovisioned, StateOfflineRetrying:
+		m.keepAPPassword = false // the retry it was for is over
 		m.ensureAPDown(ctx)
 	case StateJoining:
 		// AP lifecycle is driven inline by applyJoin during a join.
@@ -2650,7 +2662,7 @@ func (m *Machine) ensureAPUp(ctx context.Context) error {
 			zap.Error(scanErr))
 	}
 
-	info, err := m.ap.Up(ctx)
+	info, err := m.ap.Up(ctx, m.keepAPPassword)
 	if err != nil {
 		m.noteAPRaiseFailure()
 		return err
@@ -2736,6 +2748,9 @@ func (m *Machine) ensureAPUp(ctx context.Context) error {
 	joinFailure := m.lastJoinFailureLocked()
 	m.mu.Unlock()
 	m.clearAPRaiseFailures()
+	// Only now: a raise whose portal failed to start is tried again, for the
+	// same waiting phone.
+	m.keepAPPassword = false
 	// Every successful raise (re-)arms the session phase timer under the
 	// latched policy — including the join-failure re-raise, whose clock reset
 	// is the §4.2 table's "resets its clock".

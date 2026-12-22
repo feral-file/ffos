@@ -13,9 +13,9 @@ package softap
 
 import (
 	"context"
-	"crypto/sha256"
-	"encoding/binary"
+	"crypto/rand"
 	"fmt"
+	"math/big"
 	"net/netip"
 	"os"
 	"strings"
@@ -46,7 +46,13 @@ type Status struct {
 type Backend interface {
 	// Up raises the AP and returns the advertised credentials. Info.PortalURL
 	// is NOT filled here — see PortalURL for why the lookup is a separate call.
-	Up(ctx context.Context) (Info, error)
+	//
+	// Every raise gets a new random password, so a phone that joined an
+	// earlier setup hotspot cannot re-join this one by itself and take over
+	// the setup screen. keepPassword is the one exception: the re-raise after
+	// a failed Wi-Fi join, where the phone that submitted it has to come back
+	// on its own for the portal page it still shows to offer the retry.
+	Up(ctx context.Context, keepPassword bool) (Info, error)
 	// Down tears the AP down. Missing/inactive is treated as success.
 	Down(ctx context.Context) error
 	// Status reports whether the AP is active.
@@ -81,9 +87,9 @@ const (
 	// ssidPrefix namespaces the setup SSID by product.
 	ssidPrefix = "FF1-"
 
-	// pskModulus caps the derived passphrase at 8 decimal digits — exactly
-	// WPA2-PSK's minimum length, and the shortest key a user can be asked to
-	// type on a phone keyboard.
+	// pskModulus caps the passphrase at 8 decimal digits — exactly WPA2-PSK's
+	// minimum length, and the shortest key a user can be asked to type on a
+	// phone keyboard.
 	pskModulus = 100_000_000
 
 	// defaultHostnamePath is the source of the MAC-derived device_id.
@@ -94,8 +100,7 @@ const (
 	portalURLLookupTimeout = 3 * time.Second
 )
 
-// HostnameFunc yields the device_id used to derive the SSID and PSK. It is a
-// field so tests can inject a value without touching /etc/hostname.
+// HostnameFunc yields the device_id used to derive the SSID. It is a field so tests can inject a value without touching /etc/hostname.
 type HostnameFunc func() (string, error)
 
 // nmBackend implements Backend via nmcli's shared-mode hotspot (AP mode with
@@ -112,6 +117,11 @@ type nmBackend struct {
 	// portalURLTimeout is configurable only so the blocking-query regression
 	// test can run quickly. Production always receives the constant above.
 	portalURLTimeout time.Duration
+
+	// psk is the password of the last raise, for keepPassword. Memory only:
+	// a restarted daemon starts a new hotspot with a new password. Up is only
+	// called from the provisioning loop, so it needs no lock.
+	psk string
 }
 
 // NewNetworkManager builds the nmcli-backed AP. hostname may be nil to read the
@@ -132,11 +142,17 @@ func NewNetworkManager(exec wrapper.Exec, logger *zap.Logger, iface string, host
 	}
 }
 
-func (b *nmBackend) Up(ctx context.Context) (Info, error) {
-	info, err := b.credentials()
+func (b *nmBackend) Up(ctx context.Context, keepPassword bool) (Info, error) {
+	ssid, err := b.ssid()
 	if err != nil {
 		return Info{}, err
 	}
+	if !keepPassword || b.psk == "" {
+		if b.psk, err = randomPSK(); err != nil {
+			return Info{}, err
+		}
+	}
+	info := Info{SSID: ssid, PSK: b.psk}
 
 	// Replace, never stack: NM happily keeps multiple profiles with the same
 	// con-name (distinct UUIDs), and `device wifi hotspot` always CREATES one.
@@ -228,49 +244,40 @@ func (b *nmBackend) Status(ctx context.Context) (Status, error) {
 	if !active {
 		return Status{Active: false}, nil
 	}
-	// Report the SSID we would advertise; credential derivation is
-	// deterministic from the device_id.
-	info, err := b.credentials()
+	ssid, err := b.ssid()
 	if err != nil {
 		return Status{Active: true}, nil
 	}
-	return Status{Active: true, SSID: info.SSID}, nil
+	return Status{Active: true, SSID: ssid}, nil
 }
 
-// credentials derives the SSID (FF1-<device_id>) and WPA2 PSK from the
-// device_id. The PSK is a deterministic 8-digit code (see numericPSK).
-func (b *nmBackend) credentials() (Info, error) {
+// ssid derives the hotspot name (FF1-<device_id>) from the device_id.
+func (b *nmBackend) ssid() (string, error) {
 	raw, err := b.hostname()
 	if err != nil {
-		return Info{}, fmt.Errorf("read device id: %w", err)
+		return "", fmt.Errorf("read device id: %w", err)
 	}
 	id := strings.TrimSpace(raw)
 	if id == "" {
-		return Info{}, fmt.Errorf("device id is empty")
+		return "", fmt.Errorf("device id is empty")
 	}
 	// Provisioned /etc/hostname already carries the product prefix (e.g.
 	// "FF1-8EVTK3RE"); prefixing unconditionally advertised "FF1-FF1-…".
-	ssid := id
-	if !strings.HasPrefix(id, ssidPrefix) {
-		ssid = ssidPrefix + id
+	if strings.HasPrefix(id, ssidPrefix) {
+		return id, nil
 	}
-	return Info{
-		SSID: ssid,
-		PSK:  numericPSK(id),
-	}, nil
+	return ssidPrefix + id, nil
 }
 
-// numericPSK derives the WPA2 passphrase from the device_id: the first 4 bytes
-// of SHA-256(device_id), reduced to exactly 8 decimal digits (zero-padded).
-// Digits-only because users type this on a phone keyboard while reading it off
-// the TV; the previous PSK==device_id scheme (mixed case + dash) was too
-// error-prone. Deterministic so the same device always advertises the same
-// key. This is convenience-level gating, the same security posture as before:
-// the QR on screen carries the credentials, the id was already readable from
-// the SSID, and the AP is short-lived and offline.
-func numericPSK(id string) string {
-	sum := sha256.Sum256([]byte(id))
-	return fmt.Sprintf("%08d", binary.BigEndian.Uint32(sum[:4])%pskModulus)
+// randomPSK returns a new WPA2 passphrase of exactly 8 decimal digits.
+// Digits-only because users type it on a phone keyboard while reading it off
+// the TV.
+func randomPSK() (string, error) {
+	n, err := rand.Int(rand.Reader, big.NewInt(pskModulus))
+	if err != nil {
+		return "", fmt.Errorf("generate hotspot password: %w", err)
+	}
+	return fmt.Sprintf("%08d", n), nil
 }
 
 func (b *nmBackend) run(ctx context.Context, args ...string) ([]byte, error) {
