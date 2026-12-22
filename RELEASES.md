@@ -60,6 +60,9 @@ recorded, so both must come from the same source tree.
     Repeat is turned on or it is cast again (#285).
   - Works known to be broken are skipped (#261); on-chain works carried in the
     playlist play (#262).
+  - A work that needs more memory than the FF1 has is stopped and passed over.
+    It no longer takes the network, the screen or the whole device with it
+    until someone pulls the plug (#288, #296).
 - **Contents, underneath.** The device calls neither loopback nor the LAN for a
   playlist: `playlistUrl`, `dynamicQuery` and catalog fetches go through the
   source guard, so a playlist hosted on a LAN address is refused, and
@@ -87,6 +90,10 @@ recorded, so both must come from the same source tree.
     appears once it has arrived;
   - a work that saves files, and the download on a phone;
   - a non-looping video at its end: Repeat, then casting it again;
+  - memory: Orchids #336 (the URL is in #288) at 4K portrait in a playlist, and
+    an OTA while a heavy work plays. The device stays on the network, only
+    artwork is killed (`journalctl -k`), and
+    `/sys/module/ttm/parameters/pages_limit` reads 1073741824 after a cold boot;
   - a cast by `playlistUrl`, a dynamicQuery playlist, and the default playlist
     after a reboot;
   - on the `cef-158.0.7-p1` SDK: a web work that loads media through blob URLs,
