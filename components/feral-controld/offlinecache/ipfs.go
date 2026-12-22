@@ -188,11 +188,7 @@ func (m *DeviceLocalMaterializer) Prioritize(items []dp1playlist.PlaylistItem, i
 			if listed {
 				m.Ensure(m.base, slices.Concat(items[index:], items[:index]), 0)
 			} else {
-				m.mu.Lock()
-				m.active = map[string]bool{SourceKey(selected): true}
-				m.selected = selected
-				m.mu.Unlock()
-				m.start(dp1playlist.PlaylistItem{Source: selected}, false, 0)
+				m.Ensure(m.base, []dp1playlist.PlaylistItem{{Source: loading}}, 0)
 			}
 		}
 	}
