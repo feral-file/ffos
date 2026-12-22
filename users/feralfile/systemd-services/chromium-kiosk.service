@@ -22,7 +22,10 @@ TasksMax=512
 # When memory runs out the kernel takes the artwork first (1000, set by
 # feral-display itself) and this host after all of it. The host has to survive:
 # it is what stops retrying a work that does not fit. At 500 it was killed along
-# with the artwork and started the same work again, without end (ffos#288).
+# with the artwork and started the same work again, without end (ffos#288). At
+# the default 200 it was killed when a WebGL texture hog replaced Orchids #336
+# on a 6 GiB FF1. 0 needs user@1000.service.d/20-ff1-oom.conf: a user service
+# cannot go below its manager.
 OOMScoreAdjust=0
 # The default would stop the host when the kernel kills its artwork.
 OOMPolicy=continue

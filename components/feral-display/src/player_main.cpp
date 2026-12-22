@@ -8,10 +8,10 @@
 
 int launch_sandbox(int argc, char** argv);
 // Artwork is the first thing the kernel OOM killer takes, before the playback
-// host and every daemon. Chromium lowers its own processes again (0-300), but the launcher, the
-// outer bwrap and the network broker keep 1000, and bwrap's --die-with-parent
-// takes the whole artwork with them. Best effort: artwork must still start
-// where /proc is read-only.
+// host and every daemon. Chromium lowers its own processes again (0-300), but
+// the launcher, the outer bwrap and the network broker keep 1000, and bwrap's
+// --die-with-parent takes the whole artwork with them. Best effort: artwork
+// must still start where /proc is read-only.
 static void die_first() { std::ofstream("/proc/self/oom_score_adj") << 1000; }
 __attribute__((no_stack_protector)) int main(int argc, char** argv) {
   std::string_view role = argc > 1 ? argv[1] : "";
