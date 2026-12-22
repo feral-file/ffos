@@ -707,3 +707,45 @@ func TestIPFSWorkCastAgainWhileItsReadEnds(t *testing.T) {
 		return err == nil
 	}, 5*time.Second, time.Millisecond)
 }
+
+// The work the player waits for is read even when no display request and no
+// playlist pass asked for it.
+func TestIPFSSelectedWorkIsReadWithoutADisplayRequest(t *testing.T) {
+	defer offlinecache.SetIPFSRetryDelaysForTest(time.Hour)()
+	list := ipfsList("a", "b")
+	next := ipfsList("tomorrow")[0].Source
+	for name, tc := range map[string]struct {
+		loading string
+		want    []string
+	}{
+		"a restored cast":            {list[0].Source, []string{"a", "b"}},
+		"the next day, not in items": {next, []string{"tomorrow"}},
+		"nothing is loading":         {"", nil},
+		"a work of no IPFS address":  {"https://example.org/a.png", nil},
+	} {
+		t.Run(name, func(t *testing.T) {
+			store, _ := newTestStore(t)
+			reader := &fakeIPFS{files: map[string]string{"index.html": "x"}}
+			m := newTestMaterializer(t, store, nil, offlinecache.DeviceLocalMaterializerConfig{IPFS: reader, StagingDir: t.TempDir()})
+			for range 3 { // every status poll
+				m.Prioritize(list, 0, tc.loading)
+				m.DrainForTest()
+			}
+			assert.ElementsMatch(t, tc.want, reader.fetched())
+			if tc.loading == next {
+				_, err := store.LoadItem(offlinecache.SourceKey(ipfsLocal(t, next)))
+				assert.NoError(t, err)
+			}
+		})
+	}
+	t.Run("a failed read is left to its retry", func(t *testing.T) {
+		store, _ := newTestStore(t)
+		reader := &fakeIPFS{err: ipfs.ErrStalled}
+		m := newTestMaterializer(t, store, nil, offlinecache.DeviceLocalMaterializerConfig{IPFS: reader, StagingDir: t.TempDir()})
+		for range 4 {
+			m.Prioritize(ipfsList("a"), 0, next)
+			m.DrainForTest()
+		}
+		assert.LessOrEqual(t, len(reader.fetched()), 2, "at most the read and the one retry selecting it brings forward")
+	})
+}
