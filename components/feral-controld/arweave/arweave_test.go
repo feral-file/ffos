@@ -623,5 +623,7 @@ func TestResolveVerifiedNoDataEndsTheReadWithoutCoolingAnyone(t *testing.T) {
 	_, err := r.Resolve(context.Background(), Request{TxID: id})
 	assert.ErrorIs(t, err, ErrNotFound)
 	assert.Empty(t, n2.asked, "the second node is not asked about a fact the signature already settles")
-	assert.Equal(t, 2, len(r.order()), "no node was cooled")
+	r.mu.Lock()
+	assert.Empty(t, r.cooling, "no node was cooled")
+	r.mu.Unlock()
 }
