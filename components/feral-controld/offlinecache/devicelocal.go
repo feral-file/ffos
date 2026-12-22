@@ -153,9 +153,18 @@ func (a *deviceLocalAdmission) acquire(ctx context.Context, j *deviceLocalJob, w
 			a.waitingFG++
 			counted = true
 		}
+		// A job can lose its place too (Prioritize, when the viewer selects
+		// another work): left counted, it would hold every background job back
+		// for as long as it waited.
+		if !fg && counted {
+			a.waitingFG--
+			counted = false
+			a.cond.Broadcast()
+		}
 		if (fg && a.running < a.total) ||
 			(!fg && a.running < a.background && a.waitingFG == 0 && a.first(j)) {
 			a.running++
+			j.kept.Store(fg)
 			return true
 		}
 		a.cond.Wait()
@@ -171,6 +180,14 @@ func (a *deviceLocalAdmission) first(j *deviceLocalJob) bool {
 		}
 	}
 	return true
+}
+
+// over reports whether more reads run than background work may hold: the
+// slot kept for foreground work is taken.
+func (a *deviceLocalAdmission) over() bool {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return a.running > a.background
 }
 
 func (a *deviceLocalAdmission) release() {
@@ -239,6 +256,10 @@ type DeviceLocalMaterializer struct {
 	// playing is a fingerprint of the last list and position Prioritize saw;
 	// guarded by mu.
 	playing uint64
+	// selected is the IPFS work the viewer selected, as Prioritize last saw
+	// it ("" for none): a read of it that starts later, a retry, takes the
+	// slot kept for it as well. Guarded by mu.
+	selected string
 	// addressed is AddressedSource's answers, "" for a source that is not IPFS.
 	addressedMu sync.Mutex
 	addressed   map[string]string
@@ -292,9 +313,14 @@ type deviceLocalJob struct {
 	// foreground marks the work a display request is waiting to show; admission puts
 	// it ahead of background work (deviceLocalAdmission).
 	foreground atomic.Bool
+	// kept marks a job that took its slot as foreground: a selected IPFS
+	// work the viewer has left gives the kept slot to the next selection
+	// (displace).
+	kept atomic.Bool
 	// barrier is the clear epoch when the job was created (fence only).
 	barrier uint64
-	// cancel ends an IPFS read whose playlist has gone; nil for other schemes.
+	// cancel ends an IPFS read whose playlist has gone, or that gives its
+	// slot up (displace); nil for other schemes.
 	cancel context.CancelCauseFunc
 }
 
@@ -379,7 +405,7 @@ func NewDeviceLocalMaterializer(cfg DeviceLocalMaterializerConfig) *DeviceLocalM
 		m.base = context.Background()
 	}
 	m.admission = newDeviceLocalAdmission(m.base, deviceLocalConcurrentJobs, deviceLocalBackgroundJobs)
-	m.ipfsAdmission = newDeviceLocalAdmission(m.base, ipfsConcurrentJobs, ipfsConcurrentJobs)
+	m.ipfsAdmission = newDeviceLocalAdmission(m.base, ipfsConcurrentJobs+ipfsSelectedJobs, ipfsConcurrentJobs)
 	if m.ipfs != nil {
 		// A fetch the last run did not finish is worth nothing.
 		if err := os.RemoveAll(m.staging); err != nil {
@@ -524,7 +550,7 @@ func (m *DeviceLocalMaterializer) start(item dp1playlist.PlaylistItem, foregroun
 		return job
 	}
 	job := &deviceLocalJob{done: make(chan struct{}), source: item.Source}
-	job.foreground.Store(foreground)
+	job.foreground.Store(foreground || (byAddress && item.Source == m.selected))
 	job.rank.Store(int64(rank))
 	if m.fence != nil {
 		job.barrier = m.fence.ClearBarrier()
@@ -551,7 +577,8 @@ func (m *DeviceLocalMaterializer) start(item dp1playlist.PlaylistItem, foregroun
 			}
 			// The playlist came back while this read was ending: whoever asked
 			// for the work joined this job and is owed another.
-			if errors.Is(job.err, errNoLongerPlaying) && m.wanted(key) {
+			// A read that gave its slot up queues again the same way.
+			if (errors.Is(job.err, errNoLongerPlaying) || errors.Is(job.err, errDisplaced)) && m.wanted(key) {
 				m.start(item, false, int(job.rank.Load()))
 			}
 		}()
@@ -562,6 +589,8 @@ func (m *DeviceLocalMaterializer) start(item dp1playlist.PlaylistItem, foregroun
 			return
 		}
 		defer admission.release()
+		// The selection may have moved on between the slot and here.
+		m.displace(job)
 		ctx := ctx
 		if !byAddress {
 			var cancel context.CancelFunc
@@ -573,6 +602,12 @@ func (m *DeviceLocalMaterializer) start(item dp1playlist.PlaylistItem, foregroun
 		label := truncateSourceForLog(item.Source)
 		if job.err != nil && errors.Is(context.Cause(ctx), errNoLongerPlaying) {
 			job.err = errNoLongerPlaying
+			return
+		}
+		if job.err != nil && errors.Is(context.Cause(ctx), errDisplaced) {
+			// Not a failure. What the node already holds of the work is kept.
+			m.logger.Info("device-local: read gave its slot to the work now selected", zap.String("source", label))
+			job.err = errDisplaced
 			return
 		}
 		if job.err != nil {

@@ -399,3 +399,44 @@ func TestNativeStatusReportsSkippedIndicesInItemOrder(t *testing.T) {
 		})
 	}
 }
+
+// While a selected work loads behind the one on screen, index keeps naming
+// the work on screen and LoadingSource names the selection. The selection is
+// read from its own item, not looked up by index: after a playlist update the
+// work on screen can belong to the document before it (PR #294 review F2).
+func TestNativeStatusNamesTheWorkLoadingBehindTheOneOnScreen(t *testing.T) {
+	before := json.RawMessage(`{"dpVersion":"1.0.0","id":"p","title":"t","items":[{"id":"a","source":"https://example.org/a"},{"id":"b","source":"https://example.org/b"},{"id":"c","source":"https://example.org/c"}]}`)
+	after := json.RawMessage(`{"dpVersion":"1.0.0","id":"p","title":"t","items":[{"id":"b","source":"https://example.org/b"},{"id":"c","source":"https://example.org/c"}]}`)
+	owns := true
+	occurrence := func(id, work string, index int, stage string) *playerlink.Occurrence {
+		return &playerlink.Occurrence{ID: id, Index: index, Generation: 2, Stage: stage, NavigationCommitted: stage == "presented", Context: "personal",
+			Item: json.RawMessage(`{"id":"` + work + `","source":"https://example.org/` + work + `"}`), Display: playerlink.Display{Scaling: "fit", Margin: json.RawMessage(`0`), Background: "#000000"}}
+	}
+	for _, tc := range []struct {
+		name     string
+		current  json.RawMessage
+		selected *playerlink.Occurrence
+		want     string
+	}{
+		{"a work loading behind the one on screen", before, occurrence("next", "c", 2, "loading"), "https://example.org/c"},
+		{"the list was updated under the work on screen", after, occurrence("next", "c", 1, "loading"), "https://example.org/c"},
+		{"the work on screen is the selection", before, occurrence("shown", "a", 0, "presented"), ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			snapshot := nativeSnapshot()
+			snapshot.PresentedOwnsCast = &owns
+			snapshot.Playlist, snapshot.PresentedPlaylist = tc.current, before
+			snapshot.Selected, snapshot.Presented = tc.selected, occurrence("shown", "a", 0, "presented")
+			got, err := NativePlayerStatus(snapshot)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got.LoadingSource != tc.want {
+				t.Fatalf("LoadingSource %q, want %q", got.LoadingSource, tc.want)
+			}
+			if *got.Index != 0 || len(*got.Items) != 3 {
+				t.Fatalf("index %d of %d items: they describe the work on screen", *got.Index, len(*got.Items))
+			}
+		})
+	}
+}

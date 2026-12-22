@@ -41,6 +41,16 @@ type IPFSReader interface {
 // FF1 was measured with while it played.
 const ipfsConcurrentJobs = 3
 
+// ipfsSelectedJobs is the slot kept for the work the viewer selected
+// (Prioritize). A work nobody holds keeps its slot until ipfsStall passes,
+// longer than the player waits before it moves on, so three of them would
+// otherwise keep the selected work from starting at all (feral-file#3673).
+const ipfsSelectedJobs = 1
+
+// ipfsSelectedRetryEvery is the least time between two retries of one work
+// that selecting it brings forward.
+var ipfsSelectedRetryEvery = 5 * time.Minute
+
 // ipfsFreshUntil is the expiry of a record that has none. The store and the
 // player both read a record without a date as one to replace.
 var ipfsFreshUntil = time.Date(9999, 1, 1, 0, 0, 0, 0, time.UTC)
@@ -58,6 +68,24 @@ type ipfsFailure struct {
 	// noRoom is a final failure of the playlist, not of the work: another
 	// playlist may leave room for it.
 	noRoom bool
+	// selectedAt is when selecting the work last brought its retry forward
+	// (Prioritize).
+	selectedAt time.Time
+}
+
+// errDisplaced ends a running read of a work the viewer selected and then
+// left, while its slot is the one kept for the selection.
+var errDisplaced = errors.New("device-local: another work is selected now")
+
+// displace ends job's read when it holds the kept slot and is no longer the
+// selection, so the work selected now can start (feral-file#3673). The job
+// queues again as an ordinary read. A job that is not over the ordinary
+// bound just carries on as one.
+func (m *DeviceLocalMaterializer) displace(job *deviceLocalJob) {
+	if job.cancel == nil || job.foreground.Load() || !m.ipfsAdmission.over() || !job.kept.Swap(false) {
+		return
+	}
+	job.cancel(errDisplaced)
 }
 
 // errNoLongerPlaying ends a read, queued or running, whose playlist has gone.
@@ -126,12 +154,30 @@ func (m *DeviceLocalMaterializer) deviceRead(items []dp1playlist.PlaylistItem) [
 	return out
 }
 
-// Prioritize puts waiting reads in play order from index, the work now
-// playing or about to: without it a viewer who jumps to the far end of a long
-// list would wait for everything before it.
-func (m *DeviceLocalMaterializer) Prioritize(items []dp1playlist.PlaylistItem, index int) {
+// Prioritize puts waiting reads in play order from the work the viewer
+// selected: loading, the source of the one loading behind the work on screen,
+// or the work at index, the one on screen, when loading is "". Without it a
+// viewer who jumps to the far end of a long list would wait for everything
+// before it. The selected work itself goes ahead of the rest, in the slot kept
+// for it (ipfsSelectedJobs).
+//
+// loading is a source because items can be the document of the work on
+// screen, which a playlist update may have replaced since: the selection is
+// then at another place in items, or not in it. Not in it, it still goes
+// first, and the rest stay in order from index.
+func (m *DeviceLocalMaterializer) Prioritize(items []dp1playlist.PlaylistItem, index int, loading string) {
 	if m.ipfs == nil || index < 0 || index >= len(items) {
 		return
+	}
+	selected, _ := contentpath.IPFSLocalSource(items[index].Source)
+	if loading != "" {
+		selected, _ = contentpath.IPFSLocalSource(loading)
+		for i := range items {
+			if local, ok := contentpath.IPFSLocalSource(items[i].Source); ok && local == selected {
+				index = i
+				break
+			}
+		}
 	}
 	m.mu.Lock()
 	var waiting []*deviceLocalJob
@@ -147,7 +193,7 @@ func (m *DeviceLocalMaterializer) Prioritize(items []dp1playlist.PlaylistItem, i
 	// replaced by one of the same length, or reordered, ranks afresh. Hashed
 	// only while reads wait, since this runs on every status poll.
 	h := fnv.New64a()
-	_, _ = fmt.Fprintf(h, "%d\x00", index)
+	_, _ = fmt.Fprintf(h, "%d\x00%s\x00", index, selected)
 	for i := range items {
 		_, _ = h.Write([]byte(items[i].Source))
 		_, _ = h.Write([]byte{0})
@@ -172,10 +218,24 @@ func (m *DeviceLocalMaterializer) Prioritize(items []dp1playlist.PlaylistItem, i
 	}
 	m.mu.Lock()
 	m.active = active
+	m.selected = selected
+	// A selected work that failed earlier is tried again now, not at its
+	// time, which can be half an hour away. Once per ipfsSelectedRetryEvery
+	// for a work: the player selects every work in turn as it plays, and
+	// one nobody holds must not be read again on each round.
+	if f := m.failures[SourceKey(selected)]; f != nil && selected != "" && f.retry != nil &&
+		m.now().Sub(f.selectedAt) >= ipfsSelectedRetryEvery && f.retry.Stop() {
+		f.selectedAt = m.now()
+		f.retry.Reset(0)
+	}
 	m.mu.Unlock()
 	for _, job := range waiting {
 		if rank, ok := ranks[job.source]; ok {
 			job.rank.Store(rank)
+		}
+		if contentpath.DeviceLocalSourceScheme(job.source) == contentpath.SchemeIPFS {
+			job.foreground.Store(job.source == selected)
+			m.displace(job)
 		}
 	}
 	m.dropUnwanted()

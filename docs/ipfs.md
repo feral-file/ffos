@@ -49,7 +49,8 @@ and images are there and nothing lists them. An SVG brings its folder only when 
 
 **File types.** By extension, then by the first bytes, as an IPFS gateway does it, since that is how artists saw their work served.
 
-**Order.** Three at a time, in play order from the work on screen. Jumping in a long list reorders the queue. A new playlist
+**Order.** Three at a time, in play order from the work the viewer selected: the one loading, or the one on screen when none
+is. The selected work goes first, in a fourth slot kept for it, so reads that stall cannot hold it back (feral-file#3673). When the selection moves on, a read still in that slot gives it up and queues again. A new playlist
 drops what was still queued for the old one.
 
 **When no peer delivers.** After 20 s without a byte, controld asks gateways over HTTPS: the one the playlist named, then
@@ -63,7 +64,8 @@ through the source guard, so a playlist cannot aim one at the home network.
 
 **Failure.** A read ends after 60 s without a byte; a slow one that keeps arriving does not. It is tried again after 15 s, 1 min,
 5 min, then every 30 min while the work is on the playlist, and at once when a permanent peer connects (Feral File's node, or the
-node itself coming back), at most once every 5 minutes. A work over the limits, with
+node itself coming back), at most once every 5 minutes. A work the viewer selects is also tried at once, at most once every
+5 minutes for that work. A work over the limits, with
 nothing to open, or that does not fit the store beside the rest of its playlist, is not retried. The periodic playlist refresh leaves
 failed works to this schedule; casting again starts them afresh.
 
