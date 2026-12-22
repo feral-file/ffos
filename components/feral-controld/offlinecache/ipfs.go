@@ -55,6 +55,9 @@ type ipfsFailure struct {
 	// the content itself is the problem or does not fit the store: reading it
 	// again would download it again only to refuse it again.
 	retry *time.Timer
+	// noRoom is a final failure of the playlist, not of the work: another
+	// playlist may leave room for it.
+	noRoom bool
 }
 
 // errNoLongerPlaying ends a read, queued or running, whose playlist has gone.
@@ -252,8 +255,8 @@ func (m *DeviceLocalMaterializer) retryLater(item dp1playlist.PlaylistItem, fail
 		m.failures[key] = f
 	}
 	f.stop()
-	f.retry = nil
-	if errors.Is(err, ipfs.ErrNotFound) || errors.Is(err, errNothingToOpen) || errors.Is(err, ipfs.ErrTooLarge) || errors.Is(err, errPlaylistFillsStore) {
+	f.retry, f.noRoom = nil, errors.Is(err, errPlaylistFillsStore)
+	if errors.Is(err, ipfs.ErrNotFound) || errors.Is(err, errNothingToOpen) || errors.Is(err, ipfs.ErrTooLarge) || f.noRoom {
 		return
 	}
 	delay := ipfsRetryDelays[min(f.reads, len(ipfsRetryDelays)-1)]

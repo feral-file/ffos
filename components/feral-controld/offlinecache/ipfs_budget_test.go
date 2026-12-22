@@ -1,6 +1,7 @@
 package offlinecache
 
 import (
+	"context"
 	"testing"
 	"time"
 
@@ -9,6 +10,7 @@ import (
 	"go.uber.org/zap"
 
 	"github.com/feral-file/ffos-user/components/feral-controld/ipfs"
+	"github.com/feral-file/ffos-user/components/feral-controld/wrapper"
 )
 
 // Only a failure no later read can change is final. A full store is one while
@@ -36,4 +38,26 @@ func TestIPFSFailureThatIsFinal(t *testing.T) {
 			}
 		})
 	}
+}
+
+// A work the playlist left no room for is read again when the playlist
+// changes, and not before.
+func TestIPFSNoRoomIsForgottenWithThePlaylist(t *testing.T) {
+	const origin = "https://bafybeidswufvlpcqy4yzsr5wbbvbippr4afxc2dyoo6th2istbmuuqyeye.ipfs.invalid/?"
+	a, c := dp1playlist.PlaylistItem{Source: origin + "a"}, dp1playlist.PlaylistItem{Source: origin + "c"}
+	store := NewStore(t.TempDir(), wrapper.NewOS(), wrapper.NewJSON(), zap.NewNop())
+	ctx, cancel := context.WithCancel(context.Background())
+	m := NewDeviceLocalMaterializer(DeviceLocalMaterializerConfig{Store: store, Logger: zap.NewNop(), Base: ctx})
+	defer m.DrainForTest()
+	defer cancel()
+	m.protected = map[string]bool{SourceKey(a.Source): true, SourceKey(c.Source): true}
+	m.retryLater(c, &deviceLocalJob{err: errPlaylistFillsStore})
+	m.failures[SourceKey(a.Source)] = &ipfsFailure{} // so nothing but c could be read
+	m.Ensure(ctx, []dp1playlist.PlaylistItem{a, c}, 0)
+	assert.True(t, m.failed(c.Source))
+	m.Ensure(ctx, []dp1playlist.PlaylistItem{c}, 0)
+	m.mu.Lock()
+	f := m.failures[SourceKey(c.Source)]
+	m.mu.Unlock()
+	assert.True(t, f == nil || !f.noRoom)
 }

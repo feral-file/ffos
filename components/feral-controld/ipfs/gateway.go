@@ -57,7 +57,9 @@ func (r *Reader) fetchByGateway(ctx context.Context, ref contentpath.IPFSRef, ga
 			{target + "?format=car&dag-scope=entity", r.limits.MaxFileBytes},
 			{ref.CID + "?format=car&dag-scope=all", r.limits.MaxTreeBytes},
 		} {
-			if r.load(ctx, origin+"/ipfs/"+ask.query, ask.limit, dir) != nil {
+			if err := r.load(ctx, origin+"/ipfs/"+ask.query, ask.limit, dir); errors.Is(err, ErrDiskFull) {
+				return nil, err // no gateway can help; the caller can make room
+			} else if err != nil {
 				break
 			}
 			// What was asked for is in the node now, so a stall means the work
@@ -95,6 +97,7 @@ func (r *Reader) load(ctx context.Context, from string, limit int64, dir string)
 	body := &io.LimitedReader{R: &progressReader{r: resp.Body, w: w}, N: limit + limit/16}
 	pr, pw := io.Pipe()
 	form := multipart.NewWriter(pw)
+	copied := make(chan error, 1)
 	go func() {
 		part, err := form.CreateFormFile("file", "work.car")
 		if err == nil {
@@ -108,8 +111,8 @@ func (r *Reader) load(ctx context.Context, from string, limit int64, dir string)
 			err = form.Close()
 		}
 		pw.CloseWithError(err)
+		copied <- err
 	}()
-	defer pr.Close() //nolint:errcheck // ends the copy above if the node stopped reading
 
 	q := url.Values{"pin-roots": {"false"}, "fast-provide-root": {"false"}, "silent": {"true"}}
 	post, err := http.NewRequestWithContext(ctx, http.MethodPost, apiBase+"dag/import?"+q.Encode(), pr)
@@ -118,6 +121,13 @@ func (r *Reader) load(ctx context.Context, from string, limit int64, dir string)
 	}
 	post.Header.Set("Content-Type", form.FormDataContentType())
 	done, err := r.client.Do(post)
+	_ = pr.Close() // ends the copy above if the node stopped reading
+	if cerr := <-copied; errors.Is(cerr, ErrDiskFull) {
+		if err == nil {
+			_ = done.Body.Close()
+		}
+		return cerr
+	}
 	if err != nil {
 		return fmt.Errorf("ipfs: giving the node the blocks: %w", err)
 	}

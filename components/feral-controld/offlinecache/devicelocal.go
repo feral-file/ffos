@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"net/url"
 	"os"
 	"path"
@@ -410,9 +411,9 @@ func (m *DeviceLocalMaterializer) Ensure(ctx context.Context, items []dp1playlis
 	gateways := map[string]string{}
 	named := items
 	items = m.deviceRead(items)
-	for i := range items {
-		if g := contentpath.IPFSGateway(named[i].Source); g != "" && items[i].Source != named[i].Source {
-			gateways[SourceKey(items[i].Source)] = g
+	for i, item := range items { // the same length and order as named
+		if g := contentpath.IPFSGateway(named[i].Source); g != "" && item.Source != named[i].Source { //nolint:gosec // G602: see above
+			gateways[SourceKey(item.Source)] = g
 		}
 	}
 	for _, item := range items {
@@ -421,6 +422,9 @@ func (m *DeviceLocalMaterializer) Ensure(ctx context.Context, items []dp1playlis
 		}
 	}
 	m.mu.Lock()
+	if !maps.Equal(m.protected, protected) {
+		maps.DeleteFunc(m.failures, func(_ string, f *ipfsFailure) bool { return f.noRoom })
+	}
 	m.protected = protected
 	m.gateways = gateways
 	m.mu.Unlock()

@@ -115,3 +115,21 @@ func TestGatewaysAreAskedWhenNoPeerDelivers(t *testing.T) {
 		})
 	}
 }
+
+// A full disk is the caller's to solve, not a reason to ask the next gateway.
+func TestGatewayImportReportsAFullDisk(t *testing.T) {
+	n := &lonely{node: node{files: page}}
+	r := testReader(t, n, Limits{MaxFileBytes: 1 << 30, MaxTreeBytes: 1 << 30, MinFreeBytes: 100, Stall: time.Second, PeerWait: 50 * time.Millisecond})
+	r.free = func(string) (int64, error) { return 10, nil }
+	asked := 0
+	r.UseGateways(web(func(*http.Request) (int, string, string) {
+		asked++
+		return 200, "application/vnd.ipld.car", strings.Repeat("x", spaceCheckBytes+1<<20)
+	}), []string{"https://one.example", "https://two.example"})
+	ref, _ := contentpath.ParseIPFS("ipfs://" + root + "/art/clip.mp4")
+	_, err := r.Fetch(t.Context(), ref, "", t.TempDir())
+	var full *DiskFullError
+	require.ErrorAs(t, err, &full)
+	assert.Positive(t, full.Need)
+	assert.Equal(t, 1, asked)
+}
