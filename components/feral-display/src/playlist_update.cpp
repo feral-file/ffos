@@ -22,9 +22,13 @@ int match_slot(const Json& old_items, int old_index, const Json& items, bool sou
   return -1;
 }
 
+int moved_slot(const Json& old, int index, const Json& items) {
+  const int same = match_slot(old, index, items);
+  return same < 0 ? match_slot(old, index, items, false) : same;
+}
+
 const Json& refreshed_slot(const Json& old, int index, const Json& items) {
-  int mapped = match_slot(old, index, items);
-  if (mapped < 0) mapped = match_slot(old, index, items, false);
+  const int mapped = moved_slot(old, index, items);
   return mapped < 0 ? old[index] : items[mapped];
 }
 }
@@ -153,7 +157,9 @@ Json Playback::update_playlist(const Json& p,const Json& plan) {
     // its automatically retired slot when a refresh advances activation.
     else if(timed_owner)next["stopped"]=false;
   }
+  const int wanted=wanted_&&!defer?moved_slot(old_items,*wanted_,items):-1;
   persist(std::move(next));
+  if(!defer)wanted_=wanted<0?std::nullopt:std::optional<int>(wanted);
   // Identical refreshes cancel a deferred update without remounting, changing
   // mode/order or invalidating current trust bindings.
   if(!unchanged||plan_changed){
@@ -208,6 +214,10 @@ bool Playback::apply_pending_update(std::optional<int> requested_slot){
   }
   if (!next.value("cohortPlan", Json(nullptr)).is_null()) next["cohortPlan"]["started"] = true;
   update_order(next,index);if(items.empty())next["stopped"]=true;
-  persist(std::move(next));++generation_;select();return true;
+  const int wanted=wanted_?moved_slot(doc(state_["playlist"])["items"],*wanted_,items):-1;
+  persist(std::move(next));++generation_;
+  wanted_=wanted<0?std::nullopt:std::optional<int>(wanted);
+  if(requested_slot)choose();else select();
+  return true;
 }
 }

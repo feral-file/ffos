@@ -213,6 +213,17 @@ class Playback {
   // to play: these are worth another try once it does. By the source they load
   // from, because a refresh moves and removes items.
   std::set<std::string> unarrived_works_;
+  // The work the viewer asked for (a selection, or the opening work of a cast)
+  // until its copy is there. Another work may play meanwhile, and take the
+  // slot for good when it never ends or repeats, so the order alone would not
+  // come back to it. Works reached by automatic advancing are not remembered.
+  std::optional<int> wanted_;
+  // The work on screen reached its end after another one was selected.
+  bool outgoing_ended_ = false;
+  // select() for a work the viewer asked for.
+  void choose();
+  // Selects the wanted work once its copy is there.
+  bool select_wanted();
   // Selects the next item that can load now. wrap ignores "loop: none".
   bool select_ready(bool wrap = false);
   bool clock_started_ = false;

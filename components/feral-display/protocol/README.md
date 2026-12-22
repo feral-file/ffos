@@ -514,7 +514,10 @@ occurrence before the renderer starts.
 (`https://<cid>.ipfs.invalid/…`, `docs/ipfs.md`). Only controld sets it. The
 player loads the work from there and nowhere else, and keeps reporting the
 item's own `source`. While the store does not hold the copy yet the occurrence
-stays `loading`, and after 15 seconds a later item that is ready is selected.
+stays `loading`, for as long as it takes while a work of the same cast is on
+screen. After 15 seconds another item that is ready is selected. An item that
+was asked for by `playback.select` or `playback.replace` is selected again when
+its copy lands.
 
 `playback.replace` accepts `playlistUrl`, `index`, `boot` and
 `onlyIfNoPlaylist`. Boot intent and current cast commit atomically. Conditional

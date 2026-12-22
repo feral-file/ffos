@@ -59,8 +59,12 @@ node itself coming back), at most once every 5 minutes. A work over the limits, 
 **Keeping.** Records do not expire: the bytes cannot change, and reading them again could fail once the holders are gone. Space is
 reclaimed by least recent play.
 
-**On screen while waiting.** The current art stays, uncovered. After 15 s the player goes to the next work that is ready, and comes
-back on the next round. If nothing at all is ready for five minutes it says so, and starts the work when it arrives.
+**On screen while waiting.** The current art stays, uncovered, and after 15 s the player goes to the next work that is ready.
+A work the order reached by itself gets its turn on the next round. A work the viewer asked for, by selecting it or as the
+opening work of a cast, is shown as soon as its copy lands, unless the viewer has since selected, cast or stopped something, or
+set Repeat one on another work. This choice is not saved across a player restart. If the only ready work is the one on screen it
+keeps the screen for as long as the wait takes, and a video that ends plays again unless Repeat is off. Only when nothing of the
+cast can play for five minutes does the screen say so; the first work to arrive then starts.
 
 **Network while playing.** On, so a page can load a library from a CDN. `onchfs://` works still run with none.
 
