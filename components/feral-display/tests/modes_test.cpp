@@ -243,6 +243,18 @@ int main(){
     check(p.desired()->id==last&&seeks.size()==1&&seeks.back()==std::pair{last,0.0},
       "A final work whose EOF is still queued when Repeat is enabled plays again");
    }
+   // Works after it that cannot play do not make it any less the last one.
+   auto blocked_tail=two_videos;blocked_tail["items"].push_back(blocked_tail["items"][0]);
+   blocked_tail["items"][2]["id"]="tail";blocked_tail["items"][2]["source"]="https://example.org/tail.mp4";
+   p.command("playback.mode",{{"loop","none"}});
+   p.command("playback.replace",{{"playlist",blocked_tail},{"index",1}});
+   p.command("brokenSources.set",{{"sources",{"https://example.org/tail.mp4"}}});
+   auto middle=show();seeks.clear();
+   p.ended(middle);p.command("playback.pause",{{"paused",true}});
+   p.command("playback.mode",{{"loop","playlist"}});p.command("playback.pause",{{"paused",false}});
+   p.tick(20250,20250);
+   check(p.desired()->id==middle&&seeks.size()==1,"The last playable work plays again though broken ones follow it");
+   p.command("brokenSources.set",{{"sources",ff::Json::array()}});
    // A queued EOF that Repeat off would not have held still advances, whatever
    // happens around it.
    p.command("playback.mode",{{"loop","none"}});

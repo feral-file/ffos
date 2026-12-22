@@ -1329,11 +1329,20 @@ Json Playback::dispatch(std::string_view method, const Json& p) {
   } else throw Error("unknown_method", "Method is not supported by this runtime");
   const bool was_paused = state_["paused"].get<bool>();
   const std::string previous_loop = state_["loop"].get<std::string>();
-  // A queued EOF is settled by the mode it happened under: the final work of
-  // Repeat off is held, so enabling Repeat replays it instead of moving on.
-  // The next tick would do this, but never while paused.
+  // A queued EOF is settled by the mode it happened under: Repeat off holds a
+  // work that no playable one follows, so enabling Repeat replays it instead of
+  // moving on. The next tick would do this, but never while paused.
+  const auto last_playable = [&] {
+    const auto& items = doc(state_["playlist"])["items"];
+    const auto order = play_order(state_);
+    const bool passing = passes_broken(items, state_);
+    const auto at = std::find(order.begin(), order.end(), selected_->index);
+    return at != order.end() && std::none_of(at + 1, order.end(), [&](int i) {
+      return allowed(items[i], state_) && !(passing && broken(items[i]));
+    });
+  };
   if (method == "playback.mode" && p.contains("loop") && eos_pending_ && previous_loop == "none" && selected_ && showing(selected_->index) &&
-      play_order(state_).back() == selected_->index) {
+      last_playable()) {
     eos_pending_ = false;
     eos_held_ = true;
   }
