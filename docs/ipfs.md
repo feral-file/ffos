@@ -49,7 +49,8 @@ and images are there and nothing lists them. An SVG brings its folder only when 
 
 **File types.** By extension, then by the first bytes, as an IPFS gateway does it, since that is how artists saw their work served.
 
-**Order.** Three at a time, in play order from the work on screen. Jumping in a long list reorders the queue. A new playlist
+**Order.** Three at a time, in play order from the work the viewer selected: the one loading, or the one on screen when none
+is. The selected work goes first, in a fourth slot kept for it, so reads that stall cannot hold it back (feral-file#3673). A new playlist
 drops what was still queued for the old one.
 
 **Failure.** A read ends after 60 s without a byte; a slow one that keeps arriving does not. It is tried again after 15 s, 1 min,

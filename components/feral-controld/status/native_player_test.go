@@ -399,3 +399,45 @@ func TestNativeStatusReportsSkippedIndicesInItemOrder(t *testing.T) {
 		})
 	}
 }
+
+// While a selected work loads behind the one on screen, index keeps naming
+// the work on screen and LoadingIndex names the selection, in play order.
+func TestNativeStatusNamesTheWorkLoadingBehindTheOneOnScreen(t *testing.T) {
+	document := json.RawMessage(`{"dpVersion":"1.0.0","id":"p","title":"t","items":[{"id":"a","source":"https://example.org/a"},{"id":"b","source":"https://example.org/b"},{"id":"c","source":"https://example.org/c"}]}`)
+	owns, foreign := true, false
+	occurrence := func(id string, index int, stage string) *playerlink.Occurrence {
+		return &playerlink.Occurrence{ID: id, Index: index, Generation: 2, Stage: stage, NavigationCommitted: stage == "presented", Context: "personal",
+			Item: json.RawMessage(`{"id":"a","source":"https://example.org/a"}`), Display: playerlink.Display{Scaling: "fit", Margin: json.RawMessage(`0`), Background: "#000000"}}
+	}
+	at := func(n int) *int { return &n }
+	for _, tc := range []struct {
+		name     string
+		selected *playerlink.Occurrence
+		shuffle  bool
+		owns     *bool
+		want     *int
+	}{
+		{"a work loading behind the one on screen", occurrence("next", 2, "loading"), false, &owns, at(2)},
+		{"counted in play order while shuffled", occurrence("next", 2, "loading"), true, &owns, at(0)},
+		{"the work on screen is the selection", occurrence("shown", 0, "presented"), false, &owns, nil},
+		{"the work on screen is from an older cast", occurrence("next", 2, "loading"), false, &foreign, nil},
+		{"a selection outside the list", occurrence("next", 9, "loading"), false, &owns, nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			snapshot := nativeSnapshot()
+			snapshot.Shuffle, snapshot.Order, snapshot.PresentedOwnsCast = tc.shuffle, []int{2, 0, 1}, tc.owns
+			snapshot.Playlist, snapshot.PresentedPlaylist = document, document
+			snapshot.Selected, snapshot.Presented = tc.selected, occurrence("shown", 0, "presented")
+			got, err := NativePlayerStatus(snapshot)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if (got.LoadingIndex == nil) != (tc.want == nil) || (tc.want != nil && *got.LoadingIndex != *tc.want) {
+				t.Fatalf("LoadingIndex %v, want %v", got.LoadingIndex, tc.want)
+			}
+			if wantIndex := map[bool]int{false: 0, true: 1}[tc.shuffle && tc.owns == &owns]; *got.Index != wantIndex {
+				t.Fatalf("index %d, want %d: it names the work on screen", *got.Index, wantIndex)
+			}
+		})
+	}
+}

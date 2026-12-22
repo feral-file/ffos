@@ -152,6 +152,14 @@ func (a *deviceLocalAdmission) acquire(ctx context.Context, j *deviceLocalJob, w
 			a.waitingFG++
 			counted = true
 		}
+		// A job can lose its place too (Prioritize, when the viewer selects
+		// another work): left counted, it would hold every background job back
+		// for as long as it waited.
+		if !fg && counted {
+			a.waitingFG--
+			counted = false
+			a.cond.Broadcast()
+		}
 		if (fg && a.running < a.total) ||
 			(!fg && a.running < a.background && a.waitingFG == 0 && a.first(j)) {
 			a.running++
@@ -235,6 +243,10 @@ type DeviceLocalMaterializer struct {
 	// playing is a fingerprint of the last list and position Prioritize saw;
 	// guarded by mu.
 	playing uint64
+	// selected is the IPFS work the viewer selected, as Prioritize last saw
+	// it ("" for none): a read of it that starts later, a retry, takes the
+	// slot kept for it as well. Guarded by mu.
+	selected string
 	// addressed is AddressedSource's answers, "" for a source that is not IPFS.
 	addressedMu sync.Mutex
 	addressed   map[string]string
@@ -369,7 +381,7 @@ func NewDeviceLocalMaterializer(cfg DeviceLocalMaterializerConfig) *DeviceLocalM
 		m.base = context.Background()
 	}
 	m.admission = newDeviceLocalAdmission(m.base, deviceLocalConcurrentJobs, deviceLocalBackgroundJobs)
-	m.ipfsAdmission = newDeviceLocalAdmission(m.base, ipfsConcurrentJobs, ipfsConcurrentJobs)
+	m.ipfsAdmission = newDeviceLocalAdmission(m.base, ipfsConcurrentJobs+ipfsSelectedJobs, ipfsConcurrentJobs)
 	if m.ipfs != nil {
 		// A fetch the last run did not finish is worth nothing.
 		if err := os.RemoveAll(m.staging); err != nil {
@@ -500,7 +512,7 @@ func (m *DeviceLocalMaterializer) start(item dp1playlist.PlaylistItem, foregroun
 		return job
 	}
 	job := &deviceLocalJob{done: make(chan struct{}), source: item.Source}
-	job.foreground.Store(foreground)
+	job.foreground.Store(foreground || (byAddress && item.Source == m.selected))
 	job.rank.Store(int64(rank))
 	if m.fence != nil {
 		job.barrier = m.fence.ClearBarrier()

@@ -178,6 +178,53 @@ func TestIPFSWorksAreFetchedInPlayOrder(t *testing.T) {
 	close(reader.gate)
 }
 
+// Three reads that never finish hold every ordinary slot. The work the viewer
+// selects still starts, in the slot kept for it (feral-file#3673).
+func TestIPFSSelectedWorkStartsBehindStalledReads(t *testing.T) {
+	store, _ := newTestStore(t)
+	reader := &fakeIPFS{files: map[string]string{"index.html": "x"}, gate: make(chan struct{})}
+	m := newTestMaterializer(t, store, nil, offlinecache.DeviceLocalMaterializerConfig{IPFS: reader, StagingDir: t.TempDir()})
+	var items []dp1playlist.PlaylistItem
+	for _, q := range []string{"a", "b", "c", "d", "e", "f"} {
+		items = append(items, dp1playlist.PlaylistItem{Source: "ipfs://" + ipfsCID + "/?" + q})
+	}
+	m.Ensure(t.Context(), items, 0)
+	require.Eventually(t, func() bool { return len(reader.fetched()) == 3 }, 5*time.Second, 5*time.Millisecond)
+
+	m.Prioritize(items, 4) // the viewer jumped to e; a, b and c are stalled
+	require.Eventually(t, func() bool { return len(reader.fetched()) == 4 }, 5*time.Second, 5*time.Millisecond)
+	assert.Equal(t, "e", reader.fetched()[3])
+	close(reader.gate)
+}
+
+// A selected work that was still waiting when the viewer moved on gives its
+// place up: left counted as waiting, it would hold the ordinary reads back.
+func TestIPFSSelectionThatMovesOnFreesTheQueue(t *testing.T) {
+	store, _ := newTestStore(t)
+	reader := &fakeIPFS{files: map[string]string{"index.html": "x"}, gate: make(chan struct{})}
+	m := newTestMaterializer(t, store, nil, offlinecache.DeviceLocalMaterializerConfig{IPFS: reader, StagingDir: t.TempDir()})
+	var items []dp1playlist.PlaylistItem
+	for _, q := range []string{"a", "b", "c", "d", "e", "f", "g"} {
+		items = append(items, dp1playlist.PlaylistItem{Source: "ipfs://" + ipfsCID + "/?" + q})
+	}
+	m.Ensure(t.Context(), items, 0)
+	require.Eventually(t, func() bool { return len(reader.fetched()) == 3 }, 5*time.Second, 5*time.Millisecond)
+	m.Prioritize(items, 4) // e takes the kept slot
+	require.Eventually(t, func() bool { return len(reader.fetched()) == 4 }, 5*time.Second, 5*time.Millisecond)
+	m.Prioritize(items, 5) // f is selected and has to wait: every slot is busy
+	time.Sleep(50 * time.Millisecond)
+	require.Len(t, reader.fetched(), 4)
+	m.Prioritize(items, 0) // back to a, which is being read
+
+	// Two reads end: fewer than three are busy, so the next in play order
+	// from a goes, which is d.
+	reader.gate <- struct{}{}
+	reader.gate <- struct{}{}
+	require.Eventually(t, func() bool { return len(reader.fetched()) >= 5 }, 5*time.Second, 5*time.Millisecond)
+	assert.Equal(t, "d", reader.fetched()[4])
+	close(reader.gate)
+}
+
 // A list replaced by one of the same length, at the same position, ranks the
 // waiting reads again.
 func TestIPFSPriorityFollowsAReplacedList(t *testing.T) {

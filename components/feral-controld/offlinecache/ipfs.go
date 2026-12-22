@@ -40,6 +40,12 @@ type IPFSReader interface {
 // FF1 was measured with while it played.
 const ipfsConcurrentJobs = 3
 
+// ipfsSelectedJobs is the slot kept for the work the viewer selected
+// (Prioritize). A work nobody holds keeps its slot until ipfsStall passes,
+// longer than the player waits before it moves on, so three of them would
+// otherwise keep the selected work from starting at all (feral-file#3673).
+const ipfsSelectedJobs = 1
+
 // ipfsFreshUntil is the expiry of a record that has none. The store and the
 // player both read a record without a date as one to replace.
 var ipfsFreshUntil = time.Date(9999, 1, 1, 0, 0, 0, 0, time.UTC)
@@ -113,9 +119,11 @@ func (m *DeviceLocalMaterializer) deviceRead(items []dp1playlist.PlaylistItem) [
 	return out
 }
 
-// Prioritize puts waiting reads in play order from index, the work now
-// playing or about to: without it a viewer who jumps to the far end of a long
-// list would wait for everything before it.
+// Prioritize puts waiting reads in play order from index, the work the viewer
+// selected: the one loading, or the one playing when none is. Without it a
+// viewer who jumps to the far end of a long list would wait for everything
+// before it. The selected work itself goes ahead of the rest, in the slot kept
+// for it (ipfsSelectedJobs).
 func (m *DeviceLocalMaterializer) Prioritize(items []dp1playlist.PlaylistItem, index int) {
 	if m.ipfs == nil || index < 0 || index >= len(items) {
 		return
@@ -157,12 +165,17 @@ func (m *DeviceLocalMaterializer) Prioritize(items []dp1playlist.PlaylistItem, i
 			active[SourceKey(local)] = true
 		}
 	}
+	selected, _ := contentpath.IPFSLocalSource(items[index].Source)
 	m.mu.Lock()
 	m.active = active
+	m.selected = selected
 	m.mu.Unlock()
 	for _, job := range waiting {
 		if rank, ok := ranks[job.source]; ok {
 			job.rank.Store(rank)
+		}
+		if contentpath.DeviceLocalSourceScheme(job.source) == contentpath.SchemeIPFS {
+			job.foreground.Store(job.source == selected)
 		}
 	}
 	m.ipfsAdmission.wake()
