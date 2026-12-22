@@ -361,8 +361,8 @@ type DeviceLocalMaterializerConfig struct {
 	Store Store
 	// Onchfs reads onchfs trees; Web3 reads contract calls. A nil resolver
 	// leaves that scheme's works unplayable.
-	Onchfs OnchfsTreeResolver
-	Web3   Web3CallResolver
+	Onchfs  OnchfsTreeResolver
+	Web3    Web3CallResolver
 	Arweave ArweaveTxResolver
 	// IPFS reads works by content address into StagingDir, which is emptied
 	// when the materializer is built and must be on the store's volume.

@@ -1,8 +1,7 @@
 # `ar://` — prototype (feral-file#3599)
 
-Status: **experiment, working, not proposed for merge.** Built 2026-12-16 on a
-local branch cut from `origin/develop` (`94a05427`); not pushed, no PR (owner:
-"try implementing a client for ar://"). It is the third device-local scheme
+Status: **a draft PR (ffos#279) for feral-file#3661; not run on a device.**
+Prototyped 2026-12-16 ("try implementing a client for ar://"). It is the third device-local scheme
 after onchfs (ffos-user#427) and web3 (ffos-user#481), and follows the same
 seam (`contentpath/devicelocal.go`, five places).
 
@@ -170,9 +169,12 @@ follow redirects and does not use that path.
 | `3ilsIn_E…` | 4,445,204 B, 17 chunks | 46.3 s | 14.0 s | 9.9 s |
 | `GU9GX_vc…` (bundled item) | n/a | `ErrNotFound` (0.7 s) | `ErrNotFound` | `ErrNotFound` |
 
-Time is dominated by one round trip per chunk, fetched **sequentially**
-(~1–3 s each; arweave.net up to 12 s). A bounded parallel prefetch would cut it
-by the parallelism; not built.
+The table above was measured with chunks fetched **one at a time** (~1–3 s
+each; arweave.net up to 12 s). The reader now asks for the chunks in parallel
+(`chunkParallelism`, `prefetchChunks`), so a 16 MiB work costs about
+64 / parallelism round trips instead of 64; this was **not re-measured** on a
+live node. The shared device-local job limit is 2 minutes
+(`deviceLocalJobTimeout`).
 
 **Cost of verification itself**, Apple M2 Pro (`go test -bench . ./arweave`):
 header (SHA-256 + deep hash + RSA-4096 verify) 178 µs; one 256 KiB chunk
@@ -289,8 +291,7 @@ node/`arweave-js` source were **not** read.
 
 ## 6. Not done / unknown
 
-- Chunks are fetched sequentially. Parallel prefetch is the obvious change if
-  this ships; the proof checks do not depend on order.
+- Chunk parallelism (6 in flight) is a guess, not a measurement on an FF1.
 - No live lying gateway was found; wrong-bytes detection is proven with
   tampered real fixtures only.
 - Inclusion of a data item in a mined bundle is not proven (§1.1).

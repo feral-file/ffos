@@ -174,10 +174,12 @@ func TestResolveRealTwoChunkTransaction(t *testing.T) {
 	w, err := resolverOf(n).Resolve(context.Background(), Request{TxID: midTx})
 	require.NoError(t, err)
 	assert.Len(t, w.Body, 458687)
-	// Header, offset, then exactly the two chunks, in order.
+	// Header, offset, then exactly the two chunks, each asked for once (the
+	// chunks are read in parallel, so their order is not fixed).
 	start := n.offset[midTx][0] - n.offset[midTx][1] + 1
-	assert.Equal(t, []string{"tx/" + midTx, "offset/" + midTx,
-		"chunk/" + strconv.FormatInt(start, 10), "chunk/" + strconv.FormatInt(start+262144, 10)}, n.asked)
+	assert.Equal(t, []string{"tx/" + midTx, "offset/" + midTx}, n.asked[:2])
+	assert.ElementsMatch(t, []string{
+		"chunk/" + strconv.FormatInt(start, 10), "chunk/" + strconv.FormatInt(start+262144, 10)}, n.asked[2:])
 }
 
 // A real transaction whose PSS salt is not the hash length: pinning the salt
@@ -561,4 +563,65 @@ func BenchmarkVerifyChunk256KiB(b *testing.B) {
 			b.Fatal(err)
 		}
 	}
+}
+
+// A transaction this package signs and builds a chunk tree for, so chunk
+// counts and sizes the two recorded transactions do not have are read too.
+func TestResolveReadsManyChunksInParallelAndTilesThem(t *testing.T) {
+	for name, sizes := range map[string][]int{
+		"chunks smaller than the step: the rest are asked for alone": {100, 200, 300},
+		"chunks on the step":  {maxChunkBytes, maxChunkBytes, 1000},
+		"chunks off the step": {200000, 262144, 262144, 50},
+	} {
+		var chunks [][]byte
+		var total int64
+		for i, sz := range sizes {
+			chunks = append(chunks, bytes.Repeat([]byte{byte(i + 1)}, sz))
+			total += int64(sz)
+		}
+		root, paths := buildTree(chunks)
+		id, hdr := synthetic{size: total, root: root}.sign(t)
+		n := syntheticNode(id, hdr)
+		end := total + 5000
+		n.offset[id] = [2]int64{end, total}
+		start := end - total + 1
+		var cur int64
+		var want []byte
+		for i, c := range chunks {
+			n.chunks[start+cur] = [2][]byte{paths[i], c}
+			cur += int64(len(c))
+			want = append(want, c...)
+		}
+		// A node answers for an offset inside a chunk with the chunk that
+		// holds it, as a real one does.
+		var all []int64
+		for off := range n.chunks {
+			all = append(all, off)
+		}
+		for off := int64(0); off < total; off += maxChunkBytes {
+			at, base := start, start
+			for _, c := range all {
+				if c <= start+off && c >= base {
+					base, at = c, c
+				}
+			}
+			if _, ok := n.chunks[start+off]; !ok {
+				n.chunks[start+off] = n.chunks[at]
+			}
+		}
+		work, err := resolverOf(n).Resolve(context.Background(), Request{TxID: id})
+		require.NoError(t, err, name)
+		assert.Equal(t, want, work.Body, name)
+	}
+}
+
+func TestResolveVerifiedNoDataEndsTheReadWithoutCoolingAnyone(t *testing.T) {
+	id, hdr := synthetic{size: 0}.sign(t)
+	n1, n2 := syntheticNode(id, hdr), syntheticNode(id, hdr)
+	n1.name, n2.name = "n1", "n2"
+	r := resolverOf(n1, n2)
+	_, err := r.Resolve(context.Background(), Request{TxID: id})
+	assert.ErrorIs(t, err, ErrNotFound)
+	assert.Empty(t, n2.asked, "the second node is not asked about a fact the signature already settles")
+	assert.Equal(t, 2, len(r.order()), "no node was cooled")
 }

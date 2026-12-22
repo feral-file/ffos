@@ -265,15 +265,30 @@ func noteInt(note []byte) (int64, bool) {
 // want is the byte offset the reader needs next; the proof must start
 // exactly there so chunks tile the data with no gap and no overlap.
 func VerifyChunk(h *Header, want int64, dataPath, chunk []byte) (Proof, error) {
-	if len(chunk) == 0 || len(chunk) > maxChunkBytes {
-		return Proof{}, fmt.Errorf("%w: chunk of %d bytes", ErrBadProof, len(chunk))
-	}
-	p, err := ValidatePath(h.DataRoot, want, h.DataSize, dataPath)
+	p, err := VerifyChunkContaining(h, want, dataPath, chunk)
 	if err != nil {
 		return Proof{}, err
 	}
 	if p.Left != want {
 		return Proof{}, fmt.Errorf("%w: chunk starts at %d, wanted %d", ErrBadProof, p.Left, want)
+	}
+	return p, nil
+}
+
+// VerifyChunkContaining checks one chunk answer against the data root for the
+// chunk that holds byte offset at, wherever that chunk starts. The proof
+// still binds the bytes to the root and to a range that contains at; whether
+// the chunks read this way tile the data is the caller's to check.
+func VerifyChunkContaining(h *Header, at int64, dataPath, chunk []byte) (Proof, error) {
+	if len(chunk) == 0 || len(chunk) > maxChunkBytes {
+		return Proof{}, fmt.Errorf("%w: chunk of %d bytes", ErrBadProof, len(chunk))
+	}
+	p, err := ValidatePath(h.DataRoot, at, h.DataSize, dataPath)
+	if err != nil {
+		return Proof{}, err
+	}
+	if at < p.Left || at >= p.Right {
+		return Proof{}, fmt.Errorf("%w: proof covers [%d,%d), not offset %d", ErrBadProof, p.Left, p.Right, at)
 	}
 	if int64(len(chunk)) != p.Right-p.Left {
 		return Proof{}, fmt.Errorf("%w: chunk is %d bytes, proof says %d", ErrBadProof, len(chunk), p.Right-p.Left)

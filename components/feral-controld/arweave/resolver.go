@@ -119,6 +119,10 @@ func (r *Resolver) Resolve(ctx context.Context, req Request) (*Work, error) {
 		case errors.Is(err, ErrTooLarge), errors.Is(err, ErrUnsupported):
 			// A fact about the (verified) header, true on every node.
 			return nil, err
+		case errors.Is(err, ErrNotFound) && !errors.Is(err, errMissing):
+			// A signed, verified "no data": true on every node, and the node
+			// that said so did nothing wrong, so it is not cooled.
+			return nil, err
 		case errors.Is(err, errMissing):
 			notFound++
 		case errors.Is(err, ErrBadProof):
@@ -211,18 +215,94 @@ func (r *Resolver) readFrom(ctx context.Context, n Node, req Request) (*Work, er
 		return nil, fmt.Errorf("%w: offset says %d bytes, the signed header %d", ErrBadProof, size, h.DataSize)
 	}
 	start := end - size + 1
+	// One round trip per chunk is the cost of a read (docs/arweave.md), so
+	// the chunks are asked for in parallel at every maxChunkBytes step: a node
+	// answers with the chunk that holds the offset, and each answer is proven
+	// on its own against the signed data root. The loop below then walks the
+	// data from byte 0 and takes only a chunk that starts exactly where the
+	// last one ended, so what is kept still tiles the data with no gap and no
+	// overlap; a chunk the parallel pass did not land on is asked for alone.
+	prefetched, err := r.prefetchChunks(ctx, n, h, start)
+	if err != nil {
+		return nil, err
+	}
 	body := make([]byte, 0, h.DataSize)
 	for cur := int64(0); cur < h.DataSize; {
-		path, chunk, err := n.Chunk(ctx, start+cur)
-		if err != nil {
-			return nil, fmt.Errorf("chunk at %d: %w", cur, err)
+		c, ok := prefetched[cur]
+		if !ok {
+			path, chunk, err := n.Chunk(ctx, start+cur)
+			if err != nil {
+				return nil, fmt.Errorf("chunk at %d: %w", cur, err)
+			}
+			p, err := VerifyChunk(h, cur, path, chunk)
+			if err != nil {
+				return nil, fmt.Errorf("chunk at %d: %w", cur, err)
+			}
+			c = verifiedChunk{data: chunk, right: p.Right}
 		}
-		p, err := VerifyChunk(h, cur, path, chunk)
-		if err != nil {
-			return nil, fmt.Errorf("chunk at %d: %w", cur, err)
-		}
-		body = append(body, chunk...)
-		cur = p.Right
+		body = append(body, c.data...)
+		cur = c.right
 	}
 	return &Work{TxID: req.TxID, Body: body, ContentType: ContentTypeFromTags(h.Tags), ReadFrom: n.Endpoint()}, nil
+}
+
+// chunkParallelism bounds the chunk requests in flight to one node.
+const chunkParallelism = 6
+
+type verifiedChunk struct {
+	data  []byte
+	right int64
+}
+
+// prefetchChunks asks one node for the chunk holding every maxChunkBytes-th
+// offset of the data, chunkParallelism at a time, and returns the verified
+// ones by the offset they start at. The first failure ends the pass and is
+// the read's error, exactly as it would be read one chunk at a time.
+func (r *Resolver) prefetchChunks(ctx context.Context, n Node, h *Header, start int64) (map[int64]verifiedChunk, error) {
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	var (
+		mu       sync.Mutex
+		wg       sync.WaitGroup
+		firstErr error
+		out      = map[int64]verifiedChunk{}
+		sem      = make(chan struct{}, chunkParallelism)
+	)
+	fail := func(err error) {
+		mu.Lock()
+		if firstErr == nil {
+			firstErr = err
+			cancel()
+		}
+		mu.Unlock()
+	}
+	for off := int64(0); off < h.DataSize; off += maxChunkBytes {
+		sem <- struct{}{}
+		wg.Add(1)
+		go func(off int64) {
+			defer wg.Done()
+			defer func() { <-sem }()
+			if ctx.Err() != nil {
+				return
+			}
+			path, chunk, err := n.Chunk(ctx, start+off)
+			if err != nil {
+				fail(fmt.Errorf("chunk at %d: %w", off, err))
+				return
+			}
+			p, err := VerifyChunkContaining(h, off, path, chunk)
+			if err != nil {
+				fail(fmt.Errorf("chunk at %d: %w", off, err))
+				return
+			}
+			mu.Lock()
+			out[p.Left] = verifiedChunk{data: chunk, right: p.Right}
+			mu.Unlock()
+		}(off)
+	}
+	wg.Wait()
+	if firstErr != nil {
+		return nil, firstErr
+	}
+	return out, nil
 }
