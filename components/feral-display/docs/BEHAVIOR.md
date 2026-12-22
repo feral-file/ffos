@@ -130,7 +130,7 @@ Audit against revisions in `evidence/baseline.json`. This inventory is not an im
 | Reconnect after player failure | playerlink/reconcile.go, main.go | Runtime-instance replay of device intent; removed page-navigation recovery | FF1 controld restart retains exact occurrence; KILL/STOP restore playlist |
 | Watchdog events | feral-watchdog/player_health.go, thermal.go, systemd_service.go | Typed transient health levels; removed browser navigation | Host STOP recovery, thermal hold/release, race/policy tests |
 | Screenshot | screenshot/native.go, hub/control.go | Compositor capture; enrolled-device protection preserved | Native capture 607×1080; enrolled HTTP endpoint refuses with 403 |
-| Readiness and OOM | player-ready-check.sh, ffos earlyoom override.conf | Native command-loop readiness; earlyoom prefers native renderer names | Active target, startup contract tests; OOM names inspected |
+| Readiness and OOM | player-ready-check.sh, ffos tmpfiles.d/ff1-memory.conf | Native command-loop readiness; artwork raises its own oom_score_adj to 1000 | Active target, startup contract tests; scripts/test-memory-pressure.sh |
 
 Device admission/signature checks remain in controld. No renderer may supply
 trusted annotations. Offline resource replay/onchfs and full portfolio acceptance

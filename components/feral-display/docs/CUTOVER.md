@@ -27,7 +27,7 @@ boot from a host restart. A policy-blocked boot playlist leaves a usable host.
 Watchdog probes the actual private native command socket. Host and renderer
 health are separate. Existing startup grace, bounded restart/fallback/reboot,
 headless/VT/update suppressions remain. Thermal and service signals are typed
-levels, never page navigation. earlyoom prefers the native renderer names.
+levels, never page navigation. Artwork is killed first when memory runs out.
 The kiosk/session, readiness probe, controld and watchdog were installed together.
 The old static server and CDP readiness paths have since been deleted; rollback
 is the previous FFOS image. Isolated capture Chromium remains a separate offline

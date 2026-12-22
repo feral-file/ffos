@@ -19,6 +19,13 @@ RestartSec=5
 KillMode=mixed
 TimeoutStopSec=10
 TasksMax=512
+# When memory runs out the kernel takes the artwork first (1000, set by
+# feral-display itself) and this host after all of it. The host has to survive:
+# it is what stops retrying a work that does not fit. At 500 it was killed along
+# with the artwork and started the same work again, without end (ffos#288).
+OOMScoreAdjust=0
+# The default would stop the host when the kernel kills its artwork.
+OOMPolicy=continue
 
 [Install]
 WantedBy=default.target
