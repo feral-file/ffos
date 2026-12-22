@@ -3,7 +3,7 @@
 set -eu
 trial="$PWD/build-ff1"
 mkdir -p "$trial/sdk"
-archive="$trial/cef.tar.bz2"
+archive="$trial/cef.tar.xz"
 pin=maintenance/cef-ff1.json
 url=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["url"])' "$pin")
 digest=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["sha256"])' "$pin")

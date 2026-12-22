@@ -72,7 +72,9 @@ After `develop` is promoted to `staging`, the release operator dispatches
   playlist hosted on a LAN address is now refused, and dynamicQuery responses
   are capped at 16 MiB; the source guard and feral-display's egress proxy now
   admit 198.18.0.0/15, the fake-IP pool of Clash/sing-box/Surge routers
-  (feral-file#3623).
+  (feral-file#3623); the CEF SDK moved to `cef-158.0.7-p1`, which backports
+  Chromium's fix for CVE-2026-155242, a FileAPI use-after-free (CEF and
+  Chromium version strings are unchanged).
 - **Update flags.** `update_min_version: true` matches the earlier Staging
   builds. The Production request keeps all three `false`.
 - **Before promoting to `release`.** Bench the Staging image:
@@ -90,7 +92,11 @@ After `develop` is promoted to `staging`, the release operator dispatches
     hold ("Cooling down") cycling.
   - a cast by `playlistUrl` and a dynamicQuery playlist still play, and the
     default playlist loads after a reboot (feral-file#3623 moved those fetches
-    onto the source guard).
+    onto the source guard);
+  - on the `cef-158.0.7-p1` SDK: a web work that loads media through blob
+    URLs, live HTML/JS and WebGL works, 4K30 H.264 on the hardware decoder and
+    the 4096×4096 fallback. `/usr/share/feral-display/dependencies.json` must
+    name `cef-158.0.7-p1`.
 
 ## 3.2.2 — full-image Staging build request
 
