@@ -249,7 +249,7 @@ which shows the implementation agrees with the network, not that the network
 promises it. Sources read: `docs.arweave.org/developers/arweave-node-server/http-api`
 (HTTP API page) and ANS-104 (`ArweaveTeam/arweave-standards` `ans/ANS-104.md`),
 both read 2026-12-16. The transaction-format page, the yellow paper and the
-node/`arweave-js` source were **not** read.
+node/`arweave-js` source were **not** read, except `ArweaveTeam/arweave` `apps/arweave/src/ar_tx.erl` and `ar_serialize.erl` (read 2026-12-22, for the denomination row).
 
 | Fact | Owner | Source |
 |---|---|---|
@@ -257,12 +257,13 @@ node/`arweave-js` source were **not** read.
 | `GET /tx/<id>` returns a transaction by id; 404 when absent, 202 when pending | Arweave node | HTTP API page, "Get a transaction by its ID" (status codes 200/202/400/404 listed; the text for 202 was not read) |
 | An id is the SHA-256 of the signature; the signature is by the owner's key over a deep hash | Arweave 2.0 transactions | ANS-104 §DataItem: data items are built "in a manner similar to Arweave 2.0 transaction signing … The id … is the SHA256 digest of this signature" — a statement about data items by analogy. For layer-1 **observed** |
 | Field list and order of the format-2 signature data (`format, owner, target, quantity, reward, last_tx, tags, data_size, data_root`), strings as decimal text, tags as raw name/value pairs, `format` as the text "2" | Arweave transactions | **Observed**: reproduced the signature of two real transactions |
+| A format-2 transaction with a denomination above zero signs it as one more **leading** element (decimal text); the node sends `denomination` in the header only then, as a decimal string | Arweave node | `ar_tx.erl` `signature_data_segment_v2/1` and `ar_serialize.erl` `tx_to_json_struct` (read). Handled in `VerifyHeader`; a denomination a node adds or drops changes the signed list, so the signature fails |
 | RSA-PSS, SHA-256, salt length not fixed; public exponent 65537; owner is a 512-byte modulus | Arweave | **Observed** (salt 32 on most, not on `KCkhmQYX…`) |
 | Deep hash definition (SHA-384; `"blob"+len`, `"list"+n`) | Arweave | ANS-104 names and links the reference implementations (`arweave-js` deepHash.ts, `ar_deep_hash.erl`); the algorithm itself is **observed** to produce valid signatures |
 | `data_root` is the root of a SHA-256 merkle tree; a chunk's `data_path` is: branch = `left(32) right(32) note(32)`, leaf = `dataHash(32) note(32)`; ids `H(H(l)‖H(r)‖H(note))` / `H(H(data)‖H(note))`; notes are 32-byte big-endian offsets; chunks ≤ 256 KiB | Arweave | **Observed**: proofs of 1- and 2-chunk real transactions validate; trees of 1–8 chunks built locally also validate (self-consistency only) |
 | A data item's id is `SHA-256(signature)`; the signature is over a deep hash | ANS-104 | ANS-104 §2 and §2.1 |
 | The message is `["dataitem","1", signature type, owner, target, anchor, raw Avro tag bytes, data]` | ANS-104 implementations | **Observed, and differs from the spec's text**, which lists no signature type and lists tags as pairs. This form verified real items |
-| Tags' Avro layout: one positive block then 0; none is empty | ANS-104 §1.3.1 | the spec allows other layouts; the single block is what was **observed** to verify |
+| Tags' Avro layout: one positive block then 0; none is empty | ANS-104 §1.3.1 | the spec allows other layouts (§1.3.1.3: an array "may arrive split into more than one sequence of items"); the single block is what was **observed** to verify. **Not handled, and cannot be from what a gateway gives:** the signature covers the item's raw tag bytes, and GraphQL returns only the decoded name/value pairs, from which the block layout cannot be recovered; verifying such an item needs the item's own header bytes, which no contract this device reads provides (see section 2a). It is refused as `ErrBadProof` |
 | Signature type numbers 1–4 and their key and signature lengths | ANS-104 reference implementation | **Observed**: the spec page read gives no table |
 | A Solana signer signs the hex text of the message | wallets | **Observed** on a real type-4 item |
 | `GET /raw/<id>` returns an item's data alone; `POST /graphql` `transaction(id)` returns `signature anchor recipient owner{key} data{size} tags{name value}` | each gateway | **Observed**. The HTTP API page read does not promise either. Gateway behaviour, not protocol |

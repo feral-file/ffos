@@ -62,7 +62,10 @@ type rawHeader struct {
 	DataRoot  string `json:"data_root"`
 	DataSize  string `json:"data_size"`
 	Signature string `json:"signature"`
-	Tags      []struct {
+	// Denomination is sent only when it is above zero (ar_serialize.erl,
+	// tx_to_json_struct) and then is a decimal string.
+	Denomination string `json:"denomination"`
+	Tags         []struct {
 		Name  string `json:"name"`
 		Value string `json:"value"`
 	} `json:"tags"`
@@ -136,11 +139,26 @@ func VerifyHeader(wantID string, body []byte) (*Header, error) {
 		tags = append(tags, Tag{Name: n, Value: v})
 		signedTags = append(signedTags, []any{n, v})
 	}
-	// Signature data for format 2: the deep hash of this exact list.
-	msg := DeepHash([]any{
+	// Signature data for format 2: the deep hash of this exact list. A
+	// transaction with a denomination above zero signs it as one more leading
+	// element (ar_tx.erl, signature_data_segment_v2); absent or zero, nothing
+	// is added. Only the exact decimal a node writes is taken, and the
+	// signature decides: a denomination added to or taken from a signed header
+	// changes the list and the signature no longer verifies.
+	list := []any{
 		[]byte("2"), owner, target, []byte(h.Quantity), []byte(h.Reward), lastTx,
 		signedTags, []byte(h.DataSize), root,
-	})
+	}
+	if h.Denomination != "" {
+		d, err := strconv.ParseUint(h.Denomination, 10, 64)
+		if err != nil || strconv.FormatUint(d, 10) != h.Denomination {
+			return nil, fmt.Errorf("%w: denomination %q", ErrMalformedAnswer, h.Denomination)
+		}
+		if d > 0 {
+			list = append([]any{[]byte(h.Denomination)}, list...)
+		}
+	}
+	msg := DeepHash(list)
 	pub := &rsa.PublicKey{N: new(big.Int).SetBytes(owner), E: 65537}
 	digest := sha256.Sum256(msg)
 	// Arweave signs with RSA-PSS and SHA-256. The salt length is not fixed:

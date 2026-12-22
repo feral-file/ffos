@@ -347,6 +347,9 @@ type synthetic struct {
 	size   int64
 	root   []byte
 	format int
+	// denomination is signed as a leading element when above zero, and sent
+	// in the header only then, as ar_tx.erl / ar_serialize.erl do.
+	denomination int
 }
 
 // sign builds a header the way an owner would. It shares DeepHash with the
@@ -368,7 +371,11 @@ func (s synthetic) sign(t *testing.T) (id string, header []byte) {
 		})
 	}
 	size := strconv.FormatInt(s.size, 10)
-	msg := DeepHash([]any{[]byte("2"), owner, []byte{}, []byte("0"), []byte("1000"), []byte{}, signedTags, []byte(size), root})
+	list := []any{[]byte("2"), owner, []byte{}, []byte("0"), []byte("1000"), []byte{}, signedTags, []byte(size), root}
+	if s.denomination > 0 {
+		list = append([]any{[]byte(strconv.Itoa(s.denomination))}, list...)
+	}
+	msg := DeepHash(list)
 	digest := sha256.Sum256(msg)
 	sig, err := rsa.SignPSS(rand.Reader, k, crypto.SHA256, digest[:], &rsa.PSSOptions{SaltLength: rsa.PSSSaltLengthEqualsHash})
 	require.NoError(t, err)
@@ -378,11 +385,15 @@ func (s synthetic) sign(t *testing.T) (id string, header []byte) {
 	if format == 0 {
 		format = 2
 	}
-	header, err = json.Marshal(map[string]any{
+	fields := map[string]any{
 		"format": format, "id": id, "last_tx": "", "owner": base64.RawURLEncoding.EncodeToString(owner), "tags": jsonTags,
 		"target": "", "quantity": "0", "reward": "1000", "data_root": base64.RawURLEncoding.EncodeToString(root),
 		"data_size": size, "signature": base64.RawURLEncoding.EncodeToString(sig),
-	})
+	}
+	if s.denomination > 0 {
+		fields["denomination"] = strconv.Itoa(s.denomination)
+	}
+	header, err = json.Marshal(fields)
 	require.NoError(t, err)
 	return id, header
 }
@@ -626,4 +637,45 @@ func TestResolveVerifiedNoDataEndsTheReadWithoutCoolingAnyone(t *testing.T) {
 	r.mu.Lock()
 	assert.Empty(t, r.cooling, "no node was cooled")
 	r.mu.Unlock()
+}
+
+// ar_tx.erl signature_data_segment_v2: a denomination above zero is signed as
+// one more leading element, and ar_serialize.erl sends it only then.
+func TestVerifyHeaderDenomination(t *testing.T) {
+	id, hdr := synthetic{size: 100, denomination: 2}.sign(t)
+	_, err := VerifyHeader(id, hdr)
+	require.NoError(t, err, "a transaction signed with a denomination verifies")
+
+	edit := func(f func(m map[string]any)) []byte {
+		var m map[string]any
+		require.NoError(t, json.Unmarshal(hdr, &m))
+		f(m)
+		out, err := json.Marshal(m)
+		require.NoError(t, err)
+		return out
+	}
+	// Forgery stays refused: the denomination is part of what is signed.
+	_, err = VerifyHeader(id, edit(func(m map[string]any) { delete(m, "denomination") }))
+	assert.ErrorIs(t, err, ErrBadProof, "a node that drops the denomination")
+	_, err = VerifyHeader(id, edit(func(m map[string]any) { m["denomination"] = "3" }))
+	assert.ErrorIs(t, err, ErrBadProof, "a node that changes the denomination")
+	for _, bad := range []string{"-1", "02", "1.0", "x", " 2"} {
+		_, err = VerifyHeader(id, edit(func(m map[string]any) { m["denomination"] = bad }))
+		assert.ErrorIs(t, err, ErrMalformedAnswer, bad)
+	}
+
+	// A header signed without one, which a node then adds one to.
+	id0, hdr0 := synthetic{size: 100}.sign(t)
+	var m map[string]any
+	require.NoError(t, json.Unmarshal(hdr0, &m))
+	m["denomination"] = "2"
+	withDenom, err := json.Marshal(m)
+	require.NoError(t, err)
+	_, err = VerifyHeader(id0, withDenom)
+	assert.ErrorIs(t, err, ErrBadProof, "a node that adds a denomination")
+	m["denomination"] = "0"
+	zero, err := json.Marshal(m)
+	require.NoError(t, err)
+	_, err = VerifyHeader(id0, zero)
+	assert.NoError(t, err, "zero is no denomination")
 }
