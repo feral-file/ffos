@@ -17,8 +17,10 @@
 // reached through a node, and the reader does what the web3 reader does and no
 // more: every call of one read is made at one block taken pinDepth below the
 // median of the heads the nodes report, and a second node is asked the same
-// question at that block, where one answers. Different bytes fail the read
-// with ErrDisagree. The residual risk is one reachable node that lies while
+// question at that block, where one answers, whether the first answered with
+// bytes or with "absent", "no %metadata" or "too large". A different answer
+// fails the read with ErrDisagree, so one node cannot make a work that exists
+// read as not found while another reachable node holds it. The residual risk is one reachable node that lies while
 // every other is unreachable.
 //
 // This also means the owner's principle "no gateway written in FF OS" is NOT

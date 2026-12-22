@@ -234,13 +234,54 @@ func TestResolveTwoWildlyDifferentHeadsAreRefused(t *testing.T) {
 	require.ErrorIs(t, err, ErrDisagree)
 }
 
-func TestResolveAbsentKeyAndNoSecondAsk(t *testing.T) {
+// An answer about the work is one node's word like any other: the next
+// reachable node is asked before "absent" stands.
+func TestResolveAbsentKeyIsConfirmedByASecondNode(t *testing.T) {
 	a, au := newFakeNode(t, 1000)
 	b, bu := newFakeNode(t, 1000)
 	_, err := resolverOver(au, bu).Resolve(context.Background(), Request{Contract: mandalaAddr, Network: Mainnet, Key: "nope"})
 	require.ErrorIs(t, err, ErrNotFound)
-	assert.Zero(t, b.count("/script"), "an answer about the work stops the read")
 	assert.Equal(t, 1, a.count("/big_maps/"))
+	assert.Equal(t, 1, b.count("/big_maps/"), "the second node is asked about the key too")
+}
+
+func TestResolveALyingAbsenceDoesNotHideAWork(t *testing.T) {
+	// A node that answers 404 for the value while serving the script, and one
+	// that holds it, in either order: never "not found", always a visible
+	// disagreement.
+	for _, liarFirst := range []bool{true, false} {
+		liar, lu := newFakeNode(t, 1000)
+		honest, hu := newFakeNode(t, 1000)
+		honest.metadata["001"] = []byte("real")
+		urls := []string{hu, lu}
+		if liarFirst {
+			urls = []string{lu, hu}
+		}
+		_, err := resolverOver(urls...).Resolve(context.Background(), req001)
+		require.ErrorIs(t, err, ErrDisagree, "liarFirst=%v", liarFirst)
+		assert.NotErrorIs(t, err, ErrNotFound)
+		_ = liar
+	}
+}
+
+func TestResolveAbsentKeyWithNoSecondOpinionStands(t *testing.T) {
+	_, au := newFakeNode(t, 1000)
+	down, du := newFakeNode(t, 1000)
+	down.status = 503
+	_, err := resolverOver(au, du).Resolve(context.Background(), Request{Contract: mandalaAddr, Network: Mainnet, Key: "nope"})
+	require.ErrorIs(t, err, ErrNotFound)
+}
+
+func TestResolveTooLargeOnBothAndMixedNegatives(t *testing.T) {
+	a, au := newFakeNode(t, 1000)
+	b, bu := newFakeNode(t, 1000)
+	a.hugeHex, b.hugeHex = 2*MaxWorkBytes, 2*MaxWorkBytes
+	_, err := resolverOver(au, bu).Resolve(context.Background(), req001)
+	require.ErrorIs(t, err, ErrTooLarge)
+	// One says too large, the other says absent: not the same answer.
+	b.hugeHex = 0
+	_, err = resolverOver(au, bu).Resolve(context.Background(), req001)
+	require.ErrorIs(t, err, ErrDisagree)
 }
 
 func TestResolveNetworkOtherThanMainnet(t *testing.T) {

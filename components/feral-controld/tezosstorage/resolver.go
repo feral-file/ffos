@@ -152,7 +152,10 @@ func (n *networkReader) read(ctx context.Context, req Request) (*Work, error) {
 			return nil, ctx.Err()
 		}
 		if errors.Is(err, ErrNotFound) || errors.Is(err, ErrTooLarge) {
-			return nil, err
+			// An answer about the work, not a failure of the node, but one
+			// node's word like any other: the next reachable node is asked
+			// the same question at the same block before it stands.
+			return nil, n.confirmNegative(ctx, order[i+1:], req, level, ep, err)
 		}
 		n.logger.Warn("tezosstorage: endpoint failed; trying the next",
 			zap.String("network", n.network), zap.String("endpoint", ep),
@@ -220,6 +223,43 @@ func (n *networkReader) confirm(ctx context.Context, rest []string, req Request,
 		zap.String("endpoint", work.ReadFrom), zap.Int64("block", work.Block),
 		zap.Bool("budget_spent", ctx.Err() != nil))
 	return nil
+}
+
+// confirmNegative is confirm for a first answer that was not a value: the key
+// is absent, there is no %metadata, or the value is over the cap. The next
+// reachable node is asked the whole question at the same block. The same kind
+// of answer stands; bytes, or another kind of negative, are ErrDisagree; a
+// node that cannot answer has no opinion and the first node's answer stands
+// on its own, as a first value does. So no single node can turn a work that
+// exists into "not found" without the read failing visibly.
+func (n *networkReader) confirmNegative(ctx context.Context, rest []string, req Request, level int64, first string, firstErr error) error {
+	ctx, cancel := context.WithTimeout(ctx, n.confirmBudget)
+	defer cancel()
+	for _, ep := range rest {
+		if ctx.Err() != nil {
+			break
+		}
+		if err := n.checkChain(ctx, ep); err != nil {
+			continue
+		}
+		body, err := n.readFrom(ctx, ep, req, level)
+		switch {
+		case err == nil:
+			n.logger.Error("tezosstorage: a node returned a value where another said there is none; the work is not shown",
+				zap.String("contract", req.Contract), zap.String("answered", first),
+				zap.String("returned", ep), zap.Int64("block", level), zap.Error(firstErr))
+			return fmt.Errorf("%w: %s answered %s at block %d, %s returned %d bytes",
+				ErrDisagree, first, firstErr.Error(), level, ep, len(body))
+		case errors.Is(err, ErrNotFound) && errors.Is(firstErr, ErrNotFound),
+			errors.Is(err, ErrTooLarge) && errors.Is(firstErr, ErrTooLarge):
+			return firstErr
+		case errors.Is(err, ErrNotFound) || errors.Is(err, ErrTooLarge):
+			return fmt.Errorf("%w: %s answered %s at block %d, %s answered %s",
+				ErrDisagree, first, firstErr.Error(), level, ep, err.Error())
+		}
+		// Unreachable, behind that block, or a malformed answer: no opinion.
+	}
+	return firstErr
 }
 
 func shortDigest(b []byte) string {

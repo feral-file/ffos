@@ -46,7 +46,15 @@ measurement showed it wrong** — the list that follows is the whole of it.
    to a map the second never checked. A second node that answers "absent", "no
    metadata" or "too large" where the first returned bytes is `ErrDisagree`
    (it answered at that block); unreachable, behind or malformed is no
-   opinion.
+   opinion. **The same holds when the first answer is negative** (review
+   round 1): "absent", "no metadata" or "too large" from the first node is
+   confirmed by the next reachable node before it stands; the same kind of
+   answer stands, bytes or another kind is `ErrDisagree`, no opinion leaves
+   the first node's answer as it is. One node can therefore never turn an
+   existing work into "not found" while another reachable node holds it. The
+   guarantee is fail-closed: a single dishonest reachable node can make a read
+   fail with `ErrDisagree`, it cannot make the device show different bytes or
+   a false absence.
 8. **Nodes (§4, §6).** `DefaultEndpoints` is `mainnet.smartpy.io`,
    `rpc.tzkt.io/mainnet` (both already used by onchfs) and `rpc.tzbeta.net`
    (answered the same bytes for the same key on 2026-12-18). The owner's
@@ -125,9 +133,10 @@ web3 reader does and no more:
    node picks it. On Tezos this is also stronger than on EVM: a Tenderbake block
    with blocks built on top of it is final, so a block three deep will not be
    reorganized. *(Stated from the Octez documentation, not measured here.)*
-2. **Second opinion.** After one node answers, the next node is asked the same
-   question at the same block. Different bytes fail the read with `ErrDisagree`;
-   a second node that is unreachable or behind is not a failure.
+2. **Second opinion.** After one node answers — with bytes, or with "absent",
+   "no metadata", "too large" — the next node is asked the same question at the
+   same block. A different answer fails the read with `ErrDisagree`; a second
+   node that is unreachable or behind is not a failure.
 3. **The residual risk is stated, not hidden:** one reachable node that lies
    while every other is unreachable.
 
