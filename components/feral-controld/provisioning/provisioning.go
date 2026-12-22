@@ -693,8 +693,9 @@ type Machine struct {
 	// applies. Reset by any known read, at attach, and with the latch.
 	apStationUnknown  int
 	apStationWatchOff bool
-	// keepAPPassword makes the next successful raise reuse the last hotspot
-	// password (softap.Backend.Up). Set while a join runs, so only its failure uses it. Loop goroutine
+	// keepAPPassword makes the next raise reuse the last hotspot password
+	// (softap.Backend.Up). Set by a join, and cleared once a raise succeeds or
+	// the machine leaves setup, so only the retry of a failed join uses it. Loop goroutine
 	// only, like the raise itself.
 	keepAPPassword bool
 
@@ -2278,7 +2279,6 @@ func (m *Machine) applyJoin(ctx context.Context, ssid, psk string, hidden bool) 
 			Output: "join did not complete within " + m.joinTimeout.String()}
 	}
 	if err == nil {
-		m.keepAPPassword = false
 		m.mu.Lock()
 		m.status = portal.Status{State: portal.JoinSucceeded, SSID: ssid, Message: "Connected to " + ssid}
 		m.mu.Unlock()
@@ -2583,6 +2583,7 @@ func (m *Machine) reconcile(ctx context.Context) {
 			m.logger.Error("provisioning: failed to raise setup AP; will retry", zap.Error(err))
 		}
 	case StateOnline, StateUnprovisioned, StateOfflineRetrying:
+		m.keepAPPassword = false // the retry it was for is over
 		m.ensureAPDown(ctx)
 	case StateJoining:
 		// AP lifecycle is driven inline by applyJoin during a join.
@@ -2666,7 +2667,6 @@ func (m *Machine) ensureAPUp(ctx context.Context) error {
 		m.noteAPRaiseFailure()
 		return err
 	}
-	m.keepAPPassword = false
 	m.wifi.SetOwnAPSSID(info.SSID)
 
 	// Re-arm the attached-client latch BEFORE the portal can accept a request:
@@ -2748,6 +2748,9 @@ func (m *Machine) ensureAPUp(ctx context.Context) error {
 	joinFailure := m.lastJoinFailureLocked()
 	m.mu.Unlock()
 	m.clearAPRaiseFailures()
+	// Only now: a raise whose portal failed to start is tried again, for the
+	// same waiting phone.
+	m.keepAPPassword = false
 	// Every successful raise (re-)arms the session phase timer under the
 	// latched policy — including the join-failure re-raise, whose clock reset
 	// is the §4.2 table's "resets its clock".

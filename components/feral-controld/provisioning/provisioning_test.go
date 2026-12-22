@@ -1095,6 +1095,39 @@ func TestPortalBindFailureTearsAPBackDown(t *testing.T) {
 		"retry must scan before re-raising the AP: %v", events)
 }
 
+// The password a waiting phone has is kept for the whole retry of its failed
+// join, and for nothing after it.
+func TestFailedJoinKeepsThePasswordForItsRetryOnly(t *testing.T) {
+	ctx := context.Background()
+	failJoin := func(h *harness) {
+		h.wifi.setProfile(false)
+		h.m.onConnectivity(ctx, false, false)
+		h.wifi.joinErr = &wifictl.JoinError{Kind: wifictl.JoinErrAuth}
+	}
+	t.Run("the portal does not start at first", func(t *testing.T) {
+		h := newHarness(t)
+		failJoin(h)
+		h.portalStartErr = errors.New("listen tcp :80: address already in use")
+		h.m.applyJoin(ctx, "HomeNet", "wrong-pw", false)
+		h.portalStartErr = nil
+		h.m.onTick(ctx)
+		assert.Equal(t, []bool{false, true, true}, h.ap.keptPassword)
+	})
+	t.Run("the frame comes back online instead", func(t *testing.T) {
+		h := newHarness(t)
+		failJoin(h)
+		h.ap.upErr = errors.New("nmcli failed")
+		h.m.applyJoin(ctx, "HomeNet", "wrong-pw", false)
+		h.ap.upErr = nil
+		h.m.onConnectivity(ctx, true, false)
+		h.m.applyUserSetup(ctx)
+		kept := h.ap.keptPassword
+		require.Len(t, kept, 3)
+		assert.True(t, kept[1])
+		assert.False(t, kept[2], "a later setup has a new password")
+	})
+}
+
 // TestPortalURLResolvedOnlyAfterPortalBind pins the raise ordering: the
 // optional direct-address lookup must never sit between the AP going live
 // (beacons out, phone re-associating) and the portal binding :80 — a captive
