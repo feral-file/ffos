@@ -279,11 +279,28 @@ int main(){
    check(p.desired()->id==g2&&seeks.empty(),"Leaving Repeat off on a timer-held final slot keeps the running renderer");
    p.tick(27900,27900);check(p.desired()->id==g2,"Leaving Repeat off gives the timer-held final slot a fresh duration");
    p.tick(28000,28000);check(p.desired()->index==0,"Timer-held final slot advances to slot 0 after its fresh duration");
+   // The same when Repeat is enabled while paused, however long the pause.
+   p.command("playback.mode",{{"loop","none"}});
+   p.command("playback.replace",{{"playlist",two_timed},{"index",1}});
+   g2=show();p.tick(32000,32000);
+   p.command("playback.pause",{{"paused",true}});p.tick(33000,33000);
+   p.command("playback.mode",{{"loop","playlist"}});p.tick(40000,40000);
+   p.command("playback.pause",{{"paused",false}});
+   p.tick(41900,41900);check(p.desired()->id==g2&&seeks.empty(),"A held slot resumed under Repeat gets its full duration");
+   p.tick(42000,42000);check(p.desired()->index==0,"It then gives way to the next work");
+   // A work paused inside its slot keeps the time it had left.
+   p.command("playback.mode",{{"loop","none"}});
+   p.command("playback.replace",{{"playlist",two_timed},{"index",1}});
+   g2=show();p.tick(43500,43500);
+   p.command("playback.pause",{{"paused",true}});p.tick(50000,50000);
+   p.command("playback.mode",{{"loop","playlist"}});p.command("playback.pause",{{"paused",false}});
+   p.tick(50400,50400);check(p.desired()->id==g2,"A slot paused early is not over");
+   p.tick(50500,50500);check(p.desired()->index==0,"It ends after the time it had left");
    // Failure while held at EOF clears held-EOF state so mode changes cannot bypass recovery backoff.
    p.command("playback.mode",{{"loop","none"}});
    p.command("playback.replace",{{"playlist",one_video}});
    auto doomed=show();seeks.clear();
-   p.ended(doomed);p.tick(29000,29000);
+   p.ended(doomed);p.tick(51000,51000);
    p.failed(doomed,"Worker exited");
    auto mode_after_fail=p.command("playback.mode",{{"loop","one"}});
    check(mode_after_fail["outcome"]=="applied"&&p.desired()->id==doomed&&p.desired()->stage=="failed"&&seeks.empty(),

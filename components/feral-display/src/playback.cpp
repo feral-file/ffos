@@ -1361,15 +1361,17 @@ Json Playback::dispatch(std::string_view method, const Json& p) {
     }
   }
   if (!reselection && method == "playback.mode" && p.contains("loop") && state_["loop"] != "none" &&
-      state_["paused"] == false && state_["sleeping"] == false) {
+      state_["sleeping"] == false) {
+    const bool paused = state_["paused"] == true;
     if (eos_held_) {
       // Leaving Repeat off while held on the final frame restarts the work
       // from the beginning without jumping straight off it (matching 3.1.0,
       // and allowing Repeat off -> playlist -> one without leaving the work).
-      if (!restart_ended_presented()) reselection = true;
+      // A paused work restarts when it resumes.
+      if (!paused && !restart_ended_presented()) reselection = true;
     } else if (previous_loop == "none" && selected_ && presented_ && selected_->id == presented_->id &&
                selected_->stage == "presented" && duration() > 0 &&
-               now_ - offline_slot_started_at_.value_or(presented_at_) >= duration() * 1000) {
+               (paused ? pause_at_ : now_) - offline_slot_started_at_.value_or(presented_at_) >= duration() * 1000) {
       // A timer-held final slot gets a fresh slot rather than jumping on the
       // next tick, while leaving a running generative renderer untouched.
       offline_slot_started_at_ = pause_at_ = now_;
