@@ -7,7 +7,8 @@ set -euo pipefail
 # Handles post-boot promotion for ALL transition types (OTA, factory reset).
 # The candidate is booted exactly ONCE via `bootctl set-oneshot` (see
 # feral-system-update.sh / factory_reset.sh). If the candidate KERNEL fails to
-# boot, the next power cycle lands back on @ automatically: the one-shot entry
+# boot, the next boot lands back on @ automatically (the btrfs-rollback
+# initramfs hook reboots a candidate that cannot start): the one-shot entry
 # is already consumed and the btrfs default subvolume was never changed. There
 # is NO systemd-boot boot counting and NO retry — one attempt only — and NO
 # userspace health gating before promotion: reaching this script on a
@@ -56,7 +57,9 @@ case "$CURRENT_SUBVOL" in
         # 3.0.1 takes the staging snapshot before downloading and continues
         # to accept casts until reboot. The default root now has Chromium's
         # final durable state. Its kernel and root are still the fallback.
-        if [[ -x /usr/bin/feral-display ]] &&
+        # The marker below means this already ran, before a power cut: the
+        # way back is gone once /boot has been replaced.
+        if [[ -x /usr/bin/feral-display && ! -e /etc/FF_OS_OTA_AUTO_TEST ]] &&
            ! unshare --mount --propagation private --net /bin/bash /root/scripts/import-legacy-playback.sh "$ROOT_DEV"; then
             log_msg "Playback import failed. Returning to the previous root before promotion."
             systemctl --no-block reboot
@@ -86,18 +89,28 @@ case "$CURRENT_SUBVOL" in
         # so a future edit adding ESP writes above cannot silently reopen the
         # gap); the post-sync serializes ESP writeback into this early-boot
         # path, adding seconds to the promotion boot's black screen; and the
-        # window is narrowed, NOT removed — removal needs staging to
-        # /boot/new/ plus rename + `bootctl set-default` (deferred). Plain
+        # window is narrowed, NOT removed. For a cut inside it, the candidate
+        # entry is armed again first and its kernel in /boot/candidate, which
+        # just booted, is left alone until the rotation is done: the next boot
+        # is this candidate once more and repeats the promotion. Plain
         # `sync` (not `sync -f /boot`) is deliberate: syncfs() can fail with
         # EIO and, under set -e, would abort AFTER the ESP is overwritten but
         # BEFORE the rotation below — stranding a new kernel over the old
         # rootfs — while argless sync cannot fail and also triggers the
         # device-level cache flush syncfs lacks.
         # Keep --delete: dropping it does not protect the fallback kernel
-        # (same-name files are overwritten in place regardless) and would
-        # accumulate stale loader entries.
+        # (same-name files are replaced regardless) and would accumulate stale
+        # loader entries.
+        if [[ -f /boot/loader/entries/arch-candidate.conf ]]; then
+            # From here a panic would come back to this candidate, not to the
+            # previous root. Do not let it repeat: each round counts toward
+            # the power-cycle factory reset.
+            echo 0 > /proc/sys/kernel/panic
+            bootctl set-oneshot arch-candidate.conf ||
+                log_msg "Warning: could not arm the candidate again; a power cut now may not recover."
+        fi
         sync
-        rsync -a --delete "$BOOT_STAGED"/ /boot/
+        rsync -a --delete --exclude=/candidate --exclude=/loader/entries/arch-candidate.conf "$BOOT_STAGED"/ /boot/
         sync
         log_msg "Boot files deployed from $BOOT_STAGED to /boot."
     else
@@ -148,6 +161,12 @@ case "$CURRENT_SUBVOL" in
         log_msg "Old @ subvolume deleted successfully"
     fi
 
+    # The candidate is the default by now, and its entry stops working with the
+    # rename below. The EFI variable is written at once and btrfs is not: without
+    # the sync a power cut here boots the old root with the new kernel.
+    sync
+    bootctl set-oneshot '' || log_msg "Warning: could not clear the candidate one-shot."
+
     # Step 4: Rename current subvolume to @snapshots/@
     log_msg "Renaming $CURRENT_SUBVOL to @snapshots/@..."
     mv "$BTRFS_TOP$CURRENT_SUBVOL" "$BTRFS_TOP/@snapshots/@"
@@ -184,6 +203,7 @@ case "$CURRENT_SUBVOL" in
     rmdir "$BTRFS_TOP"
 
     rm -f /boot/loader/entries/arch-candidate.conf
+    rm -rf /boot/candidate
     log_msg "Cleanup complete."
 
     log_msg "Promotion complete. No reboot required."
