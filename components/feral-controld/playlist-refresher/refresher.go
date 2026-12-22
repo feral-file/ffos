@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"slices"
 	"strconv"
 	"sync"
 	"time"
@@ -161,11 +160,6 @@ type refresher struct {
 	// onchfs starts reading onchfs works a refresh brings (ffos-user#427);
 	// nil leaves them unplayable.
 	onchfs DeviceLocalMaterializer
-	// restored is true from the start until a pass has handled the cast the
-	// player restored from before. No display request started its reads or gave
-	// its works their local sources, so that pass does both. Refresher
-	// goroutine only.
-	restored bool
 
 	// seriesPlaybackSource, when set (SetSeriesPlaybackSource), is
 	// commandrouter's own device-level series-playback getter
@@ -366,9 +360,6 @@ func SetContentPolicy(r Refresher, policy *contentpolicy.Store) {
 // offlinecache.DeviceLocalMaterializer (see commandrouter.DeviceLocalMaterializer).
 type DeviceLocalMaterializer interface {
 	Ensure(ctx context.Context, items []dp1playlist.PlaylistItem, wait time.Duration) int
-	// LocalSource is the source the device itself reads a work from, ok false
-	// when it does not.
-	LocalSource(source string) (string, bool)
 }
 
 // SetDeviceLocalMaterializer wires the onchfs reader (ffos-user#427) into the
@@ -398,7 +389,6 @@ func New(
 ) Refresher {
 	return &refresher{
 		context:      ctx,
-		restored:     true,
 		player:       player,
 		statusPoller: statusPoller,
 		dp1:          dp1,
@@ -656,15 +646,16 @@ func (r *refresher) processPlayingPlaylist(forceCast bool) (err error) {
 		return nil
 	}
 
-	matches := nativeRefreshMatches(playerStatus, nativeFence) || (r.restored && restoredCastWaits(playerStatus, nativeFence))
-	if !matches {
+	if !nativeRefreshMatches(playerStatus, nativeFence) {
+		// A cast the player restored after a restart had no display request to
+		// start its reads. With none of its works stored nothing appears until
+		// they are read, so this cannot wait for one to appear. Nothing is
+		// sent: status holds only today's part of a dated playlist.
+		if r.onchfs != nil && playerStatus.Playlist != nil && castWaitsForItsFirstWork(playerStatus, nativeFence) {
+			r.onchfs.Ensure(r.context, playerStatus.Playlist.Items, 0)
+		}
 		return nil
 	}
-	defer func() {
-		if err == nil {
-			r.restored = false
-		}
-	}()
 
 	if playerStatus.Command == string(commands.CMD_DISPLAY_DEFAULT_PLAYLIST) {
 		// Default playback can also warm the automatic artwork cache. Only
@@ -1069,13 +1060,7 @@ func (r *refresher) refreshStaticInline(playlist *dp1.Playlist, rawContext strin
 	if projectErr != nil {
 		return projectErr
 	}
-	// A cast saved by an earlier version names no local sources, and this kind
-	// is never sent again: its IPFS works would stay on their gateways.
-	relink := r.restored && r.onchfs != nil && slices.ContainsFunc(playlist.Items, func(item dp1playlist.PlaylistItem) bool {
-		_, ok := r.onchfs.LocalSource(item.Source)
-		return ok
-	})
-	if len(projected.Items) == len(playlist.Items) && !relink {
+	if len(projected.Items) == len(playlist.Items) {
 		// Nothing newly blocked: the common case, and it must stay as cheap as
 		// it was before this path did any projection at all.
 		return r.syncStaticInlineScope(displayed)
@@ -1099,9 +1084,6 @@ func (r *refresher) refreshStaticInline(playlist *dp1.Playlist, rawContext strin
 			"dp1_call":       &out,
 			"contentContext": string(origin),
 		},
-	}
-	if relink {
-		command.Arguments["refresh"] = true // what is on screen stays
 	}
 	if retire {
 		commands.MarkRetirement(command.Arguments)
@@ -2126,12 +2108,10 @@ func (r *refresher) sendPlayerCommand(command commands.Command, fences ...*playe
 	return r.player.Send(ctx, command)
 }
 
-// restoredCastWaits reports whether the player holds the fenced cast with
-// nothing on screen yet. Right after a start that must not wait for its first
-// work to appear: when none is stored, none appears until this pass has them
-// read.
-func restoredCastWaits(s *status.PlayerStatus, fence *playerlink.Preconditions) bool {
-	if s == nil || s.Runtime == nil {
+// castWaitsForItsFirstWork reports whether the player holds the fenced cast
+// with nothing on screen, from this cast or an earlier one.
+func castWaitsForItsFirstWork(s *status.PlayerStatus, fence *playerlink.Preconditions) bool {
+	if s.Runtime == nil {
 		return false
 	}
 	r := s.Runtime
