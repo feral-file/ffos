@@ -398,7 +398,9 @@ rsync -aHAX --delete --info=progress2 \
 log_progress "90" "Preparing boot files..."
 
 # --- Step 7: Stage boot files (don't touch live /boot yet) --------------------
-7z e "$ISO_FILE" "[BOOT]/Boot-NoEmul.img" -o"$TMP_DIR"
+# -y: a power cut in this step leaves the file behind, and without it 7z asks
+# whether to overwrite, which fails the next update.
+7z e -y "$ISO_FILE" "[BOOT]/Boot-NoEmul.img" -o"$TMP_DIR"
 
 mkdir -p "$BOOT_MOUNT"
 mount -o loop "$TMP_DIR"/Boot-NoEmul.img "$BOOT_MOUNT"

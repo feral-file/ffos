@@ -236,7 +236,7 @@ func nativePlayerStatus(s playerlink.Snapshot, decode func(json.RawMessage, *pla
 	if playlistURL != "" {
 		out.PlaylistURL = &playlistURL
 	}
-	if sel := s.Selected; sel != nil && s.Presented != nil && sel.ID != s.Presented.ID {
+	if sel := s.Selected; sel != nil && (s.Presented == nil || sel.ID != s.Presented.ID) {
 		var item struct {
 			Source string `json:"source"`
 		}

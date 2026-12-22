@@ -275,7 +275,7 @@ log_info "Filesystem sync complete."
 
 # Extract and backup boot files
 log_info "Extracting boot files from ISO..."
-7z e "$ISO_FILE" "[BOOT]/Boot-NoEmul.img" -o"$TMP_DIR"
+7z e -y "$ISO_FILE" "[BOOT]/Boot-NoEmul.img" -o"$TMP_DIR"
 
 mkdir -p "$BOOT_MOUNT"
 mount -o loop "$TMP_DIR"/Boot-NoEmul.img "$BOOT_MOUNT"

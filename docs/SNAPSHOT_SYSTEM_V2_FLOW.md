@@ -376,11 +376,11 @@ the change, not an oversight.
 Promotion path:
 
 1. **(OTA only)** Create `/etc/FF_OS_OTA_AUTO_TEST` for any post-update checks.
-2. **Deploy staged boot files** from the snapshot (`var/lib/ota_boot_staging` or `var/lib/factory_reset_boot`) to the live `/boot` (rsync with delete).
+2. **Deploy staged boot files** from the snapshot (`var/lib/ota_boot_staging` or `var/lib/factory_reset_boot`) to the live `/boot` (rsync with delete). The candidate entry is armed again first, and it and `/boot/candidate/` are left alone, so a power cut while `/boot` is being replaced boots the candidate again and repeats the promotion.
 3. Mount btrfs top-level.
 4. Delete the existing `@snapshots/@` subvolume (old root).
 5. **(Migration)** If an old top-level `@` exists (v1 remnant), delete it.
-6. **Rename** the candidate into place: `mv @snapshots/@ota_new` (or `@factory_reset_new`) **→** `@snapshots/@`. This is a metadata-only rename; no data copy.
+6. Clear the one-shot, then **rename** the candidate into place: `mv @snapshots/@ota_new` (or `@factory_reset_new`) **→** `@snapshots/@`. This is a metadata-only rename; no data copy.
 7. Set `@snapshots/@` as the default subvolume.
 8. **(Factory reset only, when recovery candidate was used)** Promote `@recovery_candidate` to `@factory_reset` (rename) and remove the old `@factory_reset` if present.
 9. Remove `/boot/loader/entries/arch-candidate.conf` and `/boot/candidate/`.
@@ -397,7 +397,7 @@ Cleanup path:
 3. If a recovery candidate was tried and failed (marker `/var/lib/recovery_update/attempted`): record the failed version in `/home/feralfile/.state/failed_recovery_version` (falling back to reading the version from the `@recovery_candidate` snapshot's `ff1-config.json` if the marker is empty), delete `@recovery_candidate`, clear the marker.
 4. Remove `arch-candidate.conf` and `/boot/candidate/`.
 
-This keeps the system in a consistent state after a failed candidate boot (one-shot expired, next boot used default `@snapshots/@`).
+This keeps the system in a consistent state after a failed candidate boot (one-shot expired, next boot used default `@snapshots/@`). A candidate that panics, or whose root the initramfs cannot mount or start, reboots by itself (`btrfs-rollback` hook); one that hangs elsewhere before promotion, or panics before that hook runs, needs a power cycle. The hook and the promotion script are the candidate's own, so a factory-reset candidate built from an older image has neither protection. A power cut while the boot loader file itself is written to the FAT partition is still not recoverable.
 
 ### Booted from any other subvolume
 
