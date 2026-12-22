@@ -1,0 +1,22 @@
+# Default REMOTE_HOST if not provided
+REMOTE_HOST ?= 192.168.31.91
+REMOTE_DIR ?= /home/feralfile/src/components
+REMOTE_KEY ?= ~/.ssh/id_ed25519
+SYNC_SCRIPT := ./scripts/sync-to-device.sh
+
+.PHONY: sync-feral-controld
+sync-feral-controld:
+	@$(SYNC_SCRIPT) ./feral-controld $(REMOTE_DIR)/feral-controld $(REMOTE_HOST)
+
+.PHONY: sync-feral-sys-monitord
+sync-feral-sys-monitord:
+	@$(SYNC_SCRIPT) ./feral-sys-monitord $(REMOTE_DIR)/feral-sys-monitord $(REMOTE_HOST)
+
+.PHONY: sync-feral-watchdog
+sync-feral-watchdog:
+	@$(SYNC_SCRIPT) ./feral-watchdog $(REMOTE_DIR)/feral-watchdog $(REMOTE_HOST)
+
+
+.PHONY: sync-all
+sync-all:
+	@$(SYNC_SCRIPT) . $(REMOTE_DIR)/ $(REMOTE_HOST)

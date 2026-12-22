@@ -1,0 +1,17 @@
+---
+description: Completion review after implementation; the verdict is not a gate
+globs:
+  - "components/**"
+  - ".github/workflows/**"
+  - "AGENTS.md"
+alwaysApply: true
+---
+
+# Review Workflow Rule
+
+`AGENTS.md` "Shared review contract" is the rule; this file restates it.
+
+1. Prepare a compact handoff with goal, files changed, key decisions, trade-offs, and checks run.
+2. Run one fresh-context completion review with `prompts/code-review.md` for a non-trivial change. Review may be lighter or skipped for a low-risk change.
+3. Treat the findings and the verdict as observability, not as a prerequisite for commit, push, PR creation, merge, or release.
+4. The named human change owner decides whether to fix, reject, or accept each material finding. If a fix materially changes behavior, review the full updated diff again with fresh context.

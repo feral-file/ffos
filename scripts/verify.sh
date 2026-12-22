@@ -33,20 +33,11 @@ done
 log "Running shellcheck"
 shellcheck scripts/verify.sh scripts/install-build-packages.sh scripts/agent-iso-build-guard.sh scripts/test-agent-iso-build-guard.sh scripts/verify-agent-hooks-e2e.sh scripts/codex-hook-trust.sh scripts/agent-branch-flow-guard.sh scripts/test-agent-branch-flow-guard.sh scripts/test-ota-download.sh scripts/test-internet-check.sh scripts/test-ota-control-state.sh archiso-ff1/airootfs/root/scripts/ota-download.sh archiso-ff1/airootfs/root/scripts/internet-check.sh archiso-ff1/airootfs/root/scripts/ota-control-state.sh archiso-ff1/profiledef.sh "${package_shell_files[@]}"
 
-log "Checking build-image-from-tags.yml calls no repo script"
-# That workflow checks ffos out at an older tag (inputs.ffos_ref), so a script
-# added under scripts/ after the tag does not exist there and the step dies with
-# exit 127. It retries pacman inline instead (see install-build-packages.sh).
-if grep -nE '/scripts/install-build-packages\.sh' .github/workflows/build-image-from-tags.yml; then
-  echo "build-image-from-tags.yml must not call scripts/install-build-packages.sh; inline the retry" >&2
-  exit 1
-fi
-
 log "Checking OTA feed eligibility"
 bash scripts/test-version-info.sh
 
-log "Checking native player OOM accounting"
-bash scripts/test-earlyoom-player.sh
+log "Checking what dies first when memory runs out"
+bash scripts/test-memory-pressure.sh
 
 log "Checking owner Tailscale integration"
 bash -n archiso-ff1/airootfs/usr/local/bin/feral-tailscale
@@ -170,8 +161,8 @@ log "Checking OTA control-state carry"
 ./scripts/test-ota-control-state.sh
 
 log "Checking OTA free-space precheck contract"
-# Free-space precheck (ffos#124): feral-controld's otagate/classify.go
-# (ffos-user) matches this message prefix to classify the failure as
+# Free-space precheck (ffos#124): components/feral-controld/otagate/
+# classify.go matches this message prefix to classify the failure as
 # permanent. A reworded message would still fail the update, but under
 # whatever the classifier's default happens to be, silently.
 grep -q 'log_error "Not enough free disk space for the update' "$OTA_UPDATE_SCRIPT" || {
@@ -201,84 +192,117 @@ while IFS= read -r workflow; do
   }
 done <<< "$offline_cache_workflows"
 
-log "Checking image package prefetch"
-# ffos#163: every image workflow downloads its package set with a bounded
-# retry before mkarchiso. The step is inline (build-image-from-tags.yml checks
-# ffos out at an older tag, so it cannot call a new script), so pin that all
-# three carry it, byte-identical, ahead of mkarchiso. A copy that drifts or
-# disappears would bring back one-stall-kills-the-build without any failure.
-prefetch_block() {
-  awk '/^      # ffos#163: pacman gives up/{on=1} on{print} on&&/^          exit 1$/{exit}' "$1"
+IMAGE_WORKFLOW=.github/workflows/build-image-to-cf.yml
+
+log "Checking one revision decides an image"
+# feral-file/feral-file#3652: an image is built from this checkout and nothing
+# else. A second checkout of one of our repositories, or an input that names a
+# ref, would bring back the pair of revisions that could disagree.
+if grep -nE 'repository:[[:space:]]*feral-file/' .github/workflows/*.yml .github/workflows/*.yaml; then
+  printf 'the lines above check out another repository; an image is built from one revision\n' >&2
+  exit 1
+fi
+if grep -nE 'ffos_user_ref|ffos_ref|ff_player_ref' .github/workflows/*.yml .github/workflows/*.yaml; then
+  printf 'the lines above take a second source revision; an image is built from one revision\n' >&2
+  exit 1
+fi
+# shellcheck disable=SC2016
+grep -Fq '.commit = $commit' "$IMAGE_WORKFLOW" || {
+  printf '%s: ff1-config.json must record the commit the image was built from\n' "$IMAGE_WORKFLOW" >&2
+  exit 1
 }
-reference_prefetch=""
-for workflow in .github/workflows/build-image-to-cf.yml .github/workflows/pure-build-image-to-cf.yml .github/workflows/build-image-from-tags.yml; do
-  block="$(prefetch_block "$workflow")"
-  if [[ -z "$block" ]] || ! grep -q 'name: Prefetch image packages' <<< "$block"; then
-    printf '%s: missing the "Prefetch image packages" step (ffos#163)\n' "$workflow" >&2
-    exit 1
-  fi
-  if [[ -z "$reference_prefetch" ]]; then
-    reference_prefetch="$block"
-  elif [[ "$block" != "$reference_prefetch" ]]; then
-    printf '%s: "Prefetch image packages" differs from build-image-to-cf.yml; keep the three copies identical\n' "$workflow" >&2
-    exit 1
-  fi
-  prefetch_line="$(grep -n 'name: Prefetch image packages' "$workflow" | head -n1 | cut -d: -f1)"
-  mkarchiso_line="$(grep -n 'mkarchiso -v' "$workflow" | head -n1 | cut -d: -f1)"
-  if [[ -z "$mkarchiso_line" ]] || (( prefetch_line > mkarchiso_line )); then
-    printf '%s: "Prefetch image packages" must run before mkarchiso\n' "$workflow" >&2
-    exit 1
-  fi
-done
+
+log "Checking the package set"
+# scripts/package-set.py names each package by a hash of its inputs and
+# reuses a build with the same name. Its tests pin the hash and the reuse
+# rule; the checks below pin what the tests cannot see from inside the script.
+python3 scripts/test-package-set.py
+# Packages reach mkarchiso through a local repository only: nothing uploads
+# them where a device could install one outside an image.
+if grep -nE 'native/os|pkg\.tar\.zst\.sig|kmspgp' .github/workflows/*.yml .github/workflows/*.yaml; then
+  printf 'the lines above publish or sign packages; packages ship only inside an image\n' >&2
+  exit 1
+fi
+# The relaxed signature level is for the build's own file:// repository. In
+# the profile it would turn off signature checks for the Arch packages too.
+if grep -nE '^[[:space:]]*[A-Za-z]*SigLevel.*TrustAll' archiso-ff1/pacman.conf; then
+  printf 'archiso-ff1/pacman.conf must not relax signature checking\n' >&2
+  exit 1
+fi
+conf_line="$(grep -n 'cp /build/archiso-ff1/pacman.conf /build/archiso-ff1/airootfs/etc/pacman.conf' "$IMAGE_WORKFLOW" | head -n1 | cut -d: -f1)"
+repo_line="$(grep -n 'Server = file:///build/native-repo' "$IMAGE_WORKFLOW" | head -n1 | cut -d: -f1)"
+if [[ -z "$conf_line" || -z "$repo_line" ]] || (( repo_line < conf_line )); then
+  printf '%s: the image must get its pacman.conf before the build repository is added to the profile\n' "$IMAGE_WORKFLOW" >&2
+  exit 1
+fi
+# The push run on develop builds for the snapshot an image build asks for by
+# default; if the two drift, that run prepares packages nobody uses.
+image_default="$(ruby -ryaml -e 'd = YAML.load(File.read(ARGV[0])); puts (d["on"] || d[true]).dig("workflow_dispatch", "inputs", "pacman_snapshot", "default")' "$IMAGE_WORKFLOW")"
+[[ -n "$image_default" ]] || { printf '%s: no default pacman_snapshot\n' "$IMAGE_WORKFLOW" >&2; exit 1; }
+if grep -o "inputs.pacman_snapshot || '[^']*'" .github/workflows/build-packages.yaml | grep -Fv "'$image_default'"; then
+  printf 'build-packages.yaml: the push-run snapshot must equal the image default %s\n' "$image_default" >&2
+  exit 1
+fi
+grep -Fq "inputs.pacman_snapshot || '$image_default'" .github/workflows/build-packages.yaml || {
+  printf 'build-packages.yaml: no push-run snapshot default found\n' >&2
+  exit 1
+}
+# feral-display's package name hashes components/feral-controld/contentpath
+# because its egress module imports that package. Another import from
+# feral-controld would be an input the hash does not cover.
+if grep -rhoE '"github.com/feral-file/ffos-user/components/feral-controld/[^"]+"' components/feral-display --include='*.go' \
+    | sort -u | grep -Fv '"github.com/feral-file/ffos-user/components/feral-controld/contentpath"'; then
+  printf 'feral-display imports the feral-controld packages above; add them to INPUTS in scripts/package-set.py\n' >&2
+  exit 1
+fi
+
+log "Checking image package prefetch"
+# ffos#163: the image workflow downloads its package set with a bounded retry
+# before mkarchiso. Without the step, one stalled download kills the build
+# after every package has been made.
+prefetch_line="$(grep -n 'name: Prefetch image packages' "$IMAGE_WORKFLOW" | head -n1 | cut -d: -f1)"
+mkarchiso_line="$(grep -n 'mkarchiso -v' "$IMAGE_WORKFLOW" | head -n1 | cut -d: -f1)"
+if [[ -z "$prefetch_line" || -z "$mkarchiso_line" ]] || (( prefetch_line > mkarchiso_line )); then
+  printf '%s: "Prefetch image packages" must run before mkarchiso (ffos#163)\n' "$IMAGE_WORKFLOW" >&2
+  exit 1
+fi
 
 log "Checking images ship the token-free mirrorlist"
 # The build container's /etc/pacman.d/mirrorlist carries the ff-arch-cache
 # access token (.github/actions/setup-pacman). An image must ship
-# mirrorlist.device, and each image workflow checks the root mkarchiso built
+# mirrorlist.device, and the image workflow checks the root mkarchiso built
 # before it signs or uploads anything. Unpinned, a workflow edit could publish
 # the token in every ISO with no failing build, so pin all three parts: nothing
-# copies the build mirrorlist, every image workflow copies the device one, and
-# the check sits directly after mkarchiso, identical in all three.
+# copies the build mirrorlist, the image workflow copies the device one, and
+# the check sits directly after mkarchiso.
 if grep -nE 'cp /etc/pacman\.d/mirrorlist[[:space:]]' .github/workflows/*.yml .github/workflows/*.yaml; then
   printf 'the lines above copy the build mirrorlist, which carries the arch-cache token; copy /etc/pacman.d/mirrorlist.device\n' >&2
   exit 1
 fi
-image_token_check() {
-  awk '/^          # The build container.s mirrorlist carries the ff-arch-cache token$/{on=1} on{print} on&&/would ship the ff-arch-cache mirror/{getline; print; getline; print; exit}' "$1"
+grep -qF 'cp /etc/pacman.d/mirrorlist.device /build/archiso-ff1/airootfs/etc/pacman.d/mirrorlist' "$IMAGE_WORKFLOW" || {
+  printf '%s: the image must be given /etc/pacman.d/mirrorlist.device\n' "$IMAGE_WORKFLOW" >&2
+  exit 1
 }
-reference_token_check=""
-for workflow in .github/workflows/build-image-to-cf.yml .github/workflows/pure-build-image-to-cf.yml .github/workflows/build-image-from-tags.yml; do
-  grep -qF 'cp /etc/pacman.d/mirrorlist.device /build/archiso-ff1/airootfs/etc/pacman.d/mirrorlist' "$workflow" || {
-    printf '%s: the image must be given /etc/pacman.d/mirrorlist.device\n' "$workflow" >&2
-    exit 1
-  }
-  block="$(image_token_check "$workflow")"
-  # The status test is part of the contract: `if grep ...; then fail` would
-  # read a grep error (status 2) as a clean image.
-  if ! grep -qF "grep -rIlF 'arch-cache.feralfile.io' \"\$image_etc\" || found=\$?" <<< "$block" ||
-     ! grep -qF "if [ \"\$found\" -ne 1 ]; then" <<< "$block" ||
-     [[ "$(grep -c 'exit 1' <<< "$block")" -ne 2 ]]; then
-    printf '%s: missing the arch-cache token check on the built image\n' "$workflow" >&2
-    exit 1
-  fi
-  if [[ -z "$reference_token_check" ]]; then
-    reference_token_check="$block"
-  elif [[ "$block" != "$reference_token_check" ]]; then
-    printf '%s: the arch-cache token check differs from build-image-to-cf.yml; keep the three copies identical\n' "$workflow" >&2
-    exit 1
-  fi
-  mkarchiso_line="$(grep -n 'mkarchiso -v' "$workflow" | head -n1 | cut -d: -f1)"
-  check_line="$(grep -n 'mirrorlist carries the ff-arch-cache token$' "$workflow" | head -n1 | cut -d: -f1)"
-  if [[ -z "$mkarchiso_line" ]] || (( check_line != mkarchiso_line + 1 )); then
-    printf '%s: the arch-cache token check must directly follow mkarchiso, before the ISO is signed or uploaded\n' "$workflow" >&2
-    exit 1
-  fi
-done
+token_check="$(awk '/^          # The build container.s mirrorlist carries the ff-arch-cache token$/{on=1} on{print} on&&/would ship the ff-arch-cache mirror/{getline; print; getline; print; exit}' "$IMAGE_WORKFLOW")"
+# The status test is part of the contract: `if grep ...; then fail` would
+# read a grep error (status 2) as a clean image.
+if ! grep -qF "grep -rIlF 'arch-cache.feralfile.io' \"\$image_etc\" || found=\$?" <<< "$token_check" ||
+   ! grep -qF "if [ \"\$found\" -ne 1 ]; then" <<< "$token_check" ||
+   [[ "$(grep -c 'exit 1' <<< "$token_check")" -ne 2 ]]; then
+  printf '%s: missing the arch-cache token check on the built image\n' "$IMAGE_WORKFLOW" >&2
+  exit 1
+fi
+mkarchiso_line="$(grep -n 'mkarchiso -v' "$IMAGE_WORKFLOW" | head -n1 | cut -d: -f1)"
+check_line="$(grep -n 'mirrorlist carries the ff-arch-cache token$' "$IMAGE_WORKFLOW" | head -n1 | cut -d: -f1)"
+if [[ -z "$mkarchiso_line" ]] || (( check_line != mkarchiso_line + 1 )); then
+  printf '%s: the arch-cache token check must directly follow mkarchiso, before the ISO is signed or uploaded\n' "$IMAGE_WORKFLOW" >&2
+  exit 1
+fi
 
 log "Checking FF1 log-stream image configuration"
 log_stream_workflows="$(grep -rl 'write_json .*controld\.json' .github/workflows | sort || true)"
-if [[ "$(printf '%s\n' "$log_stream_workflows" | grep -c .)" -ne 3 ]]; then
-  printf 'expected exactly three image workflows to generate controld.json with log streaming\n' >&2
+if [[ "$log_stream_workflows" != "$IMAGE_WORKFLOW" ]]; then
+  printf 'expected exactly the image workflow to generate controld.json with log streaming\n' >&2
   exit 1
 fi
 while IFS= read -r workflow; do
@@ -302,77 +326,50 @@ while IFS= read -r workflow; do
   fi
 done <<< "$log_stream_workflows"
 
-log "Checking controld.json secure-control release gate"
-# feral-file#3551: an image must not enable secure control (controld.json
-# .control) unless its ffos ref carries controller state across a full-image
-# OTA and its ffos-user ref carries the protocol. Each image workflow strips
-# .control after the controld.json overlay when ota-control-state.sh is
-# missing from the checked-out ffos ref or components/feral-controld/control
-# from the ffos-user ref (build-image-from-tags.yml can build older tags),
-# and fails when the ffos-user checkout is missing.
-# Pin that the gate is present, identical in all three, and placed after the
-# overlay.
-control_gate_block() {
-  awk '/^          # feral-file#3551 release ordering:/{on=1} on{print} on&&/^          # end feral-file#3551 control gate$/{exit}' "$1"
+log "Checking controld.json relay endpoint gate"
+# feral-file#3551: this image's feral-controld carries the v2 relay client,
+# and v2 eligibility follows control state on disk. An image whose
+# controld.json has no v2 endpoint leaves its devices with no route. The
+# endpoint comes from an environment secret, so the build is the only place
+# that can check it; pin that it does, after the overlay that writes the file.
+overlay_line="$(grep -n 'write_json "/build/archiso-ff1/airootfs/home/feralfile/.config/controld.json"' "$IMAGE_WORKFLOW" | head -n1 | cut -d: -f1)"
+gate_line="$(grep -n "jq -r '.relayV2.endpoint // \"\"'" "$IMAGE_WORKFLOW" | head -n1 | cut -d: -f1)"
+if [[ -z "$overlay_line" || -z "$gate_line" ]] || (( gate_line < overlay_line )); then
+  printf '%s: the build must fail on an empty .relayV2.endpoint, after the controld.json overlay (feral-file#3551)\n' "$IMAGE_WORKFLOW" >&2
+  exit 1
+fi
+[[ -d components/feral-controld/relaywire && -d components/feral-controld/control ]] || {
+  printf 'components/feral-controld lost relaywire/ or control/: the relay endpoint gate and the control marker assume both\n' >&2
+  exit 1
 }
-reference_gate=""
-for workflow in .github/workflows/build-image-to-cf.yml .github/workflows/pure-build-image-to-cf.yml .github/workflows/build-image-from-tags.yml; do
-  block="$(control_gate_block "$workflow")"
-  # The $GITHUB_WORKSPACE below is workflow text matched literally.
-  # shellcheck disable=SC2016
-  if [[ -z "$block" ]] \
-    || ! grep -Fq 'if [ ! -d "$GITHUB_WORKSPACE/ffos-user/components" ]; then' <<< "$block" \
-    || ! grep -Fq 'elif [ ! -f /build/archiso-ff1/airootfs/root/scripts/ota-control-state.sh ]; then' <<< "$block" \
-    || ! grep -Fq 'elif [ ! -d "$GITHUB_WORKSPACE/ffos-user/components/feral-controld/control" ]; then' <<< "$block" \
-    || ! grep -Fq "jq 'del(.control)'" <<< "$block" \
-    || ! grep -Fq 'if [ -d "$GITHUB_WORKSPACE/ffos-user/components/feral-controld/relaywire" ]' <<< "$block" \
-    || ! grep -Fq "jq -r '.relayV2.endpoint // \"\"'" <<< "$block" \
-    || ! grep -Fq 'end feral-file#3551 control gate' <<< "$block"; then
-    printf '%s: missing or incomplete controld.json control gate (feral-file#3551)\n' "$workflow" >&2
-    exit 1
-  fi
-  if [[ -z "$reference_gate" ]]; then
-    reference_gate="$block"
-  elif [[ "$block" != "$reference_gate" ]]; then
-    printf '%s: controld.json control gate differs from build-image-to-cf.yml; keep the three copies identical\n' "$workflow" >&2
-    exit 1
-  fi
-  overlay_line="$(grep -n 'write_json "/build/archiso-ff1/airootfs/home/feralfile/.config/controld.json"' "$workflow" | head -n1 | cut -d: -f1)"
-  gate_line="$(grep -n '^          # feral-file#3551 release ordering:' "$workflow" | head -n1 | cut -d: -f1)"
-  if [[ -z "$overlay_line" ]] || (( gate_line < overlay_line )); then
-    printf '%s: controld.json control gate must run after the controld.json overlay\n' "$workflow" >&2
-    exit 1
-  fi
-done
 [[ -f archiso-ff1/airootfs/root/scripts/ota-control-state.sh ]] || {
-  printf 'archiso-ff1/airootfs/root/scripts/ota-control-state.sh missing: the image workflows would strip .control from every build\n' >&2
+  printf 'archiso-ff1/airootfs/root/scripts/ota-control-state.sh missing: controller state would not survive an OTA\n' >&2
   exit 1
 }
 
 log "Checking feral-controld protocol capability marker"
-# feral-file#3551: the device's package rail and OTA guard install a
-# feral-controld where control state exists only when it provides
-# feral-controld-control-v1. Every workflow that generates the Go component
-# PKGBUILD must add that marker exactly when the ffos-user checkout carries
-# components/feral-controld/control/, or the first protocol release could
-# never be installed (and a pre-protocol build could slip through).
-for workflow in .github/workflows/build-components.yaml .github/workflows/manual-build-components.yaml .github/workflows/build-image-from-tags.yml; do
-  # The $COMP/$WORKDIR below are workflow text matched literally.
-  # shellcheck disable=SC2016
-  if ! grep -Fq "CONTROL_PROVIDES=\"provides=('feral-controld-control-v1')\"" "$workflow" \
-    || ! grep -Eq '^ +if \[ "\$COMP" = "feral-controld" \] && \[ -d ("\$WORKDIR/control"|control) \]; then$' "$workflow" \
-    || ! grep -Eq '^ +\$\{CONTROL_PROVIDES\}$' "$workflow"; then
-    printf '%s: Go PKGBUILD must add the feral-controld-control-v1 marker for a protocol checkout (feral-file#3551)\n' "$workflow" >&2
-    exit 1
-  fi
-  # A controld with the device-ID relay client (relaywire/) but no control
-  # authority would take plaintext commands from anyone who knows the device ID.
-  # shellcheck disable=SC2016
-  if ! grep -Eq '^ +if \[ "\$COMP" = "feral-controld" \] && \[ -d ("\$WORKDIR/relaywire"|relaywire) \] && \[ ! -d ("\$WORKDIR/control"|control) \]; then$' "$workflow"; then
-    printf '%s: Go PKGBUILD step must refuse a feral-controld with relaywire/ but no control/ (feral-file#3551)\n' "$workflow" >&2
-    exit 1
-  fi
-done
+# feral-file#3551: a device that holds controller state installs an image
+# only when the image's feral-controld provides feral-controld-control-v1
+# (ota-control-state.sh reads the candidate's pacman database). The recipe
+# must add that marker exactly when the source carries the protocol
+# (components/feral-controld/control/), or no device with an owner could
+# take the image.
+GO_RECIPE=packages/go-service/build.sh
+# The $COMP/$SRC below are recipe text matched literally.
+# shellcheck disable=SC2016
+if ! grep -Fq "CONTROL_PROVIDES=\"provides=('feral-controld-control-v1')\"" "$GO_RECIPE" \
+  || ! grep -Eq '^if \[ "\$COMP" = "feral-controld" \] && \[ -d "\$SRC/control" \]; then$' "$GO_RECIPE" \
+  || ! grep -Eq '^\$\{CONTROL_PROVIDES\}$' "$GO_RECIPE"; then
+  printf '%s: the PKGBUILD must add the feral-controld-control-v1 marker for a protocol checkout (feral-file#3551)\n' "$GO_RECIPE" >&2
+  exit 1
+fi
+# A controld with the device-ID relay client (relaywire/) but no control
+# authority would take plaintext commands from anyone who knows the device ID.
+# shellcheck disable=SC2016
+if ! grep -Eq '^if \[ "\$COMP" = "feral-controld" \] && \[ -d "\$SRC/relaywire" \] && \[ ! -d "\$SRC/control" \]; then$' "$GO_RECIPE"; then
+  printf '%s: the recipe must refuse a feral-controld with relaywire/ but no control/ (feral-file#3551)\n' "$GO_RECIPE" >&2
+  exit 1
+fi
 grep -Fq 'FF1_CONTROLD_MARKER="feral-controld-control-v1"' archiso-ff1/airootfs/root/scripts/ota-control-state.sh || {
   printf 'ota-control-state.sh: FF1_CONTROLD_MARKER must match the marker the component builds emit\n' >&2
   exit 1
@@ -395,8 +392,8 @@ done
 # Every workflow_dispatch workflow in this repo publishes to R2 under the
 # dispatch branch's prefix, so every one of them must be named in the guard's
 # workflow regex. Discovered, not hardcoded, so a new dispatchable workflow
-# cannot land unguarded: adding one means adding it to the guard (both repos)
-# and its tests in the same change. verify.yml is the one dispatchable
+# cannot land unguarded: adding one means adding it to the guard and its tests
+# in the same change. verify.yml is the one dispatchable
 # workflow that publishes nothing.
 guard_regex_line="$(grep -E "^guarded_workflow_re=" scripts/agent-iso-build-guard.sh)"
 [[ -n "$guard_regex_line" ]] || {
@@ -408,7 +405,7 @@ while IFS= read -r workflow; do
   stem="${stem%.yml}"; stem="${stem%.yaml}"
   [[ "$stem" == "verify" ]] && continue
   printf '%s' "$guard_regex_line" | grep -Fq "$stem" || {
-    printf '%s is workflow_dispatch-triggered but not listed in guarded_workflow_re in scripts/agent-iso-build-guard.sh (and its ffos-user lockstep copy)\n' "$workflow" >&2
+    printf '%s is workflow_dispatch-triggered but not listed in guarded_workflow_re in scripts/agent-iso-build-guard.sh\n' "$workflow" >&2
     exit 1
   }
 done < <(grep -lE '^[[:space:]]+workflow_dispatch:' .github/workflows/*.yml .github/workflows/*.yaml | sort)
@@ -670,9 +667,10 @@ log "Checking the factory ISO and the soak test stay deleted"
   printf 'factory-iso/ is deleted (the factory burn-in replaced it)\n' >&2
   exit 1
 }
-# The historical-tag workflow may only delete the retired files.
-tag_cleanup='.github/workflows/build-image-from-tags.yml:          rm -f /build/archiso-ff1/{efiboot/loader/entries/archiso-x86_64-linux-soak-test.conf,airootfs/usr/local/bin/websocat,airootfs/etc/sudoers.d/soaktest}'
-if grep -rHE 'soaktest|soak-test|websocat|factory_check|factory-check\.sh|display-check\.sh|kmscon' archiso-ff1 .github/workflows | grep -Fvx -- "$tag_cleanup"; then
+# scripts/test-display-check.sh tests the display check that runs on an
+# installed device (users/feralfile/scripts); its name in test-scripts.yaml's
+# path filter is not the factory ISO coming back.
+if grep -rHE 'soaktest|soak-test|websocat|factory_check|factory-check\.sh|display-check\.sh|kmscon' archiso-ff1 .github/workflows | grep -Fv -- "- 'scripts/test-display-check.sh'"; then
   printf 'the factory ISO / soak test are deleted; the lines above bring a piece back\n' >&2
   exit 1
 fi

@@ -1,0 +1,276 @@
+# Architecture Direction
+
+This document defines the canonical architectural direction for the device services in `ffos`.
+Agents should treat these rules as stable constraints when adding, refactoring, or removing code.
+
+---
+
+## Version posture
+
+This document describes the deployed architecture. Controller authorization
+is [`ff1-control-v1.md`](ff1-control-v1.md) (feral-file#3551): normative,
+implemented in `components/feral-controld/control`, and carried with the
+same envelopes on every transport — the LAN hub, the legacy topic relayer
+and relay v2 (ff-relayer#26). A transport never confers or
+changes authority. The earlier MQTT/mTLS "FF1 communication API v2" drafts
+(API contract, controller-authentication profile and migration plan) are
+deleted: nothing implemented them, and the control protocol with relay v2
+replaced them. The legacy relayer is retired under that contract's §15.4,
+not by a new wire protocol.
+
+These boundaries hold across that work:
+
+- `feral-controld` is the sole owner of runtime external control. Protocol
+  encoding, authentication and authorization live in focused boundary
+  packages (`control`, `controlgate`, `relaywire`); command policy must not
+  be hidden in transport handlers.
+- `feral-controld` also owns setup and recovery UX, including the recovery
+  SoftAP: reset preparation, physical confirmation, local erasure and
+  setup-state transitions are in-process, not a D-Bus contract (see "The
+  setupd merge" below).
+
+---
+
+## Canonical Service Boundaries
+
+Each service in `components/` has exactly one responsibility. That boundary must not grow to absorb unrelated concerns.
+
+| Service | Responsibility | Language |
+|---|---|---|
+| `feral-sys-monitord` | Observe and publish device health (CPU, RAM, disk, GPU, connectivity, system events) | Go |
+| `feral-watchdog` | Consume health signals and decide recovery actions (restart, clean disk, reboot) | Go |
+| `feral-controld` | Relayer connection and command routing **plus** the full device-setup domain: SoftAP provisioning, captive portal, OTA gate, on-screen setup narration, claiming, factory reset, log upload, and the LAN hub | Go |
+
+`feral-setupd` and `launcher-ui` no longer exist. The setup/recovery daemon was merged into `feral-controld` (see "The setupd merge" below); the kiosk (`feral-display` under Cage; the unit keeps its old name, `chromium-kiosk.service`) is launched directly by `users/feralfile/scripts/start-kiosk.sh`, not by a `launcher-ui` process. The repository contains no Rust.
+
+Rules for each boundary:
+
+- `feral-sys-monitord` is a **publisher only**. It must not make recovery decisions, reboot the system, or call other services. Callers pull from it via RPC or subscribe to its signals.
+- `feral-watchdog` is the **single owner of recovery policy**. It decides when to restart the kiosk, clean disk pressure, or reboot. Raw telemetry collection does not belong here; that belongs in `feral-sys-monitord`.
+- `feral-controld` is the **connectivity, command orchestration, and device-setup hub**. Since the setupd merge it deliberately owns first-run provisioning and recovery as well as runtime command routing — including the network dead-end **escape policy** (AP session bounds, the recheck cadence, the setup-incomplete episode, teardown narration invariants), described in `DEVICE_LIFECYCLE.md`, "AP session policy and network escape cadence". It remains the highest-risk service for architectural sprawl: keep the setup domain (`softap`, `portal`, `provisioning`, `wifictl`, `otagate`, `setupui`) and the runtime domain (`relayer`, `commandrouter`, `devicectl`, `playercontrol`, `playerlink`, `hub`) as legible sub-packages, and do not let unrelated device policy that belongs in `feral-watchdog` leak in.
+
+---
+
+## The setupd merge (fault-containment rationale)
+
+An earlier version of this document treated BLE provisioning as a hard isolation invariant: "BLE provisioning is owned entirely by `feral-setupd`." That boundary was **deliberately removed**. The former Rust `feral-setupd` daemon was folded into `feral-controld`, and BLE provisioning was replaced by SoftAP (a Wi-Fi hotspot + captive portal). The reasons are the new fault-containment story, and they should be treated as intentional direction, not drift:
+
+- **Single language.** The device-services surface is now Go end to end. Rust, `cargo`, and the BLE/GATT stack are gone. There is one build toolchain, one test story, and one set of readability rules.
+- **In-process supervision domain.** The setup flow and the runtime command path share one process, one state store, and one connectivity view. The provisioning event loop runs under a panic-recovering supervisor (`provisioning/supervisor.go`, capped exponential backoff) that contains panics *inside* the loop without tearing down the daemon. Cross-process D-Bus round-trips that used to coordinate controld↔setupd (`GetRelayerTopicID`, `show_pairing_qr_code`, `factory_reset`, `system_update`, `upload_logs`) are now direct in-process calls.
+- **Relaxed StartLimit.** Because `feral-controld` is now the device's **only** provisioning path — there is no BLE fallback — its unit sets `StartLimitIntervalSec=0` (`users/feralfile/systemd-services/feral-controld.service`). Fast repeated crashes must degrade into slow `Restart=always` retries (`RestartSec=5`), never latch into a permanent `start-limit-hit` dead state that would strand setup on an offline device.
+- **Provisioning-first startup.** `main.go` brings the LAN hub, mDNS, and the provisioning domain up **before** the relayer init and the player-link wiring, and the relayer connect is best-effort and never fatal. A relayer failure, or a player socket that is not up yet, cannot abort device setup or the LAN recovery channel. `users/feralfile/.start-services.sh` starts `feral-controld.service` first, with `--no-block`, for the same reason.
+
+Process-level crash recovery remains systemd's job; the in-process supervisor only contains panics within the provisioning loop.
+
+---
+
+## Deliberately-open LAN surface (release-scoped, pending security sign-off)
+
+This release ships three LAN-facing surfaces that are open, wholly or in part, **without** authentication. They are accepted, release-scoped decisions, not oversights, each named here for security sign-off. The command API's end state is the feral-file#3551 control protocol with its LAN-open rule (item 1, normative in `docs/ff1-control-v1.md`), which replaced the earlier v2 screen-anchored LAN pairing plan (issue [#3471](https://github.com/feral-file/ffos-user/issues/3471)).
+
+1. **Command API on `:1111`, open to the device's own network for what can be undone.** `POST /api/cast` on the LAN hub accepts the same command envelope as the relayer and routes it through the same `commandrouter`. The hub's single shared middleware (`hub/middleware.go`) is the one chokepoint every hub route passes through, and its first authorization check is the **local-source rule** (`hub/localsource.go`, feral-file#3551): a request from a source that is not loopback, private or link-local (RFC 1918, `169.254/16`, `fe80::/10`, `fc00::/7`), CGNAT (`100.64/10`, Tailscale, which ffos's `feral_owner` filter limits to the owner's tailnet address) or on-link to one of the device's interface prefixes (read per request) is refused `403 lan_only` on every route, envelopes and the notification WebSocket included. Remote control is relay v2's job.
+   - **The control protocol (feral-file#3551, `docs/ff1-control-v1.md`), started by `control.enabled` in `controld.json` (default off; off on a device without control state, the hub admits every command from a local source, as before the protocol). It fails closed: a device that has control state on disk (`.state/control/` or the factory-reset tombstone `.state/control.retired`) runs the protocol whatever the config says, because `controld.json` is replaced by every full-image OTA.** When on, FF1 is the only authority on every route. Each controller holds its own P-256 keys and an owner- or controller-tier grant in `.state/control/`; an authorized request is an `ff1Envelope` display carrying a signed (ES256) and encrypted (ECDH-ES/A256GCM) JWE, admitted by `control.Authority.Open` with a durable per-controller replay window, and answered with a reply signed by the device key and encrypted to the request's reply key. The hub (`hub/control.go`) and the relayer path (`mediator.handleRelayerMessage`) both hand envelopes to `controlgate.Gate`, which runs the admitted command through the same storm-gated router with the `control.Principal` on the context; `commandrouter.Process` re-checks the tier before any handler or the player fallthrough, and the storm gate's dedupe key includes the controller.
+   - **The LAN-open rule (§7.2).** On the device's own network anyone may run what the next command can undo: the controller tier (`control/tiers.go`), which is therefore also the LAN-open set (playback, offline cache, status reads, volume, DDC, sleep and wake, `reboot`, `uploadLogs`, input to the work on screen, which reaches nothing a LAN `displayPlaylist` cannot, `connect`, which a non-owner cannot use to claim). What cannot be undone (`sshAccess`, `factoryReset`, `startWifiSetup`, `updateToLatestVersion`, `shutdown`, owner settings) is owner tier and needs an owner's envelope on every route, before an owner exists too; before an owner exists the LAN also admits `showPairingQRCode`, the first-owner path. Once an owner exists the LAN-open set stays open while the owner's switch is open (`setLanControl`, persisted in `.state/control/lan.json`, default open, fail-closed on a damaged file, never a lock); closed, the LAN refuses all plaintext (`403 enrollment_required`). In either case an owned device closes `/api/screenshot` (it has no envelope form) and status withholds the topic. Notifications are sealed per active grant; with the switch open the LAN WebSocket also carries the four status types in plaintext, never mint pairing or approval requests. Images from the 3.0.0 LAN-open build carry no legacy `relayer` block, so the legacy relayer's plaintext rules (`legacy`: everything; owned: controller tier) apply only to older images.
+   - **Pairing.** The first owner enrolls with a single-use invitation carried in the claim QR (physical presence: sight of the screen is the whole credential, and the phone need not be on the device's network, `docs/ff1-control-v1.md` §5.1). Later controllers are added by owner-initiated registration (§5.6): the controller shows its keys as a QR, an owner registers them with `registerController`, and the controller then enrolls; neither the device's screen nor the same Wi-Fi is needed. A controller grant is what a phone needs to control the device from off its network. An owned device no longer paints a claim QR for a second phone, and the app has no button that asks it to (feral-file#3551, feral-file/ff-app#1216). The older `requestAccess` flow, where an owner approves against a 6-digit code bound to the device key, remains only as a LAN-only fallback that current clients no longer offer. A sole-phone owner who lost that phone recovers by factory reset.
+   - **Reset and corruption.** A factory reset first writes the tombstone `.state/control.retired` (which keeps the device locked if the reset rolls back), then deletes `.state/control/`, and fails if either step fails. A corrupt control directory is `locked` (envelopes refused, LAN plaintext refused), never silently unowned.
+   - **Residuals.** By design, anyone on the device's network can run the LAN-open set on an owned device while the switch is open; an owner on a shared network (office, hotel, museum) closes it. A DDC power off (VCP D6) cannot be undone over DDC on some panels. No LAN-served payload of a claimed device carries the topic: the `getDeviceStatus` reply and the `/api/notification` WebSocket payloads (`device_status`, `player_status`; the overlay field reports only owner/state, never the claim-QR URL), `/metrics`, and mDNS TXT (`id`/`name`/`claimed`/`api`) were audited for it. The setup access point's captive portal keeps its own residual (`docs/ff1-control-v1.md` §13).
+2. **Prometheus `/metrics` on the LAN.** The hub serves playback metrics in Prometheus text format at `:1111/metrics`, unauthenticated, on the same surface.
+3. **System-wide unprivileged-port floor.** `feral-controld` runs as a `systemd --user` service (uid 1000) where `CAP_NET_BIND_SERVICE` is inert, so the captive portal binds `:80` by lowering the system-wide unprivileged-port floor: `net.ipv4.ip_unprivileged_port_start=80`. This sysctl is set in the base image (`archiso-ff1/airootfs/etc/sysctl.d/10-unprivileged-port-start.conf`), not in this repository, and it applies to **every** process on the device, not just the portal.
+
+Deployments treat the LAN as a trust boundary for what is still open on it: the LAN-open command set (until the owner closes it), `/metrics`, and an ownerless device. The `contract` field on `GET /api/status` (value `"1"`) exists for the dual-running window that retiring the open surface requires — see `docs/api-design.md`.
+
+---
+
+## Cross-Service Communication Contracts
+
+### Primary IPC: D-Bus (session bus, user scope)
+
+D-Bus remains the canonical inter-service transport on-device between the **remaining** daemons.
+
+**Signal direction** (one-way, fire-and-forget):
+
+```
+feral-sys-monitord  --[sysmetrics]-----------> feral-controld
+                    --[sysmetrics]-----------> feral-watchdog
+                    --[connectivity_change]--> feral-controld
+                    --[connectivity_change]--> feral-watchdog
+                    --[sysevent]-------------> feral-watchdog
+```
+
+`feral-controld` emits no D-Bus signal. Its former `cdp_stuck` report
+(ffos-user#356) was removed with the CDP client that produced it.
+
+**RPC direction** (request/response):
+
+```
+feral-controld  --[GetConnectivityStatus]--> feral-sys-monitord
+```
+
+The former controld→setupd signals (`show_pairing_qr_code`, `factory_reset`, `system_update`, `upload_logs`, `upload_logs_with_bundle`) and the `GetRelayerTopicID` RPC no longer cross a process boundary: those handlers now live inside `feral-controld` and are invoked directly. `com.feralfile.controld`'s `dbus` package exports the inbound `feral-sys-monitord` constants it consumes.
+
+### External transport: WebSocket relayer
+
+`feral-controld` maintains a persistent WebSocket connection to the remote relayer endpoint. Remote commands from the mobile app arrive over this connection. `feral-controld` routes them locally to either the device executor (device-control commands) or the native host over Unix IPC (playback/presentation commands). No other service connects to the relayer.
+
+There are two relayers, independent of each other: the legacy topic relayer (`relayer.endpoint`) and relay v2 (`relayV2.endpoint`, `docs/ff1-control-v1.md` §10), on which the device holds two sockets, one on the keyed channel `thumb(devSig)` and one on the device-ID channel. The legacy one is optional (feral-file#3551 G3). In G3 a missing `relayer` block or an empty endpoint means no legacy relayer, and images from the 3.0.0 LAN-open build on ship **no `relayer` block** (the release operator deleted it from every environment's `FERAL_CONTROLD_CONFIG_JSON`; a pre-G3 controld would crash-loop on such a config, so no image is built from an older ref, `docs/ff1-control-v1.md` §15.4). A legacy topic a device stored before that OTA is inert. On an image that still configures one, any permanent legacy dial error (404/410 handshake, NXDOMAIN, bad URL) latches it retired (`ErrLegacyRetired`) instead of exiting the daemon: every permanent class survives a restart, so exiting fixed nothing. While latched it dials only on an escalating probe (1 min doubling to 1 h; a successful dial clears the latch) and once per offline→online edge (`AllowRetiredProbe`, from the mediator), because a captive portal or filtering resolver also returns a non-temporary DNS failure and a legacy-claimed device must heal when the network does. A probe that meets a transient error runs the ordinary retry loop; only a permanent error re-latches. v2 is dialed only with a control authority, which a device without control state gets only from `control.enabled`, so a G3 image ships `control.enabled=true` with `relayV2.endpoint` (`docs/ff1-control-v1.md` §7.2, §15.4). The netlog probe host follows the v2 endpoint first, then the legacy one, then the support-logs host. Pre-G3 firmware exits instead and redials on every heartbeat, which is why the legacy host's shutdown waits for the fleet (`docs/ff1-control-v1.md` §15.4).
+
+### Native player control and recovery
+
+The ordinary kiosk is `components/feral-display`, a C++ host with CEF software rendering
+and an isolated libmpv media worker. Controld preserves external authentication,
+source admission, verification and device operations; the host owns playback,
+presentation, scheduling and durable state. Their boundary is the versioned,
+bounded Unix protocol in `components/feral-display/protocol/README.md`, not JavaScript.
+[Playback plan v1](../components/feral-display/protocol/playback-plan.md)
+places DP-1 interpretation, duration, authored settings, override permissions
+and card content in controld. The display persists the executable projection
+and applies permitted local adjustments. Artwork documents are top-level
+unprivileged content, independent of device UI.
+
+`playercontrol.Native` maps normal casts and policy/overlay commands. Refresher
+fetches carry the pre-fetch instance/generation fence, and must not target an
+outgoing presentation from another cast. The host executes displayAt and boot
+intent; Go no longer runs competing playlist timers. `playerlink.Reconciler`
+observes runtime instances and replays only device-owned intent. Artwork changes
+never trigger reconnection/recast. Reaffirming awake state is idempotent.
+
+Setup narration uses typed `overlay.setup.v1` and its own owner arbitration.
+Pairing/session trust remains in controld. Overlay replay survives host restart;
+no renderer navigation can remove its command interface. Watchdog probes the
+native command loop and retains bounded process escalation with display/VT/OTA
+suppression. Renderer retries belong to the host; whole-process/GPU recovery
+belongs to watchdog/systemd. Thermal/service warnings never navigate playback.
+
+`chromium-kiosk.service` retains its operational name but launches the native
+host under Cage. It does not require `feral-player.service`. The ready target
+observes the host socket; controld starts independently for headless provisioning.
+Controld reaches the player only through `playerlink`: typed operations on the
+host's Unix socket, never JavaScript evaluation. The old CDP client,
+session/readiness, boot page-recovery, kiosk Fetch replay, its loopback static
+server (`:8082`), the kiosk User-Agent interceptor and the DevTools screenshot
+backend are deleted. Historical CDP incident discussions elsewhere in this
+document do not authorize restoring that architecture. The isolated offline
+capture browser keeps its own DevTools client and is never the player; native
+cache replay/onchfs bridging is still an explicit acceptance gap, not a hidden
+kiosk DevTools dependency.
+
+### Local device control: LAN hub (port 1111)
+
+`feral-controld` exposes an HTTP server on `0.0.0.0:1111` (`hub` package). Unlike the earlier optional WebSocket hub, the listener now binds **unconditionally** at boot (gated only by the `enableHub` config flag, which defaults on): it is the BLE-replacement LAN recovery channel and must stay reachable whenever there is a link. It exposes `POST /api/cast` (relayer command envelope), `GET /api/status` (legacy, contract `"1"`), `GET /api/v2/status` (the LAN pairing surface, contract `"2"` — old firmware 404s here, which is how the app gates pairability), `GET /api/screenshot` (bounded PNG of the active Cage output), `GET → WS /api/notification`, and `GET /metrics`, all through one shared middleware. See `docs/api-design.md` for the wire surface and the open-LAN caveats above.
+
+Screenshot capture reads the active Cage output through `grim`, apart from the player command connection, so a slow capture cannot hold up commands or status. The result proves what the compositor presented; it does not prove HDMI or physical-panel output.
+
+### Service discovery: mDNS
+
+`feral-controld` advertises the device via mDNS (`_ff1._tcp`, `mdns` package). Unlike the hub listener, mDNS **discoverability** is link-keyed: it comes up whenever there is any network link (ethernet or Wi-Fi), independent of internet reachability or relayer connectivity, and is torn down when the link drops. The TXT record carries `id`, `name`, and `claimed` (always published, even when `false`). A claim-state flip triggers a Stop+Start re-registration so resolvers see the new `claimed` value.
+
+### Panel control: DDC/CI via `ddcutil`
+
+`feral-controld`'s `devicectl` executor drives the attached panel over DDC/CI using the `ddcutil` CLI. Remote or hub commands `ddcPanelControl` and `ddcPanelStatus` map to brightness, contrast, speaker volume, and power VCPs on the default display (there is no mute: MCCS VCP 0x8D is a different function on the Toko driver board, so neither controld nor the factory checks touch it; set volume 0 to silence the panel speaker); the helper wraps `ddcutil` with a lightweight retry/recovery run when the tool reports display-not-found or missing VCP output.
+
+### Mobile provisioning: SoftAP + captive portal
+
+First-run and offline-recovery provisioning is done over a NetworkManager Wi-Fi hotspot (`softap`) and a device-served captive portal (`portal`), coordinated by the `provisioning` state machine and executed by `wifictl`. There is no BLE/GATT surface. The AP SSID is `FF1-<device_id>`, with a new random WPA2 password for every setup, and the portal binds `:80`. See `docs/api-design.md`, "SoftAP provisioning and captive portal", for the contract and `docs/DEVICE_LIFECYCLE.md` for the flow.
+
+---
+
+## Kiosk and Daemon Logic Ownership
+
+The FF1 native player uses CEF for web works and libmpv for standalone media across live, downloaded and signed capsule playback. A capsule supplies verified offline assets. Its engine pin describes the publisher’s reference render and does not select a device executable.
+
+The boundary between kiosk/UI code and daemon logic:
+
+- **Daemons own all state, policy, and side effects.** Daemons decide what to show, when to update, and what to do on errors.
+- **The native host renders the UI.** `feral-display` shows artwork (CEF for web works, libmpv for standalone media) and the setup and pairing overlays. `feral-controld` drives it over the host socket (`playerlink.Client`), not by modifying files on disk at runtime: playback commands go through `playercontrol.Native`, and setup narration is sent by `setupui` directly as `overlay.set` with owner `setup` (`SetOverlay`). There is no separate setup web page.
+- **Mint pairing display belongs to the player UI.** `feral-controld` owns broker/session state and sends the `mintPairingDisplay` command, which `playercontrol.Native` delivers to the host as a pairing overlay above active artwork playback; there is no separate mint-pairing QR page.
+- **The kiosk is a one-shot launcher script.** `users/feralfile/scripts/start-kiosk.sh` waits for a display (failing open) and launches `feral-display` under Cage. It contains no business logic and no daemon lifecycle.
+- **The kiosk deliberately does not gate on the network** (a blocked kiosk is a black screen). Retrying a work that failed to load is the native player's job (`components/feral-display/docs/BEHAVIOR.md`); `feral-controld` has no boot-time player recovery. The state machine that reloaded the Chromium page on the boot's first online transition (`devicectl/boot_recovery.go`, `playersession`) is deleted.
+- **UI does not call daemons directly** except through the LAN hub (when a local client sends commands to controld on port 1111). All other control flows originate in daemons and push into the native host over its socket.
+
+When adding new behavior that spans UI and daemon logic:
+1. The state and decision logic goes in a daemon (usually `feral-controld`).
+2. The daemon sends it to the native host over the socket: a playback command through `playercontrol.Native`, or an overlay it owns through `playerlink.Client.SetOverlay` (as `setupui` does).
+3. The UI renders what it is told.
+
+---
+
+## Persistence and State Ownership
+
+Each service owns its own state files exclusively. No service should read or write another service's state file.
+
+| Owner | File | Contents |
+|---|---|---|
+| `feral-controld` | `/home/feralfile/.state/controld.state` | Relayer topic ID, connected device (ID, name, platform) |
+| `feral-controld` | `/home/feralfile/.state/screen-orientation` | Last committed screen orientation value |
+| `feral-controld` | `/home/feralfile/.state/display-at-playlist.json` | Refreshable source identity for the active item-level `displayAt` display request. The resolved full playlist is memory-only and is refetched after a controld-only restart; if refetch fails, the player keeps its current artwork until a later retry succeeds |
+| `feral-controld` | `/home/feralfile/.state/analytics-toggle-off` | Presence = analytics disabled |
+| `feral-controld` | `/home/feralfile/.state/beta-features-toggle-on` | Presence = beta features enabled |
+| `feral-controld` | `/home/feralfile/.state/saved-volume` | Persisted volume level |
+| `feral-controld` | `/home/feralfile/.state/device-name.json` | Owner-set display label for this unit. Never the identity — the hostname remains the serial. Cleared by factory reset; every read failure degrades to the serial so a bad record cannot make the device undiscoverable |
+| `feral-controld` | `/home/feralfile/.state/media-health/store.db` | The media observation store (feral-file/ffos-user#392, `components/feral-controld/mediahealth`): one bbolt record per playlist item source with this device's verdict (`ok`/`broken`/`suspect`), category, reason, layer and play statistics. Permanent and unbounded by count; cleared by factory reset; a full-image OTA carries it best effort (`ota-control-state.sh`). Written by the accept-time L0 pass, the during-play lookahead and the player's list of finished plays; read for the set of broken sources the player skips and the `player_status.mediaHealth` annotation. The directory is the unit the carry and the reset operate on |
+| `feral-controld` | `/home/feralfile/.cache/offline-artworks/` | The offline cache's content-addressed store (layout in `components/feral-controld/offlinecache/store.go`). Written on every device, the offline cache feature on or off: onchfs works are read from chain into it and served by its replay (ffos-user#427, `components/feral-controld/onchfs`). With the feature off only onchfs records live there, bounded at 512 MiB by their producer. |
+| updater scripts | `/home/feralfile/ff1-config.json` | Device branch, current version, update channel URLs (read-only at runtime by services) |
+| system | `/etc/hostname` | Device hostname (read-only at runtime; used by `controld` for mDNS identity, the SoftAP SSID, and the device id) |
+| `feral-watchdog` | `/home/feralfile/.state/failed_recovery_version` | Version of a recovery candidate that failed to boot |
+| `feral-watchdog` | `/home/feralfile/.state/watchdog-chromium-fallback.json` | Consecutive boots that ended in a Chromium fallback-hold reboot (ffos-user#254); at the cap the watchdog parks on the fallback screen instead of rebooting. Deleted on the first healthy native socket probe; an unreadable record reads as zero (reboot, never park) |
+
+The former `feral-setupd` state file (`/home/feralfile/.state/setupd`, with `setup_phase` / `pre_failure_phase` / `topic_id` / `connected`) is gone. The merged OTA gate (`otagate`) tracks update state in memory (`Mode`/`Result` enums and an in-memory permanent-failure latch) rather than persisting a durable setup-phase machine; the relayer topic lives in `controld.state`; the live setup/provisioning state is derived from the `provisioning` machine, not a file.
+
+Rules:
+- State writes must be atomic. Use write-to-temp-then-rename (`FILE.tmp` → `FILE`).
+- State files are human-readable text (JSON for `controld.state`).
+- State is not a message bus. Services that need to react to changes in another service's state must use D-Bus signals, not file polling.
+- `ff1-config.json` is read-only at runtime for all services. Only updater scripts write it. It does not control the local player URL.
+- SSH authorized keys (`/home/feralfile/.ssh/authorized_keys`) are managed by `feral-controld` on behalf of the `sshAccess` command.
+
+---
+
+## Migration and Compatibility Expectations
+
+### Btrfs snapshot system
+
+The device uses a two-version (v1 and v2) btrfs snapshot system. Agents must not modify update or factory reset scripts without reading `docs/SNAPSHOT_SYSTEM_V2_FLOW.md`. The key invariant:
+
+- The btrfs default subvolume (`@snapshots/@`) is only changed **after** a successful boot from a candidate subvolume. Candidates boot exactly once via `bootctl set-oneshot`.
+- The marker file `var/lib/factory_reset/support_v2_root_snapshot` inside a snapshot distinguishes v2 from v1 layout. Both layouts must remain supported in the rollback initcpio hook.
+
+Factory reset is a security-relevant special case: `feral-controld` starts `set-factory-boot.service` (via `systemctl`) which stages a one-shot boot into the pristine factory snapshot and reboots. It **abandons** the running subvolume rather than wiping it — and per the one-shot rule above, the btrfs default is left pointing at `@snapshots/@`, so a candidate that fails to boot silently returns the device to the running subvolume with the reset never having happened. `controld` therefore clears the persisted claim in-process at reset time (`clearPersistedClaim` — relayer topic AND `ConnectedDevice`), so a rollback (or a failed unit start) cannot leave a resold device commandable on the old topic. On the success path that write is redundant: the state file lives inside the root subvolume, which the candidate boot discards wholesale.
+
+That clear also **arms** what it needs held off, because it is what flips the device unclaimed while the process keeps running: the auto-claim flow (which repaints "finalizing" and then the claim QR over the `factory_reset` narration), and every inbound command whose effect is written under the root subvolume and would therefore survive a rollback — `connect` re-persisting `ConnectedDevice`, `sshAccess` writing `authorized_keys`, the analytics/beta toggles writing state sentinels, and `updateToLatestVersion` arming a competing `bootctl` one-shot that can displace the reset's own. `controld` therefore latches `resetStaged` for the reset's duration: the auto-claim flow is suppressed, and the command surface closes down to read-only reporting. That closure is enforced in `commandrouter.Process` rather than in `devicectl` — it is the one dispatch point every transport (relayer mediator, LAN hub, OOM recovery) and every command family (device control, mint pairing, offline cache, player) passes through, and a guard inside `devicectl.Execute` would silently miss three of those four families.
+
+The latch is released on the two paths where the reboot provably is not coming: the unit failing to start, and a **stuck-reset watchdog**. The watchdog is not optional — `set-factory-boot.service` is `Type=simple`, so `systemctl start` returns as soon as `factory_reset.sh` is spawned and says nothing about whether the reset was staged; that script can still exit non-zero (it runs under `set -euo pipefail`) before reaching `bootctl set-oneshot`. Without the release, a device would sit unclaimed, refusing commands, behind a "do not power off" panel until it was power-cycled. Still being alive when the timeout elapses IS the "no reboot completed" signal — the same detection-free design as the OTA gate's post-ladder watchdog. It cannot distinguish "never staged" from "shutdown itself is hanging past the timeout", but the process is being killed either way, so a release on that path is moot.
+
+The trigger for the claim-QR repaint is any relayer reconnect: with the topic cleared, a reconnect draws a fresh one, and that empty→set assignment edge fires the mediator's topic observer. Both the relayer's own read-loop reconnect and the mediator's sysmetrics reconcile reach it, so the guard is on the flow, not on any one reconnect path. For the same reason the LIVE relayer session is deliberately **not** closed at reset time: closing it forced exactly that reconnect (it was the most reliable way to trip the repaint), and it made the command's own ack undeliverable. The accepted trade is that the former owner's established WebSocket stays connected until the reboot lands; what it can still reach through it is the read-only allowlist above.
+
+### Service state files
+
+State files use JSON with forward-compatible field addition. Adding new fields is safe (unknown fields are silently ignored on read). Renaming or removing fields requires both a migration and a coordinated release.
+
+### D-Bus contracts
+
+D-Bus interface names, method names, signal names, and payload shapes are cross-service contracts. Changing any of them requires updating all producers and consumers in the same PR and updating `docs/api-design.md`.
+
+### Package versions
+
+A package version is `0.<input hash>` (`scripts/package-set.py`): it names a build, not an API level. Every component in an image is built from the same commit, so a breaking change to a service API lands with its callers in one change.
+
+---
+
+## Current-v1 invariants agents must not break
+
+These invariants apply while the v1 compatibility gates remain active. Retiring
+a v1 transport follows `ff1-control-v1.md` §15; no individual v1 transport may
+be removed or repurposed in isolation.
+
+1. `feral-sys-monitord` emits signals; it never takes recovery actions or calls other services.
+2. `feral-watchdog` consumes signals; it never emits its own D-Bus health signals.
+3. `feral-controld` is the only service that connects to the remote relayer.
+4. The native player's command socket (`playerlink`) is used by `feral-controld` (playback commands, overlays, setup narration) and probed by `feral-watchdog` (health). Normal playback opens no DevTools port; the only product DevTools endpoint is the offline cache's own capture Chromium (`:9223`), driven by `feral-controld` alone.
+5. Provisioning has exactly one owner (`feral-controld`, via SoftAP + captive portal). There is no BLE/GATT surface and no second provisioning path.
+6. State files under `/home/feralfile/.state/` are single-owner. No two services write the same file.
+7. The kiosk (`feral-display` under Cage) is launched by `start-kiosk.sh`; it does not restart the host after a crash — `feral-watchdog` or systemd does.
+8. The LAN hub listener (port 1111) binds unconditionally when `enableHub` is on (its default); it is the LAN recovery channel and must not be re-gated on internet or relayer state. mDNS discoverability, by contrast, is link-keyed.
+9. `feral-controld`'s startup brings the hub, mDNS, and provisioning up before the relayer init and the player-link wiring, and the relayer connect is never fatal. Do not reorder so that a relayer or player socket failure can abort setup.
+10. `feral-sys-monitord` exposes D-Bus RPC (`GetConnectivityStatus`, `GetSysMetrics`), relied on by `feral-controld`. Do not remove without a coordinated update to all callers.
+11. The `:1111` command API's open LAN-open set (feral-file#3551: the controller tier, local sources only, while the owner's switch is open), `:1111/metrics`, and the system-wide `ip_unprivileged_port_start=80` sysctl are accepted, release-scoped surfaces ("Deliberately-open LAN surface" above). A command joins the controller tier, and so the LAN-open set, only if the next command can undo it. Add LAN authorization at the hub's shared middleware chokepoint (the local-source check lives there) or in the §7.2 policy, not by diverging individual routes.
+12. `feral-controld` may REPORT a health condition to `feral-watchdog` over D-Bus (none today; the former `cdp_stuck` report, ffos-user#356, went with the CDP client), but must never itself call `systemctl restart`/`reboot` on Chromium's behalf or decide to. `feral-watchdog`'s `ChromiumMonitor` remains the sole owner of that decision, folding any such report into its existing restart/fallback-hold/reboot-cap ladder and suppression gates rather than acting on it directly.

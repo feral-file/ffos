@@ -1,0 +1,356 @@
+package devicectl
+
+import (
+	"context"
+	"encoding/json"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/golang/mock/gomock"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+	"go.uber.org/zap/zaptest"
+
+	"github.com/feral-file/ffos-user/components/feral-controld/ddc"
+	"github.com/feral-file/ffos-user/components/feral-controld/mocks"
+	"github.com/feral-file/ffos-user/components/feral-controld/sleepschedule"
+)
+
+// panelDDCTrackerStub supplies default implementations of the PanelDDC
+// tracker probes (ShouldPoll/Generation) for test fakes that don't exercise
+// them: always pollable, single display generation.
+type panelDDCTrackerStub struct{}
+
+func (panelDDCTrackerStub) ShouldPoll() bool   { return true }
+func (panelDDCTrackerStub) Generation() uint64 { return 0 }
+
+// slowBlockingPanelDDC blocks in ApplyControl until unblock is closed, so tests
+// can prove sleep transitions do not wait on DDC.
+type slowBlockingPanelDDC struct {
+	panelDDCTrackerStub
+	applyStarted chan struct{}
+	unblock      chan struct{}
+}
+
+func (s *slowBlockingPanelDDC) CollectStatus(ctx context.Context) (*ddc.DdcPanelStatus, error) {
+	return &ddc.DdcPanelStatus{}, nil
+}
+
+func (s *slowBlockingPanelDDC) ApplyControl(ctx context.Context, action ddc.DdcPanelAction, value json.RawMessage) error {
+	select {
+	case s.applyStarted <- struct{}{}:
+	default:
+	}
+	select {
+	case <-s.unblock:
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+}
+
+func TestApplySleepTransition_DoesNotBlockOnFfpPowerDDC(t *testing.T) {
+	ctrl := gomock.NewController(t)
+	mockPlayer := mocks.NewMockPlayer(ctrl)
+	mockPlayer.EXPECT().Send(gomock.Any()).Return(map[string]any{"message": map[string]any{"ok": true}}, nil)
+
+	applyStarted := make(chan struct{}, 1)
+	unblock := make(chan struct{})
+	panel := &slowBlockingPanelDDC{applyStarted: applyStarted, unblock: unblock}
+
+	e := &executor{
+		player:   mocks.CommandSender{Player: mockPlayer},
+		panelDDC: panel,
+		logger:   zaptest.NewLogger(t),
+	}
+
+	ctx := context.Background()
+	done := make(chan error, 1)
+	go func() {
+		done <- e.applySleepTransition(ctx, sleepschedule.StateSleeping, "test")
+	}()
+
+	select {
+	case err := <-done:
+		require.NoError(t, err)
+	case <-time.After(500 * time.Millisecond):
+		t.Fatal("applySleepTransition blocked; FFP DDC should run asynchronously")
+	}
+
+	select {
+	case <-applyStarted:
+	case <-time.After(2 * time.Second):
+		t.Fatal("expected ApplyControl to have started in background")
+	}
+
+	close(unblock)
+}
+
+func TestInvalidatePlayerSleepState_ForcesRedriveAfterPlayerRestart(t *testing.T) {
+	ctrl := gomock.NewController(t)
+	mockPlayer := mocks.NewMockPlayer(ctrl)
+	// The IfChanged path only re-drives the player while the player is ready.
+	mockPlayer.EXPECT().Ready().Return(true).AnyTimes()
+	// Exactly two player round-trips: the initial drive and the post-invalidation
+	// re-drive. The aligned tick in between must not send.
+	mockPlayer.EXPECT().Send(gomock.Any()).Return(map[string]any{"message": map[string]any{"ok": true}}, nil).Times(2)
+
+	e := &executor{
+		player: mocks.CommandSender{Player: mockPlayer},
+		logger: zaptest.NewLogger(t),
+	}
+	ctx := context.Background()
+
+	require.NoError(t, e.applySleepTransitionIfChanged(ctx, sleepschedule.StateSleeping, "test"))
+	// Aligned state: the de-dup skips the player.
+	require.NoError(t, e.applySleepTransitionIfChanged(ctx, sleepschedule.StateSleeping, "test"))
+
+	// Chromium restarted: the player web app reloaded awake while the tracker still
+	// says sleeping. Invalidation must make the next tick re-drive the player
+	// instead of skipping until the next schedule boundary.
+	e.invalidatePlayerSleepState()
+	require.NoError(t, e.applySleepTransitionIfChanged(ctx, sleepschedule.StateSleeping, "test"))
+}
+
+func TestInvalidatePlayerSleepState_UnsupportedExecutorIsNoOp(t *testing.T) {
+	ctrl := gomock.NewController(t)
+	// The exported helper takes the narrow Executor interface; an implementation
+	// without the private hook (e.g. a mock) must be a safe no-op, not a panic.
+	InvalidatePlayerSleepState(mocks.NewMockExecutor(ctrl), zaptest.NewLogger(t))
+}
+
+// TestSetSessionGeneration_WiresAndUnsupportedIsNoOp mirrors the other
+// devicectl seam setters' contract: the concrete executor picks it up, and a
+// caller passing something that lacks the private hook (a mock) degrades to a
+// no-op instead of a panic.
+func TestSetSessionGeneration_WiresAndUnsupportedIsNoOp(t *testing.T) {
+	e := &executor{logger: zaptest.NewLogger(t)}
+	SetSessionGeneration(e, func() uint64 { return 5 }, e.logger)
+	assert.Equal(t, uint64(5), e.currentGeneration())
+
+	ctrl := gomock.NewController(t)
+	SetSessionGeneration(mocks.NewMockExecutor(ctrl), func() uint64 { return 1 }, e.logger)
+}
+
+func TestCurrentGeneration_NilSeamReadsZero(t *testing.T) {
+	e := &executor{logger: zaptest.NewLogger(t)}
+	assert.Equal(t, uint64(0), e.currentGeneration())
+}
+
+// TestApplySleepTransitionLocked_GenerationStable_RecordsApplied is the
+// baseline: an unchanged generation across the setSleepMode send records
+// success exactly as before the re-check existed.
+func TestApplySleepTransitionLocked_GenerationStable_RecordsApplied(t *testing.T) {
+	ctrl := gomock.NewController(t)
+	mockPlayer := mocks.NewMockPlayer(ctrl)
+	mockPlayer.EXPECT().Send(gomock.Any()).Return(map[string]any{"message": map[string]any{"ok": true}}, nil)
+
+	e := &executor{
+		player:            mocks.CommandSender{Player: mockPlayer},
+		logger:            zaptest.NewLogger(t),
+		sessionGeneration: func() uint64 { return 7 },
+	}
+
+	err := e.applySleepTransitionLocked(context.Background(), sleepschedule.StateAwake, "test")
+	require.NoError(t, err)
+	assert.Equal(t, playerAwake, e.sleepPlayerState)
+	assert.Equal(t, sleepschedule.StateAwake, e.sleepLastGood)
+}
+
+// TestApplySleepTransitionLocked_GenerationMovedDuringSend_NotRecordedApplied
+// pins design doc §2.4: the send itself succeeds, but a generation that moved
+// WHILE it was in flight (a recovery navigation, reconnect, or watchdog
+// reload landing mid-apply) means the ACK may not describe the current
+// document — this must NOT be recorded as applied, so the schedule loop
+// re-drives against whatever document is current now, and it must NOT be
+// surfaced as an error (the send did not fail).
+func TestApplySleepTransitionLocked_GenerationMovedDuringSend_NotRecordedApplied(t *testing.T) {
+	ctrl := gomock.NewController(t)
+	mockPlayer := mocks.NewMockPlayer(ctrl)
+	gen := uint64(1)
+	mockPlayer.EXPECT().Send(gomock.Any()).DoAndReturn(
+		func(string) (interface{}, error) {
+			gen = 2 // the page changed generation while the send was in flight
+			return map[string]any{"message": map[string]any{"ok": true}}, nil
+		})
+
+	e := &executor{
+		player:            mocks.CommandSender{Player: mockPlayer},
+		logger:            zaptest.NewLogger(t),
+		sessionGeneration: func() uint64 { return gen },
+	}
+
+	err := e.applySleepTransitionLocked(context.Background(), sleepschedule.StateSleeping, "test")
+	// [minor #8] applySleepTransitionLocked itself returns the distinct
+	// errSleepTransitionGenerationRace sentinel (not nil) so the
+	// schedule-loop path re-drives; it is applySleepTransition (the RPC-facing wrapper, tested
+	// separately) that swallows this specific error before it reaches a
+	// manual-override caller — a generation race is not itself a send
+	// failure FROM THE CALLER'S perspective, but it IS unconfirmed from this
+	// function's own perspective.
+	require.ErrorIs(t, err, errSleepTransitionGenerationRace)
+	assert.Equal(t, playerUnknownFailed, e.sleepPlayerState, "must not record success across a generation change")
+	assert.Equal(t, sleepschedule.StateSleeping, e.sleepAttempted)
+}
+
+// TestApplySleepTransition_GenerationRace_SwallowsError pins minor #8 end to
+// end: applySleepTransition (the RPC-facing wrapper) must swallow the
+// generation-race sentinel — the send itself did not fail, so a manual
+// wakeNow still reports success to its caller — while the tracker does not
+// record the unconfirmed wake as applied.
+func TestApplySleepTransition_GenerationRace_SwallowsError(t *testing.T) {
+	ctrl := gomock.NewController(t)
+	mockPlayer := mocks.NewMockPlayer(ctrl)
+	mockPlayer.EXPECT().Ready().Return(true).AnyTimes()
+
+	gen := uint64(1)
+	firstSend := mockPlayer.EXPECT().Send(gomock.Any()).
+		Return(map[string]any{"message": map[string]any{"ok": true}}, nil).Times(1)
+	mockPlayer.EXPECT().Send(gomock.Any()).
+		DoAndReturn(func(string) (interface{}, error) {
+			gen = 2 // the page changed generation while THIS (wake) send was in flight
+			return map[string]any{"message": map[string]any{"ok": true}}, nil
+		}).Times(1).After(firstSend)
+
+	e := &executor{
+		player:            mocks.CommandSender{Player: mockPlayer},
+		logger:            zaptest.NewLogger(t),
+		sessionGeneration: func() uint64 { return gen },
+	}
+	ctx := context.Background()
+
+	require.NoError(t, e.applySleepTransition(ctx, sleepschedule.StateSleeping, "test-sleep"))
+
+	err := e.applySleepTransition(ctx, sleepschedule.StateAwake, "test-wake")
+	require.NoError(t, err, "a generation race must not surface to the RPC-facing caller")
+
+	e.sleepApplyMu.Lock()
+	state := e.sleepPlayerState
+	e.sleepApplyMu.Unlock()
+	assert.Equal(t, playerUnknownFailed, state, "the raced wake must not be recorded as applied")
+}
+
+// stagedPanelDDC waits on release before each ApplyControl so tests can interleave
+// sleep transitions and observe serialized DDC order.
+type stagedPanelDDC struct {
+	panelDDCTrackerStub
+	release chan struct{}
+
+	mu      sync.Mutex
+	powers  []string
+	entered chan struct{}
+}
+
+func (s *stagedPanelDDC) CollectStatus(ctx context.Context) (*ddc.DdcPanelStatus, error) {
+	return &ddc.DdcPanelStatus{}, nil
+}
+
+func (s *stagedPanelDDC) ApplyControl(ctx context.Context, action ddc.DdcPanelAction, value json.RawMessage) error {
+	select {
+	case s.entered <- struct{}{}:
+	default:
+	}
+	<-s.release
+	s.mu.Lock()
+	s.powers = append(s.powers, string(value))
+	s.mu.Unlock()
+	return nil
+}
+
+func (s *stagedPanelDDC) appliedPowers() []string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	out := make([]string, len(s.powers))
+	copy(out, s.powers)
+	return out
+}
+
+func TestApplySleepTransition_SerializesRapidFfpPowerChanges(t *testing.T) {
+	ctrl := gomock.NewController(t)
+	mockPlayer := mocks.NewMockPlayer(ctrl)
+	mockPlayer.EXPECT().Send(gomock.Any()).Return(map[string]any{"message": map[string]any{"ok": true}}, nil).Times(2)
+
+	release := make(chan struct{})
+	entered := make(chan struct{}, 2)
+	panel := &stagedPanelDDC{release: release, entered: entered}
+
+	e := &executor{
+		player:   mocks.CommandSender{Player: mockPlayer},
+		panelDDC: panel,
+		logger:   zaptest.NewLogger(t),
+	}
+
+	ctx := context.Background()
+	require.NoError(t, e.applySleepTransition(ctx, sleepschedule.StateSleeping, "t1"))
+
+	select {
+	case <-entered:
+	case <-time.After(2 * time.Second):
+		t.Fatal("expected first DDC apply to start")
+	}
+
+	require.NoError(t, e.applySleepTransition(ctx, sleepschedule.StateAwake, "t2"))
+
+	release <- struct{}{}
+	release <- struct{}{}
+
+	require.Eventually(t, func() bool {
+		p := panel.appliedPowers()
+		return len(p) >= 2
+	}, 3*time.Second, 20*time.Millisecond, "expected two DDC power applies")
+
+	p := panel.appliedPowers()
+	require.Equal(t, []string{`"standby"`, `"on"`}, p)
+}
+
+// tinyDelayPanelDDC adds a short delay so concurrent enqueue races the worker.
+type tinyDelayPanelDDC struct {
+	panelDDCTrackerStub
+	delay time.Duration
+}
+
+func (t *tinyDelayPanelDDC) CollectStatus(ctx context.Context) (*ddc.DdcPanelStatus, error) {
+	return &ddc.DdcPanelStatus{}, nil
+}
+
+func (t *tinyDelayPanelDDC) ApplyControl(ctx context.Context, action ddc.DdcPanelAction, value json.RawMessage) error {
+	if t.delay > 0 {
+		select {
+		case <-time.After(t.delay):
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+	}
+	return nil
+}
+
+func TestApplyFfpPowerStateAsyncConcurrentEnqueue(t *testing.T) {
+	ctrl := gomock.NewController(t)
+	mockPlayer := mocks.NewMockPlayer(ctrl)
+	mockPlayer.EXPECT().Send(gomock.Any()).AnyTimes().Return(map[string]any{"message": map[string]any{"ok": true}}, nil)
+
+	e := &executor{
+		player:   mocks.CommandSender{Player: mockPlayer},
+		panelDDC: &tinyDelayPanelDDC{delay: time.Millisecond},
+		logger:   zaptest.NewLogger(t),
+	}
+
+	const goroutines = 32
+	const iters = 64
+	var wg sync.WaitGroup
+	wg.Add(goroutines)
+	for g := 0; g < goroutines; g++ {
+		go func(g int) {
+			defer wg.Done()
+			for i := 0; i < iters; i++ {
+				st := sleepschedule.StateAwake
+				if (g+i)%2 == 0 {
+					st = sleepschedule.StateSleeping
+				}
+				e.applyFfpPowerStateAsync(st, "stress")
+			}
+		}(g)
+	}
+	wg.Wait()
+}

@@ -1,0 +1,13 @@
+# Never let the kernel "swap out" GPU buffers (ffos#288). Above this many pages
+# (half of RAM by default) TTM copies buffers to shmem so that they can go to
+# swap. The FF1 has no swap: the copies stay in RAM, and the GPU process that
+# needed one more buffer keeps copying inside a single ioctl that SIGKILL does
+# not end, until nothing is left for the rest of the system. With the limit out
+# of reach an artwork that needs too much dies at once and its memory comes
+# back. The limit never made an allocation fail, so nothing else changes.
+# Remove this if the FF1 ever gets swap.
+#
+# Set when the GPU appears and not in modprobe.d: amdgpu sizes the GTT from the
+# value it finds while loading, and with a huge GTT the player finds no EGL
+# config. The unit is pages; the value is 4 TiB.
+ACTION=="add", SUBSYSTEM=="drm", KERNEL=="card[0-9]", TEST=="/sys/module/ttm/parameters/pages_limit", ATTR{[module/ttm]parameters/pages_limit}="1073741824"
