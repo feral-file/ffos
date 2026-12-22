@@ -63,6 +63,9 @@ type fakeAP struct {
 	downErr error
 	info    softap.Info
 
+	// keptPassword is the keepPassword argument of every Up call.
+	keptPassword []bool
+
 	// downHook, when set, runs inside the NEXT Down call (and is consumed by
 	// it) with that call's ctx. It exists so a test can hold the loop goroutine
 	// INSIDE a bounce — the only way to exercise a shutdown landing mid-window.
@@ -77,8 +80,9 @@ func (a *fakeAP) setDownHook(fn func(ctx context.Context)) {
 	a.hookMu.Unlock()
 }
 
-func (a *fakeAP) Up(context.Context) (softap.Info, error) {
+func (a *fakeAP) Up(_ context.Context, keepPassword bool) (softap.Info, error) {
 	a.rec.add("ap.Up")
+	a.keptPassword = append(a.keptPassword, keepPassword)
 	if a.upErr != nil {
 		return softap.Info{}, a.upErr
 	}
@@ -667,6 +671,11 @@ func TestAuthFailureReRaisesAPAndRecordsOutcome(t *testing.T) {
 	require.NotEqual(t, -1, downIdx)
 	require.NotEqual(t, -1, joinIdx)
 	assert.Less(t, downIdx, joinIdx, "Constraint 2: AP down before Join")
+
+	// The phone has to find the hotspot again by itself, so that raise kept
+	// the password. Every other raise, a rescan here, has a new one.
+	h.m.applyRescan(ctx)
+	assert.Equal(t, []bool{false, true, false}, h.ap.keptPassword)
 }
 
 func TestSuccessfulJoinGoesOnlineAndLeavesAPDown(t *testing.T) {

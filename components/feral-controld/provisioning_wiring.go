@@ -319,9 +319,8 @@ func (n *setupNotifier) OnStateChange(s provisioning.State, d provisioning.Detai
 			n.ui.ShowSoftAPPortalQR(d.SSID, d.PSK, d.PortalURL)
 		case d.PSK != "" && d.StationConnected:
 			// A phone just associated with the hotspot (before any HTTP
-			// captive probe has arrived): keep the join QR on screen so
-			// Android and retries keep working, and show immediate
-			// "Phone connected" feedback during the DHCP + probe wait.
+			// captive probe has arrived): show "Phone connected" in place of
+			// the join QR during the DHCP + probe wait.
 			n.narrating = true
 			n.ui.ShowSoftAPConnectingQR(d.SSID, d.PSK, d.PortalURL)
 		case d.PSK != "" && d.ClientLeft:

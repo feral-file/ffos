@@ -3,18 +3,22 @@ package softap
 import (
 	"bufio"
 	"context"
+	"encoding/binary"
 	"errors"
+	"net"
 	"os"
 	"strconv"
 	"strings"
 	"sync"
 
+	"github.com/mdlayher/genetlink"
+	"github.com/mdlayher/netlink"
 	"github.com/mdlayher/wifi"
 	"go.uber.org/zap"
 )
 
-// StationCounter reports WHICH stations are associated with the device's own
-// access-point interface — their hardware addresses, lowercase colon-hex as
+// StationCounter reports WHICH stations have joined the device's own
+// access-point interface (associated AND past the WPA2 handshake) — their hardware addresses, lowercase colon-hex as
 // net.HardwareAddr.String() renders them: the ground truth for "is the phone
 // that attached to the setup hotspot still on it". The provisioning machine
 // polls it while the screen shows the portal-address QR (feral-file#3515), so
@@ -129,24 +133,39 @@ func (s *nl80211Stations) release() {
 	s.mu.Unlock()
 }
 
-// nl80211Query wraps one wifi.Client. A fresh socket per query (a socket
+// nl80211Query wraps one wifi.Client, for the interface list, and one generic
+// netlink connection, for the station dump. Fresh sockets per query (a socket
 // open is cheap next to the 2 s poll cadence) keeps the timeout path simple:
 // close it and forget it, no shared connection to recover.
-type nl80211Query struct{ c *wifi.Client }
+type nl80211Query struct {
+	c      *wifi.Client
+	g      *genetlink.Conn
+	family genetlink.Family
+}
 
 func openNL80211() (stationQuery, error) {
 	c, err := wifi.New()
 	if err != nil {
 		return nil, err
 	}
-	return &nl80211Query{c: c}, nil
+	g, err := genetlink.Dial(nil)
+	if err != nil {
+		_ = c.Close()
+		return nil, err
+	}
+	family, err := g.GetFamily("nl80211")
+	if err != nil {
+		_, _ = c.Close(), g.Close()
+		return nil, err
+	}
+	return &nl80211Query{c: c, g: g, family: family}, nil
 }
 
-func (q *nl80211Query) close() error { return q.c.Close() }
+func (q *nl80211Query) close() error { return errors.Join(q.c.Close(), q.g.Close()) }
 
-// stations returns the hardware addresses associated with the first
-// interface in AP mode — NetworkManager flips the device's one radio to AP
-// for the hotspot, so "the AP interface" is unambiguous on FF1.
+// stations returns the hardware addresses of the stations that joined the
+// first interface in AP mode — NetworkManager flips the device's one radio to
+// AP for the hotspot, so "the AP interface" is unambiguous on FF1.
 func (q *nl80211Query) stations() ([]string, error) {
 	ifis, err := q.c.Interfaces()
 	if err != nil {
@@ -156,17 +175,85 @@ func (q *nl80211Query) stations() ([]string, error) {
 		if ifi.Type != wifi.InterfaceTypeAP || ifi.Name == "" {
 			continue
 		}
-		st, err := q.c.StationInfo(ifi)
+		return q.joined(ifi.Index)
+	}
+	return nil, errNoAPInterface
+}
+
+// The nl80211 numbers joined needs (linux/nl80211.h; a stable kernel ABI).
+// Written out because x/sys/unix defines them on Linux only and this package
+// also builds and tests on developer machines.
+const (
+	nl80211CmdGetStation  = 17
+	nl80211AttrIfindex    = 3
+	nl80211AttrMAC        = 6
+	nl80211AttrStaInfo    = 21
+	nl80211StaInfoFlags   = 17 // struct nl80211_sta_flag_update {u32 mask, set}
+	nl80211StaFlagAuthBit = 1 << 1
+)
+
+// joined dumps the stations of one interface. Asked directly because the wifi
+// package's StationInfo does not expose the station flags, and they matter: a
+// phone that remembers an earlier hotspot password is listed for a few
+// seconds on every attempt, until its handshake fails.
+func (q *nl80211Query) joined(ifindex int) ([]string, error) {
+	ae := netlink.NewAttributeEncoder()
+	ae.Uint32(nl80211AttrIfindex, uint32(ifindex)) //nolint:gosec // a kernel interface index
+	data, err := ae.Encode()
+	if err != nil {
+		return nil, err
+	}
+	msgs, err := q.g.Execute(genetlink.Message{
+		Header: genetlink.Header{Command: nl80211CmdGetStation, Version: q.family.Version},
+		Data:   data,
+	}, q.family.ID, netlink.Request|netlink.Dump)
+	if err != nil {
+		return nil, err
+	}
+	macs := make([]string, 0, len(msgs))
+	for _, msg := range msgs {
+		mac, ok, err := joinedStation(msg.Data)
 		if err != nil {
 			return nil, err
 		}
-		macs := make([]string, 0, len(st))
-		for _, s := range st {
-			macs = append(macs, s.HardwareAddr.String())
+		if ok {
+			macs = append(macs, mac)
 		}
-		return macs, nil
 	}
-	return nil, errNoAPInterface
+	return macs, nil
+}
+
+// joinedStation reads one station of the dump. ok is false for a station the
+// kernel says has not completed the handshake. A driver that does not report
+// the flag at all leaves the station listed, as before the flag was read.
+func joinedStation(data []byte) (mac string, ok bool, err error) {
+	ad, err := netlink.NewAttributeDecoder(data)
+	if err != nil {
+		return "", false, err
+	}
+	ok = true
+	for ad.Next() {
+		switch ad.Type() {
+		case nl80211AttrMAC:
+			mac = net.HardwareAddr(ad.Bytes()).String()
+		case nl80211AttrStaInfo:
+			ad.Nested(func(info *netlink.AttributeDecoder) error {
+				for info.Next() {
+					b := info.Bytes()
+					if info.Type() != nl80211StaInfoFlags || len(b) < 8 {
+						continue
+					}
+					mask, set := binary.NativeEndian.Uint32(b), binary.NativeEndian.Uint32(b[4:])
+					ok = mask&nl80211StaFlagAuthBit == 0 || set&nl80211StaFlagAuthBit != 0
+				}
+				return nil
+			})
+		}
+	}
+	if err := ad.Err(); err != nil {
+		return "", false, err
+	}
+	return mac, ok && mac != "", nil
 }
 
 // procNetARP is the kernel's IPv4 neighbor table. A package var so a test can
