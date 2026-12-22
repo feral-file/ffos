@@ -3,8 +3,8 @@
 //
 // The node finds who holds the content, fetches it from peers, and checks
 // every block against its hash before it hands a byte over, so what arrives
-// here is the content the address names. No gateway is involved and no host
-// is configured (feral-file#3599). This package decides what a work needs,
+// here is the content the address names, whoever served it (feral-file#3599).
+// Gateways are asked only when no peer delivers (gateway.go). This package decides what a work needs,
 // bounds it, and lands it in files, because a work can be far larger than
 // memory.
 package ipfs
@@ -73,6 +73,8 @@ type Limits struct {
 	// deadline: on the office FF1 a healthy 240 MB work took 171 s, and a
 	// slow holder that keeps sending is still the only one there may be.
 	Stall time.Duration
+	// PeerWait is Stall while there is still a gateway to ask instead.
+	PeerWait time.Duration
 	// MinFreeBytes is what the staging volume keeps free.
 	MinFreeBytes int64
 }
@@ -84,6 +86,7 @@ var DefaultLimits = Limits{
 	MaxPaths:     8192,
 	MaxDepth:     16,
 	Stall:        60 * time.Second,
+	PeerWait:     20 * time.Second,
 	MinFreeBytes: 5 << 30,
 }
 
@@ -126,6 +129,10 @@ type Reader struct {
 	client *http.Client
 	limits Limits
 	free   func(dir string) (int64, error)
+
+	// web and gateways are set by UseGateways; no web, no gateway is asked.
+	web      HTTPClient
+	gateways []string
 
 	// claimed is room promised to fetches that is not yet on the disk, over
 	// every fetch in flight: free space alone would admit them all against
@@ -254,21 +261,54 @@ func (r *Reader) ask(ctx context.Context, method string, v any) error {
 //   - An SVG stands alone unless it names another file. Collections keep
 //     thousands of them in one folder, so the folder is not fetched blindly.
 //   - A folder opens its index.html, as a gateway serves it.
-func (r *Reader) Fetch(ctx context.Context, ref contentpath.IPFSRef, dir string) (*Tree, error) {
+//
+// Peers are asked first. When they deliver nothing for Limits.PeerWait the
+// gateways are, beginning with the one the playlist named (gateway, "" for
+// none), and then the peers once more with all of Limits.Stall.
+func (r *Reader) Fetch(ctx context.Context, ref contentpath.IPFSRef, gateway, dir string) (*Tree, error) {
+	var gateways []string
+	if r.web != nil {
+		if gateway != "" {
+			gateways = append(gateways, gateway)
+		}
+		for _, g := range r.gateways {
+			if g != gateway {
+				gateways = append(gateways, g)
+			}
+		}
+	}
+	if len(gateways) > 0 {
+		tree, err := r.attempt(ctx, ref, dir, r.limits.PeerWait)
+		if errors.Is(err, ErrStalled) {
+			tree, err = r.fetchByGateway(ctx, ref, gateways, dir)
+		}
+		if !errors.Is(err, ErrStalled) {
+			return tree, err
+		}
+	}
+	return r.attempt(ctx, ref, dir, r.limits.Stall)
+}
+
+// attempt reads the work from the node once. It ends with ErrStalled when
+// nothing arrives for stall, and leaves dir empty when it fails.
+func (r *Reader) attempt(ctx context.Context, ref contentpath.IPFSRef, dir string, stall time.Duration) (*Tree, error) {
 	ctx, cancel := context.WithCancelCause(ctx)
 	defer cancel(nil)
-	w := &watch{timer: time.AfterFunc(r.limits.Stall, func() { cancel(ErrStalled) }), stall: r.limits.Stall}
+	w := &watch{timer: time.AfterFunc(stall, func() { cancel(ErrStalled) }), stall: stall}
 	defer w.timer.Stop()
 	room := &claim{r: r}
 	tree, err := r.fetch(ctx, w, room, ref, dir)
 	if err != nil {
 		room.sub(room.n)
+		if eerr := empty(dir); eerr != nil {
+			return nil, eerr
+		}
 	} else {
 		tree.release = func() { room.sub(room.n) }
 	}
 	// The HTTP client reports a canceled request, not why.
 	if cause := context.Cause(ctx); err != nil && errors.Is(cause, ErrStalled) {
-		return nil, fmt.Errorf("%w for %s", ErrStalled, r.limits.Stall)
+		return nil, fmt.Errorf("%w for %s", ErrStalled, stall)
 	}
 	return tree, err
 }
@@ -507,6 +547,10 @@ func (r *Reader) store(src io.Reader, room *claim, disk, name string, size int64
 	return File{Disk: disk, Size: n, SHA256: hex.EncodeToString(sum.Sum(nil)), ContentType: t}, nil
 }
 
+// apiBase addresses the node; its host is only a name (the client dials the
+// socket).
+const apiBase = "http://feral-ipfs/api/v0/"
+
 func (r *Reader) call(ctx context.Context, w *watch, method string, q url.Values) (io.ReadCloser, error) {
 	resp, err := r.request(ctx, w, method, q)
 	if err != nil {
@@ -516,7 +560,7 @@ func (r *Reader) call(ctx context.Context, w *watch, method string, q url.Values
 }
 
 func (r *Reader) request(ctx context.Context, w *watch, method string, q url.Values) (*http.Response, error) {
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, "http://feral-ipfs/api/v0/"+method+"?"+q.Encode(), nil)
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, apiBase+method+"?"+q.Encode(), nil)
 	if err != nil {
 		return nil, fmt.Errorf("ipfs: %w", err)
 	}

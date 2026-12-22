@@ -228,10 +228,13 @@ type DeviceLocalMaterializer struct {
 	ipfs          IPFSReader
 	staging       string
 	ipfsAdmission *deviceLocalAdmission
-	retries       map[string]int // failed IPFS reads by SourceKey; guarded by mu
-	// retryTimers are the pending retries by SourceKey; guarded by mu.
-	// RetryNow brings them forward.
-	retryTimers map[string]*time.Timer
+	// failures are the works on the playlist whose last read failed, by
+	// SourceKey; guarded by mu. While one is here only its own retry reads
+	// the work again: Ensure runs every few minutes and leaves it alone.
+	failures map[string]*ipfsFailure
+	// gateways is, by SourceKey, the gateway a playlist named for a work;
+	// guarded by mu.
+	gateways map[string]string
 	// playing is a fingerprint of the last list and position Prioritize saw;
 	// guarded by mu.
 	playing uint64
@@ -290,6 +293,8 @@ type deviceLocalJob struct {
 	foreground atomic.Bool
 	// barrier is the clear epoch when the job was created (fence only).
 	barrier uint64
+	// cancel ends an IPFS read whose playlist has gone; nil for other schemes.
+	cancel context.CancelCauseFunc
 }
 
 // ClearFence is the part of Service a producer outside its worker needs to
@@ -354,7 +359,7 @@ func NewDeviceLocalMaterializer(cfg DeviceLocalMaterializerConfig) *DeviceLocalM
 		standalone: cfg.Standalone, maxBytes: cfg.MaxBytes, onReady: cfg.OnReady, now: cfg.Now,
 		inflight: map[string]*deviceLocalJob{},
 		evict:    cfg.Evict, fence: cfg.Fence,
-		ipfs: cfg.IPFS, staging: cfg.StagingDir, retries: map[string]int{}, retryTimers: map[string]*time.Timer{},
+		ipfs: cfg.IPFS, staging: cfg.StagingDir, failures: map[string]*ipfsFailure{}, gateways: map[string]string{},
 	}
 	if m.evict == nil {
 		m.evict = m.evictStandalone
@@ -398,7 +403,14 @@ func (m *DeviceLocalMaterializer) Ensure(ctx context.Context, items []dp1playlis
 	var first *deviceLocalJob
 	seen := map[string]bool{}
 	protected := map[string]bool{}
+	gateways := map[string]string{}
+	named := items
 	items = m.deviceRead(items)
+	for i := range items {
+		if g := contentpath.IPFSGateway(named[i].Source); g != "" && items[i].Source != named[i].Source {
+			gateways[SourceKey(items[i].Source)] = g
+		}
+	}
 	for _, item := range items {
 		if contentpath.IsDeviceLocalSource(item.Source) {
 			protected[SourceKey(item.Source)] = true
@@ -406,9 +418,10 @@ func (m *DeviceLocalMaterializer) Ensure(ctx context.Context, items []dp1playlis
 	}
 	m.mu.Lock()
 	m.protected = protected
+	m.gateways = gateways
 	m.mu.Unlock()
-	// Jobs still queued for the previous playlist stop waiting.
-	m.ipfsAdmission.wake()
+	// Reads for the previous playlist end, queued or running.
+	m.dropUnwanted()
 	for rank, item := range items {
 		if !contentpath.IsDeviceLocalSource(item.Source) || seen[item.Source] {
 			continue
@@ -419,6 +432,9 @@ func (m *DeviceLocalMaterializer) Ensure(ctx context.Context, items []dp1playlis
 		seen[item.Source] = true
 		if m.fresh(item.Source, deviceLocalRefreshWithin) {
 			ready++
+			continue
+		}
+		if m.failed(item.Source) {
 			continue
 		}
 		// The first work is what the display request waits for; it must not queue
@@ -505,6 +521,10 @@ func (m *DeviceLocalMaterializer) start(item dp1playlist.PlaylistItem, foregroun
 	if m.fence != nil {
 		job.barrier = m.fence.ClearBarrier()
 	}
+	ctx := m.base
+	if byAddress { // an IPFS read ends when it stalls or is not wanted, not at a deadline
+		ctx, job.cancel = context.WithCancelCause(m.base)
+	}
 	m.inflight[key] = job
 	m.mu.Unlock()
 	admission.enqueue(job)
@@ -518,6 +538,14 @@ func (m *DeviceLocalMaterializer) start(item dp1playlist.PlaylistItem, foregroun
 			delete(m.inflight, key)
 			m.mu.Unlock()
 			close(job.done)
+			if job.cancel != nil {
+				job.cancel(nil)
+			}
+			// The playlist came back while this read was ending: whoever asked
+			// for the work joined this job and is owed another.
+			if errors.Is(job.err, errNoLongerPlaying) && m.wanted(key) {
+				m.start(item, false, int(job.rank.Load()))
+			}
 		}()
 		if !admission.acquire(m.base, job, func() bool { return !byAddress || m.wanted(key) }) {
 			if job.err = m.base.Err(); job.err == nil {
@@ -526,8 +554,8 @@ func (m *DeviceLocalMaterializer) start(item dp1playlist.PlaylistItem, foregroun
 			return
 		}
 		defer admission.release()
-		ctx := m.base
-		if !byAddress { // an IPFS read ends when it stalls, not at a deadline
+		ctx := ctx
+		if !byAddress {
 			var cancel context.CancelFunc
 			ctx, cancel = context.WithTimeout(m.base, deviceLocalJobTimeout)
 			defer cancel()
@@ -535,6 +563,10 @@ func (m *DeviceLocalMaterializer) start(item dp1playlist.PlaylistItem, foregroun
 		started := m.now()
 		job.err = m.materialize(ctx, item, job.barrier)
 		label := truncateSourceForLog(item.Source)
+		if job.err != nil && errors.Is(context.Cause(ctx), errNoLongerPlaying) {
+			job.err = errNoLongerPlaying
+			return
+		}
 		if job.err != nil {
 			m.logger.Warn("device-local: work not materialized", zap.String("source", label), zap.Error(job.err))
 			if byAddress {
@@ -547,7 +579,7 @@ func (m *DeviceLocalMaterializer) start(item dp1playlist.PlaylistItem, foregroun
 			// The player watches the store for these. A refresh here would
 			// resolve the whole playlist over the network once per work.
 			m.mu.Lock()
-			delete(m.retries, key)
+			delete(m.failures, key)
 			m.mu.Unlock()
 			return
 		}

@@ -168,3 +168,24 @@ func IsIPFSSourceURL(raw string) bool {
 	_, ok := ParseIPFSSourceURL(raw)
 	return ok
 }
+
+// IPFSGateway is the https origin of the gateway an IPFS address was written
+// with, or "" when it names none. The host says nothing about the work, but
+// it is one more place that served a copy.
+func IPFSGateway(raw string) string {
+	ref, ok := ParseIPFS(raw)
+	if !ok {
+		return ""
+	}
+	u, err := url.Parse(raw)
+	if err != nil || !strings.EqualFold(u.Scheme, "https") {
+		return ""
+	}
+	host := strings.ToLower(u.Host)
+	if label, parent, _ := strings.Cut(host, "."); strings.HasPrefix(parent, "ipfs.") {
+		if cid, ok := CanonicalCID(label); ok && cid == ref.CID {
+			host = strings.TrimPrefix(parent, "ipfs.")
+		}
+	}
+	return "https://" + host
+}

@@ -66,6 +66,9 @@ func NewGateways(ipfs, arweave []string) *Gateways {
 	return g
 }
 
+// IPFS returns the ordered IPFS gateways.
+func (g *Gateways) IPFS() []string { return g.lists[NetworkIPFS] }
+
 func origins(list, fallback []string) []string {
 	var out []string
 	seen := map[string]bool{}
