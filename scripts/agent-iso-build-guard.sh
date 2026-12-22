@@ -10,13 +10,12 @@
 #
 # Reads the hook payload on stdin and decides whether the shell command about
 # to run would dispatch one of the ffos publishing workflows, and against
-# which target. Every workflow_dispatch workflow in ffos except verify.yml
-# publishes to R2 under the dispatch branch's prefix: the three image builds
-# upload the ISO, manual-build-components and manual-build-feral-player upload
-# packages to {branch}/os/x86_64/, and manual-push-pacman-repo regenerates,
-# re-signs, and prunes that package repo. That prefix is where fielded devices
-# update from. scripts/verify.sh in ffos pins that every dispatchable workflow
-# is listed in guarded_workflow_re below.
+# which target. build-image-to-cf.yml is the only one: it uploads the ISO to
+# R2 under the dispatch branch's prefix, which is where fielded devices update
+# from. The names of the deleted publishing workflows stay guarded because
+# older branches still carry the files. scripts/verify.sh pins that every
+# dispatchable workflow except verify.yml is listed in guarded_workflow_re
+# below.
 #
 #   release branch  or environment=Production -> deny  (that IS a production
 #                                                        deployment: the ISO
@@ -45,9 +44,6 @@
 # block, so every decision path exits 0 deliberately. The only non-zero exit
 # is an unknown --format, which is a wiring bug that must fail loudly.
 #
-# This file is a LOCKSTEP copy: the same script lives in the `ffos` and
-# `ffos-user` repositories (agents in ffos-user dispatch the ffos workflows
-# cross-repo with `gh workflow run -R feral-file/ffos`). Change both together.
 # Pinned by scripts/test-agent-iso-build-guard.sh.
 #
 # Fail-closed posture: false positives (e.g. a quoted example command inside

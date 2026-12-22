@@ -31,7 +31,7 @@ flowchart TD
 
     App[App command:<br/>startWifiSetup] --> |30-min bounded session| SoftAP
     SoftAP --> |Phone joins AP,<br/>submits Wi-Fi in portal| Join(Join network, tear down AP)
-    SoftAP --> |Every 30 min on<br/>sustained-offline raises| Recheck(Station blink: forced<br/>reactivation of saved profiles)
+    SoftAP --> |After 2, 5, 15, then every 30 min<br/>on sustained-offline raises| Recheck(Station blink: forced<br/>reactivation of saved profiles)
     Recheck --> |Reassociated| HasInternet
     Recheck --> |Still gone| SoftAP
     Join --> |Success| HasInternet
@@ -40,15 +40,14 @@ flowchart TD
 
 ### AP session policy and network escape cadence
 
-Since the network-recovery work (canonical rules in ffos-user
-`docs/setup-flow.md`; API surface in its `docs/api-design.md`), a raised
+Since the network-recovery work (API surface in `docs/api-design.md`), a raised
 setup AP carries a session policy latched from its raise reason, and
 "link alive but useless" states have their own escape:
 
 | Raise reason | Session |
 | :- | :- |
 | `unprovisioned` (out-of-box) | Unbounded, no recheck — nothing saved to reactivate. |
-| `sustained-offline` / `relocated` | Unbounded cycles: AP up 30 min, then a brief station "recheck blink" that force-reactivates saved in-range profiles; a recovered network is noticed within one cycle. |
+| `sustained-offline` / `relocated` | Unbounded cycles: AP up 2, then 5, then 15, then 30 min (30 from there on), each phase ending in a brief station "recheck blink" that force-reactivates saved in-range profiles; a recovered network is noticed within one cycle. The short first phases catch a network that comes back within minutes. |
 | `setup-incomplete` (unclaimed, live Wi-Fi link, no internet, no ethernet) | Bounded episode: 5-min window, 5-min AP sessions, escalating 5/10/20-min station phases; after 4 cycles the device settles in station mode where LAN pairing/`startWifiSetup` still work. Claimed devices never auto-raise on a live link. |
 | `user-requested` (app `startWifiSetup`) | 30 min, then teardown and normal state handling — the abandonment net. Wired devices reject the command with `wired_link_active` instead of raising. |
 
@@ -146,27 +145,27 @@ flowchart TD
     Parse --> |Command Message| CmdType{Command Type}
     
     CmdType --> |Device Command| DeviceCmd[Command Handler<br/>Execute Device Commands]
-    CmdType --> |Web Command| WebCmd[Chrome DevTools Protocol]
+    CmdType --> |Player Command| PlayerCmd[playercontrol.Native<br/>typed operation]
     
     DeviceCmd --> |Available Commands| Commands[Device Commands:<br/>• connect<br/>• showPairingQRCode<br/>• deviceMetrics<br/>• sendKeyboardEvent<br/>• dragGesture<br/>• tapGesture<br/>• rotate<br/>• shutdown<br/>• getDeviceStatus<br/>• updateToLatestVersion<br/>• startWifiSetup]
     
-    WebCmd --> |Forward to Browser| Browser[Chromium Browser]
-    Browser --> |Execute JavaScript| WebApp[Web Application]
+    PlayerCmd --> |playerlink Unix socket| Player[feral-display<br/>native player]
+    Player --> |Apply operation| Playback[Playback]
     
     %% Response Flow
     Commands --> |Return Result| Response[Send Response]
-    WebApp --> |Return Result| Response
+    Playback --> |Return Result| Response
     
     Response --> |RPC Response| Relayer
     Relayer --> |WebSocket Response| Mobile
     
     %% Error Handling
     DeviceCmd --> |Error| Error[Error Response]
-    WebCmd --> |Error| Error
+    PlayerCmd --> |Error| Error
     Error --> Response
     
     class Controld,Relayer service
-    class Mediator,Commands,Browser,WebApp component
+    class Mediator,Commands,Player,Playback component
     class Parse,CmdType decision
     class Mobile external
 ```
@@ -202,8 +201,8 @@ Since the setupd merge, the on-screen setup state is owned by `feral-controld`. 
 | :- | :- |
 | `softap_qr` | SoftAP provisioning QR: join `FF1-<device_id>` and open the captive portal (offline unprovisioned, escape-policy raises, or app-triggered `startWifiSetup`). |
 | `joining` / `join_failed` | Joining the chosen Wi-Fi network / join failed, AP re-raised for retry. |
-| `connecting` | Neutral provisioned-device connectivity narration (boot hedge, offline retry, recheck blink). Extension state: controld downgrades it for players that predate it. |
-| `setup_error` | Persistent provisioning failure (setup AP repeatedly failing to start or release); retries continue underneath. Extension state with the same downgrade behavior. |
+| `connecting` | Neutral provisioned-device connectivity narration (boot hedge, offline retry, recheck blink). |
+| `setup_error` | Persistent provisioning failure (setup AP repeatedly failing to start or release); retries continue underneath. |
 | `updating` | Firmware update in progress (replaces `SystemUpgrade`). |
 | `claim_qr` | Pairing/claim QR shown; network connected and up to date (replaces the pairing `QRCode`). |
 | `ready` / `hidden` | Claimed; artwork playback (replaces `WebApp`). |

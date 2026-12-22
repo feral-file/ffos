@@ -26,11 +26,6 @@ on:
           - "2025/11/25"
           - "2025/05/31"
           - "latest"
-      ffos_user_ref:
-        description: 'ffos-user repository reference'
-        required: true
-        type: string
-        default: 'develop'
       dev_iso:
         description: "Build development ISO"
         required: true
@@ -67,137 +62,17 @@ jobs:
     with:
       pacman_snapshot: ${{ inputs.pacman_snapshot || github.event.inputs.pacman_snapshot }}
 
-  source:
+  # The five packages of ours: built here, or found from an earlier run with
+  # the same inputs. Uploads them as the `image-packages` artifact.
+  packages:
     needs: permission-check
-    runs-on: ubuntu-latest
-    outputs:
-      sha: ${{ steps.revision.outputs.sha }}
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          repository: feral-file/ffos-user
-          ref: ${{ inputs.ffos_user_ref }}
-          persist-credentials: false
-      - id: revision
-        run: echo "sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
-
-  build-feral-controld:
-    needs: [permission-check, source, resolve-container]
-    name: Build Feral Controld
-    uses: ./.github/workflows/build-components.yaml
+    uses: ./.github/workflows/build-packages.yaml
     secrets:
-      CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
-      CLOUDFLARE_ACCESS_KEY_ID: ${{ secrets.CLOUDFLARE_ACCESS_KEY_ID }}
-      CLOUDFLARE_SECRET_ACCESS_KEY: ${{ secrets.CLOUDFLARE_SECRET_ACCESS_KEY }}
-      SENTRY_AUTH_TOKEN: ${{ secrets.SENTRY_AUTH_TOKEN }}
-      SENTRY_ORG: ${{ secrets.SENTRY_ORG }}
       ARCH_CACHE_TOKEN: ${{ secrets.ARCH_CACHE_TOKEN }}
-      AWS_KMS_FF1_RELEASE_SIGNER_ROLE_ARN: ${{ secrets.AWS_KMS_FF1_RELEASE_SIGNER_ROLE_ARN }}
-      AWS_KMS_FF1_RELEASE_SIGNING_KEY_ID: ${{ secrets.AWS_KMS_FF1_RELEASE_SIGNING_KEY_ID }}
     with:
-      component: feral-controld
+      pacman_snapshot: ${{ inputs.pacman_snapshot }}
+      environment: ${{ inputs.environment }}
       version: ${{ inputs.version }}
-      description: 'Feral File Controld Service'
-      maintainer: 'Feral File'
-      environment: ${{ inputs.environment }}
-      ffos_user_ref: ${{ needs.source.outputs.sha }}
-      pacman_snapshot: ${{ inputs.pacman_snapshot }}
-      container_image: ${{ needs.resolve-container.outputs.image }}
-
-  build-feral-sys-monitord:
-    needs: [permission-check, source, resolve-container]
-    name: Build Feral System Monitord
-    uses: ./.github/workflows/build-components.yaml
-    secrets:
-      CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
-      CLOUDFLARE_ACCESS_KEY_ID: ${{ secrets.CLOUDFLARE_ACCESS_KEY_ID }}
-      CLOUDFLARE_SECRET_ACCESS_KEY: ${{ secrets.CLOUDFLARE_SECRET_ACCESS_KEY }}
-      ARCH_CACHE_TOKEN: ${{ secrets.ARCH_CACHE_TOKEN }}
-      AWS_KMS_FF1_RELEASE_SIGNER_ROLE_ARN: ${{ secrets.AWS_KMS_FF1_RELEASE_SIGNER_ROLE_ARN }}
-      AWS_KMS_FF1_RELEASE_SIGNING_KEY_ID: ${{ secrets.AWS_KMS_FF1_RELEASE_SIGNING_KEY_ID }}
-    with:
-      component: feral-sys-monitord
-      version: ${{ inputs.version }}
-      description: 'Feral File System Monitord'
-      maintainer: 'Feral File'
-      environment: ${{ inputs.environment }}
-      ffos_user_ref: ${{ needs.source.outputs.sha }}
-      pacman_snapshot: ${{ inputs.pacman_snapshot }}
-      container_image: ${{ needs.resolve-container.outputs.image }}
-
-  build-feral-watchdog:
-    needs: [permission-check, source, resolve-container]
-    name: Build Feral Watchdog
-    uses: ./.github/workflows/build-components.yaml
-    secrets:
-      CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
-      CLOUDFLARE_ACCESS_KEY_ID: ${{ secrets.CLOUDFLARE_ACCESS_KEY_ID }}
-      CLOUDFLARE_SECRET_ACCESS_KEY: ${{ secrets.CLOUDFLARE_SECRET_ACCESS_KEY }}
-      ARCH_CACHE_TOKEN: ${{ secrets.ARCH_CACHE_TOKEN }}
-      AWS_KMS_FF1_RELEASE_SIGNER_ROLE_ARN: ${{ secrets.AWS_KMS_FF1_RELEASE_SIGNER_ROLE_ARN }}
-      AWS_KMS_FF1_RELEASE_SIGNING_KEY_ID: ${{ secrets.AWS_KMS_FF1_RELEASE_SIGNING_KEY_ID }}
-    with:
-      component: feral-watchdog
-      version: ${{ inputs.version }}
-      description: 'Feral File Watchdog'
-      maintainer: 'Feral File'
-      environment: ${{ inputs.environment }}
-      ffos_user_ref: ${{ needs.source.outputs.sha }}
-      pacman_snapshot: ${{ inputs.pacman_snapshot }}
-      container_image: ${{ needs.resolve-container.outputs.image }}
-
-  build-native-player:
-    needs: [permission-check, source, resolve-container]
-    name: Package tested native player
-    uses: ./.github/workflows/build-pkgbuild.yaml
-    secrets:
-      CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
-      CLOUDFLARE_ACCESS_KEY_ID: ${{ secrets.CLOUDFLARE_ACCESS_KEY_ID }}
-      CLOUDFLARE_SECRET_ACCESS_KEY: ${{ secrets.CLOUDFLARE_SECRET_ACCESS_KEY }}
-      ARCH_CACHE_TOKEN: ${{ secrets.ARCH_CACHE_TOKEN }}
-      AWS_KMS_FF1_RELEASE_SIGNER_ROLE_ARN: ${{ secrets.AWS_KMS_FF1_RELEASE_SIGNER_ROLE_ARN }}
-      AWS_KMS_FF1_RELEASE_SIGNING_KEY_ID: ${{ secrets.AWS_KMS_FF1_RELEASE_SIGNING_KEY_ID }}
-    with:
-      package: feral-display
-      ffos_user_ref: ${{ needs.source.outputs.sha }}
-      environment: ${{ inputs.environment }}
-      pacman_snapshot: ${{ inputs.pacman_snapshot }}
-      container_image: ${{ needs.resolve-container.outputs.image }}
-
-  build-amdgpu-vcn-h264-cap:
-    # Rebuilt amdgpu.ko with the VCN 3.1.1 H.264 decode cap (ffos-user#302).
-    # Pinned to the snapshot's exact linux-lts; see packages/amdgpu-vcn-h264-cap/README.md.
-    needs: [permission-check, resolve-container]
-    name: Build amdgpu VCN H.264 cap module
-    uses: ./.github/workflows/build-pkgbuild.yaml
-    secrets:
-      CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
-      CLOUDFLARE_ACCESS_KEY_ID: ${{ secrets.CLOUDFLARE_ACCESS_KEY_ID }}
-      CLOUDFLARE_SECRET_ACCESS_KEY: ${{ secrets.CLOUDFLARE_SECRET_ACCESS_KEY }}
-      ARCH_CACHE_TOKEN: ${{ secrets.ARCH_CACHE_TOKEN }}
-      AWS_KMS_FF1_RELEASE_SIGNER_ROLE_ARN: ${{ secrets.AWS_KMS_FF1_RELEASE_SIGNER_ROLE_ARN }}
-      AWS_KMS_FF1_RELEASE_SIGNING_KEY_ID: ${{ secrets.AWS_KMS_FF1_RELEASE_SIGNING_KEY_ID }}
-    with:
-      package: amdgpu-vcn-h264-cap
-      environment: ${{ inputs.environment }}
-      pacman_snapshot: ${{ inputs.pacman_snapshot || github.event.inputs.pacman_snapshot }}
-      container_image: ${{ needs.resolve-container.outputs.image }}
-
-  build-feralfile-pacman-repo:
-    name: Build Feralfile pacman repo
-    needs: [permission-check, resolve-container, build-feral-controld, build-feral-sys-monitord, build-feral-watchdog, build-native-player, build-amdgpu-vcn-h264-cap]
-    uses: ./.github/workflows/pacman-repo.yaml
-    secrets:
-      CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
-      CLOUDFLARE_ACCESS_KEY_ID: ${{ secrets.CLOUDFLARE_ACCESS_KEY_ID }}
-      CLOUDFLARE_SECRET_ACCESS_KEY: ${{ secrets.CLOUDFLARE_SECRET_ACCESS_KEY }}
-      ARCH_CACHE_TOKEN: ${{ secrets.ARCH_CACHE_TOKEN }}
-      AWS_KMS_FF1_RELEASE_SIGNER_ROLE_ARN: ${{ secrets.AWS_KMS_FF1_RELEASE_SIGNER_ROLE_ARN }}
-      AWS_KMS_FF1_RELEASE_SIGNING_KEY_ID: ${{ secrets.AWS_KMS_FF1_RELEASE_SIGNING_KEY_ID }}
-    with:
-      environment: ${{ inputs.environment }}
-      pacman_snapshot: ${{ inputs.pacman_snapshot || github.event.inputs.pacman_snapshot }}
-      container_image: ${{ needs.resolve-container.outputs.image }}
 
   build-image:
     # These workflows share the branch's ISO listing and version-info object.
@@ -206,8 +81,7 @@ jobs:
       cancel-in-progress: false
     name: Generate FFOS iso
     runs-on: ubuntu-latest
-    needs: [permission-check, source, resolve-container, build-feralfile-pacman-repo, build-native-player]
-    if: always() && !failure() && !cancelled()
+    needs: [permission-check, resolve-container, packages]
     environment: ${{ inputs.environment }}
 
     container:
@@ -218,56 +92,11 @@ jobs:
       - name: Checkout Repository
         uses: actions/checkout@v4
 
-      - name: Checkout ffos-user Repository
-        uses: actions/checkout@v4
-        with:
-          repository: feral-file/ffos-user
-          ref: ${{ needs.source.outputs.sha }}
-          path: ffos-user
-
       - name: Setup pacman
         uses: ./.github/actions/setup-pacman
         with:
           pacman_snapshot: ${{ inputs.pacman_snapshot || github.event.inputs.pacman_snapshot }}
           arch_cache_token: ${{ secrets.ARCH_CACHE_TOKEN }}
-
-      # A pinned snapshot is served by archive.archlinux.org, with umea as the
-      # CI fallback (setup-pacman); both can stall for long stretches (all
-      # three attempts of one run died on the archive before umea was added). Its
-      # packages never change for a given date, so the ones this job has
-      # already downloaded are kept in the Actions cache per snapshot and put
-      # back into pacman's cache here; pacman then only fetches what is missing.
-      #
-      # Development builds only. pacman checks each package's checksum and
-      # signature when it installs, but the cache archive itself is unpacked
-      # before that (actions/cache extracts with tar -P, so an entry can land
-      # anywhere in this privileged container). It is therefore only as
-      # trusted as whoever can write caches this branch reads (its own runs and
-      # the default branch's), which is fine for a Development ISO but not for
-      # a Staging or Production one signed and published to devices.
-      # "latest" is not cached: it moves every day.
-      - name: Restore Arch package cache
-        id: arch-pkg-restore
-        if: ${{ inputs.environment == 'Development' && (inputs.pacman_snapshot || github.event.inputs.pacman_snapshot) != 'latest' }}
-        uses: actions/cache/restore@v4
-        with:
-          path: /var/cache/arch-snapshot-pkg
-          key: arch-pkg-${{ inputs.pacman_snapshot || github.event.inputs.pacman_snapshot }}-${{ github.run_id }}-${{ github.run_attempt }}
-          restore-keys: arch-pkg-${{ inputs.pacman_snapshot || github.event.inputs.pacman_snapshot }}-
-
-      - name: Seed pacman cache
-        id: arch-pkg-seed
-        if: ${{ steps.arch-pkg-restore.outcome == 'success' }}
-        run: |
-          set -euo pipefail
-          cachedir="$(pacman-conf CacheDir | head -n1)"
-          mkdir -p /var/cache/arch-snapshot-pkg "$cachedir"
-          # Moved, not copied: the directory is refilled from pacman's cache
-          # before saving (Collect Arch package cache), so it must start empty.
-          find /var/cache/arch-snapshot-pkg -maxdepth 1 -type f -exec mv -f -t "$cachedir" {} +
-          count="$(find "$cachedir" -maxdepth 1 -type f -name '*.pkg.tar.*' | wc -l)"
-          echo "Restored $count cached package files"
-          echo "count=$count" >> "$GITHUB_OUTPUT"
 
       # Same stall as the prefetch step below (ffos#163), on the build
       # container's own tools: retry with a pause. Files that did arrive stay
@@ -293,8 +122,8 @@ jobs:
           # Create home directory structure
           mkdir -p /build/archiso-ff1/airootfs/home
 
-          # Copy user data from ffos-user repository
-          cp -r ffos-user/users/feralfile /build/archiso-ff1/airootfs/home/
+          # The user session: units, scripts and configuration.
+          cp -r users/feralfile /build/archiso-ff1/airootfs/home/
 
           # CRITICAL: Create and set up the mirrorlist for the archiso build environment
           mkdir -p /build/archiso-ff1/pacman.d
@@ -304,12 +133,6 @@ jobs:
           # umea fallback (see setup-pacman).
           mkdir -p /build/archiso-ff1/airootfs/etc/pacman.d
           cp /etc/pacman.d/mirrorlist.device /build/archiso-ff1/airootfs/etc/pacman.d/mirrorlist
-          cp /build/archiso-ff1/airootfs/etc/pacman.d/feralfile-pkg-pubkey.asc /etc/pacman.d/feralfile-pkg-pubkey.asc
-
-          pacman-key --add /etc/pacman.d/feralfile-pkg-pubkey.asc
-          pacman-key --lsign-key AA6B250F2938F3CB
-
-          echo "Feral File pacman key added successfully."
 
       - name: Update start-kiosk.sh
         if: ${{ inputs.dev_iso }}
@@ -329,6 +152,13 @@ jobs:
           base-devel
           EOF
 
+          # A development ISO carries compilers, so it keeps the headers,
+          # static libraries and pkg-config files a normal image leaves out
+          # (archiso-ff1/pacman.conf). Done on the profile copy: the image's
+          # own pacman.conf is taken from it later.
+          grep -q '^# build files$' /build/archiso-ff1/pacman.conf
+          sed -i '/^# build files$/{n;d}' /build/archiso-ff1/pacman.conf
+
           # Configure pacman to not ask for input
           sed -i 's/#NoConfirm/NoConfirm/' /etc/pacman.conf 2>/dev/null || echo "NoConfirm" >> /etc/pacman.conf
 
@@ -344,45 +174,29 @@ jobs:
           echo "Build Date: $(date)" >> /build/archiso-ff1/airootfs/home/feralfile/src/repo-info.txt
 
           # Copy components directory with current checkout
-          cp -r ffos-user/components /build/archiso-ff1/airootfs/home/feralfile/src/
-          rm -rf /build/archiso-ff1/airootfs/home/feralfile/src/components/player-wrapper-ui
+          cp -r components /build/archiso-ff1/airootfs/home/feralfile/src/
 
-      - name: Inject pacman.conf
-        run: |
-          set -e
-
-          ENVIRONMENT="${{ inputs.environment }}"
-
-          if [ "$ENVIRONMENT" = "Production" ]; then
-            DOMAIN="ffos.feralfile.com"
-          else
-            DOMAIN="ffosdev.feralfile.com"
-          fi
-
-          cat >> /build/archiso-ff1/pacman.conf << EOF
-          [feralfile]
-          SigLevel = Required DatabaseOptional TrustedOnly
-          Server = https://${DOMAIN}/archlinux/${{ github.ref_name }}/native/os/\$arch
-          EOF
-
-          cp /build/archiso-ff1/pacman.conf /build/archiso-ff1/airootfs/etc/pacman.conf
+      # The image's own pacman.conf is the profile's, copied before the build
+      # repository below is added: a device must not be told about a
+      # file:// path that exists only in this job.
+      - name: Give the image its pacman.conf
+        run: cp /build/archiso-ff1/pacman.conf /build/archiso-ff1/airootfs/etc/pacman.conf
 
       - uses: actions/download-artifact@v4
         with:
-          name: signed-native-package
+          name: image-packages
           path: /build/native-repo
 
-      - uses: actions/download-artifact@v4
-        with:
-          pattern: signed-component-*
-          merge-multiple: true
-          path: /build/native-repo
-
-      - name: Select this build's signed runtime during image assembly
+      # Our packages are not signed: they exist only between the packaging
+      # jobs and this one, and the image built from them is what gets signed.
+      # The relaxed signature level applies to this repository alone; every
+      # Arch package is still verified against the Arch keyring.
+      - name: Offer this build's packages to mkarchiso
         run: |
           cd /build/native-repo
+          cat manifest.json
           repo-add native-build.db.tar.gz ./*.pkg.tar.zst
-          sed -i '/^\[feralfile\]/i [native-build]\nSigLevel = Required DatabaseOptional TrustedOnly\nServer = file:///build/native-repo\n' /build/archiso-ff1/pacman.conf
+          printf '\n[native-build]\nSigLevel = Optional TrustAll\nServer = file:///build/native-repo\n' >> /build/archiso-ff1/pacman.conf
 
       - name: Prepare native player session
         run: |
@@ -398,6 +212,7 @@ jobs:
           FERAL_WATCHDOG_CONFIG_JSON: ${{ secrets.FERAL_WATCHDOG_CONFIG_JSON }}
           BUILD_BRANCH: ${{ github.ref_name }}
           BUILD_VERSION: ${{ inputs.version }}
+          BUILD_COMMIT: ${{ github.sha }}
           LOG_STREAM_ENVIRONMENT: ${{ inputs.environment }}
         run: |
           mkdir -p /build/archiso-ff1/airootfs/home/feralfile/.config
@@ -416,14 +231,16 @@ jobs:
             fi
 
             printf '%s' "$content" \
-              | jq --arg branch "$BUILD_BRANCH" --arg version "$BUILD_VERSION" \
+              | jq --arg branch "$BUILD_BRANCH" --arg version "$BUILD_VERSION" --arg commit "$BUILD_COMMIT" \
                   --arg log_stream_environment "$LOG_STREAM_ENVIRONMENT" "$filter" \
               > "$target"
             chmod "$mode" "$target"
           }
 
-          # Overlay per-build values (branch/version) that change every build and
-          # therefore cannot be baked into the environment-scoped JSON secrets.
+          # Overlay per-build values (branch, version, commit) that change every
+          # build and therefore cannot be baked into the environment-scoped JSON
+          # secrets. ff1-config.json records the commit the image was built from:
+          # one commit decides everything in an image.
           # offlineCache mirrors offlinecache/bootstrap.go defaults with ONE
           # deliberate exception: maxDiskBytes. The code default is 10 GiB
           # (DefaultMaxDiskBytes); the image ships 80 GB in DECIMAL units (10^9),
@@ -473,7 +290,7 @@ jobs:
           # /home/feralfile/.state carries across OTA (see
           # docs/SNAPSHOT_SYSTEM_V2_FLOW.md).
           #
-          # mediaHealth (ffos-user#392, docs/media-health.md there) is the
+          # mediaHealth (ffos-user#392) is the
           # device-side media observation store and its probes. Pinned here
           # for the same reason as signatureVerification: the switches live
           # in a reviewed diff on the build branch and the next operator
@@ -505,7 +322,7 @@ jobs:
           # environment secret sets its own list.
           #
           # raster is dropped: controld once read a device Raster read key
-          # from raster.apiKey (ffos-user wallet walks, feral-file#3576), but
+          # from raster.apiKey (for wallet walks, feral-file#3576), but
           # Raster's read API needs no key and controld no longer reads the
           # block (ffos-user#457). Deleting it here keeps a key still sitting
           # in an environment secret off the image, the same way .sentry is.
@@ -529,59 +346,27 @@ jobs:
                 enabled: true,
                 rootDir: "/home/feralfile/.cache/offline-artworks",
                 maxDiskBytes: 80000000000,
-                headlessBinaryPath: "/usr/bin/feral-display",
                 headlessUserDataDir: "/home/feralfile/.cache/offline-artworks-headless-profile",
                 headlessDebugPort: 9223,
                 headlessIdleTeardownSeconds: 30,
                 staticServerAddr: "127.0.0.1:8082",
                 missPolicy: "fail_closed"
               }' 600
-          # feral-file#3551 release ordering: an image may enable secure control
-          # only if its ffos ref carries controller state across a full-image
-          # OTA (ota-control-state.sh, called by feral-system-update.sh).
-          # Without it the image's own updater would drop or resurrect grants
-          # on its next OTA, so strip .control from the overlay result. This
-          # matters most for build-image-from-tags.yml, whose ffos_ref can be
-          # an older tag. The ffos-user ref must also carry the protocol
-          # (components/feral-controld/control/): a pre-protocol controld
-          # ignores .control. That check is exact where controld is built from
-          # this checkout (build-image-to-cf.yml, build-image-from-tags.yml);
-          # pure-build-image-to-cf.yml installs controld from the branch's
-          # package repository, so there it only reflects the ref. On every
-          # path the device itself refuses an image or package whose
-          # feral-controld lacks the feral-controld-control-v1 marker while it
-          # holds control state (ota-control-state.sh). A missing checkout
-          # fails the build rather than silently shipping control off. Keep
-          # the three image workflows identical (scripts/verify.sh pins it).
+          # feral-file#3551: this image's feral-controld carries the v2 relay
+          # client, and v2 eligibility follows control state on disk, not
+          # control.enabled. An image without a v2 endpoint would leave its
+          # devices with no route (docs/SNAPSHOT_SYSTEM_V2_FLOW.md;
+          # docs/ff1-control-v1.md section 15.3). The endpoint lives in the
+          # environment secret, so only a build can check it.
           controld_json=/build/archiso-ff1/airootfs/home/feralfile/.config/controld.json
-          if [ ! -d "$GITHUB_WORKSPACE/ffos-user/components" ]; then
-            echo "::error::controld.json: ffos-user checkout missing at $GITHUB_WORKSPACE/ffos-user; cannot judge the control gate"
-            exit 1
-          elif [ ! -f /build/archiso-ff1/airootfs/root/scripts/ota-control-state.sh ]; then
-            echo "::warning::controld.json: ffos ref lacks ota-control-state.sh; forcing del(.control) (secure control stays off)"
-            stripped="$(jq 'del(.control)' "$controld_json")"
-            printf '%s\n' "$stripped" > "$controld_json"
-          elif [ ! -d "$GITHUB_WORKSPACE/ffos-user/components/feral-controld/control" ]; then
-            echo "::warning::controld.json: ffos-user ref lacks components/feral-controld/control; forcing del(.control) (secure control stays off)"
-            stripped="$(jq 'del(.control)' "$controld_json")"
-            printf '%s\n' "$stripped" > "$controld_json"
-          else
-            echo "controld.json: ffos ref has ota-control-state.sh and ffos-user ref has the control protocol; keeping .control as configured"
-          fi
-          # A ref whose feral-controld carries the v2 relay client (relaywire/)
-          # must ship a v2 endpoint: v2 eligibility follows control state on
-          # disk, not control.enabled, and a G3 image without relayV2 would
-          # leave its devices with no route once the legacy relayer retires
-          # (docs/SNAPSHOT_SYSTEM_V2_FLOW.md; ffos-user docs/ff1-control-v1.md §15.3).
-          if [ -d "$GITHUB_WORKSPACE/ffos-user/components/feral-controld/relaywire" ] \
-            && [ -z "$(jq -r '.relayV2.endpoint // ""' "$controld_json")" ]; then
-            echo "::error::controld.json: the ffos-user ref carries the v2 relay client but .relayV2.endpoint is empty; set it in FERAL_CONTROLD_CONFIG_JSON"
+          if [ -z "$(jq -r '.relayV2.endpoint // ""' "$controld_json")" ]; then
+            echo "::error::controld.json: .relayV2.endpoint is empty; set it in FERAL_CONTROLD_CONFIG_JSON"
             exit 1
           fi
           # end feral-file#3551 control gate
           write_json "/build/archiso-ff1/airootfs/home/feralfile/.config/sys-monitord.json" "$FERAL_SYS_MONITORD_CONFIG_JSON" '.sentry.release = $version'
           write_json "/build/archiso-ff1/airootfs/home/feralfile/.config/watchdog.json" "$FERAL_WATCHDOG_CONFIG_JSON" '.sentry.release = $version | del(.cdp)'
-          write_json "/build/archiso-ff1/airootfs/home/feralfile/ff1-config.json" "$FERAL_FF1_CONFIG_JSON" '.branch = $branch | .version = $version'
+          write_json "/build/archiso-ff1/airootfs/home/feralfile/ff1-config.json" "$FERAL_FF1_CONFIG_JSON" '.branch = $branch | .version = $version | .commit = $commit'
 
       - name: Configure rclone
         run: |
@@ -597,16 +382,15 @@ jobs:
           no_check_bucket = true
           EOF
 
-      - name: Configure AWS cred entials (OIDC for KMS)
+      - name: Configure AWS credentials (OIDC for KMS)
         uses: aws-actions/configure-aws-credentials@v4
         with:
           role-to-assume: ${{ secrets.AWS_KMS_FF1_RELEASE_SIGNER_ROLE_ARN }}
           aws-region: 'ap-northeast-1'
 
-      # ffos#163: pacman gives up on a package after 10 s at under 1 B/s, the
-      # [feralfile] repo has a single Server, and pacman itself never retries,
-      # so one transient stall used to abort mkarchiso after every component
-      # had already built. Download the whole package set here with a bounded
+      # ffos#163: pacman gives up on a package after 10 s at under 1 B/s and
+      # never retries, so one transient stall used to abort mkarchiso after
+      # every package had already been built. Download the whole package set here with a bounded
       # retry instead; mkarchiso's pacstrap runs with -c (the host's
       # /var/cache/pacman/pkg) and installs from this cache.
       #
@@ -619,12 +403,6 @@ jobs:
       # database it would skip anything the build container already has
       # installed. Partial *.part files are dropped between attempts so a retry
       # never depends on the server honoring Range.
-      #
-      # Keep this step byte-identical in build-image-to-cf.yml,
-      # pure-build-image-to-cf.yml and build-image-from-tags.yml; scripts/verify.sh
-      # pins that. It is inline rather than a script because
-      # build-image-from-tags.yml checks ffos out at an older tag, where a new
-      # script file would not exist.
       - name: Prefetch image packages
         run: |
           set -euo pipefail
@@ -675,45 +453,6 @@ jobs:
           echo "::error::Package download failed after 3 attempts; the failing package is in pacman's output above"
           exit 1
 
-      # Runs even when a download failed, so the next attempt starts from what
-      # this one got. Keeps only files the snapshot's own repositories list at
-      # that exact version: [feralfile] packages come from this branch's repo
-      # and can be rebuilt under an unchanged file name, and a stale copy in
-      # the cache would fail the next run's checksum check.
-      - name: Collect Arch package cache
-        id: arch-pkg-collect
-        if: ${{ !cancelled() && steps.arch-pkg-seed.outcome == 'success' }}
-        # An optimisation: a failure here (a full disk, say) must not fail the
-        # ISO build. Save then sees outcome 'failure' and is skipped.
-        continue-on-error: true
-        run: |
-          set -euo pipefail
-          cachedir="$(pacman-conf CacheDir | head -n1)"
-          stage=/var/cache/arch-snapshot-pkg
-          mkdir -p "$stage"
-          # name-version per snapshot package; a file name is that plus
-          # -<arch>.pkg.tar.<ext>[.sig].
-          pacman -Sl | awk '{print $2 "-" $3}' > "$RUNNER_TEMP/snapshot-pkgs"
-          find "$cachedir" -maxdepth 1 -type f -name '*.pkg.tar.*' ! -name '*.part' -printf '%f\n' |
-            awk 'NR == FNR { keep[$0]; next }
-                 { base = $0; sub(/\.sig$/, "", base); sub(/-[^-]*\.pkg\.tar\.[^.]*$/, "", base)
-                   if (base in keep) print }' "$RUNNER_TEMP/snapshot-pkgs" - |
-            while read -r f; do
-              ln -f "$cachedir/$f" "$stage/$f" 2>/dev/null || cp -f "$cachedir/$f" "$stage/$f"
-            done
-          count="$(find "$stage" -maxdepth 1 -type f | wc -l)"
-          echo "Collected $count snapshot package files ($(du -sh "$stage" | cut -f1))"
-          echo "count=$count" >> "$GITHUB_OUTPUT"
-
-      # Saved only when this run added files, so repeat builds of an already
-      # cached snapshot do not spend the repository's 10 GB cache quota.
-      - name: Save Arch package cache
-        if: ${{ !cancelled() && steps.arch-pkg-collect.outcome == 'success' && fromJSON(steps.arch-pkg-collect.outputs.count) > fromJSON(steps.arch-pkg-seed.outputs.count) }}
-        uses: actions/cache/save@v4
-        with:
-          path: /var/cache/arch-snapshot-pkg
-          key: ${{ steps.arch-pkg-restore.outputs.cache-primary-key }}
-
       - name: Build, sign and upload ISO Image
         run: |
           cd /build
@@ -738,18 +477,18 @@ jobs:
             echo "::error::the image would ship the ff-arch-cache mirror (files listed above), or its /etc could not be searched (grep status $found); images must carry /etc/pacman.d/mirrorlist.device"
             exit 1
           fi
-          # Check the installed binaries as the pure build can reuse controld
-          # from pacman and the historical build accepts independent refs.
+          # A Chromium-free image depends on these pieces agreeing with each
+          # other; check the binaries and scripts that were actually installed.
           if ! grep -qx chromium /build/archiso-ff1/packages.x86_64; then
             image_root=/build/work/x86_64/airootfs
             if pacman --root "$image_root" -Q chromium >/dev/null 2>&1 ||
-                ! jq -e '.offlineCache.enabled and .offlineCache.headlessBinaryPath == "/usr/bin/feral-display" and .mediaHealth.l1.enabled' \
+                ! jq -e '.offlineCache.enabled and .mediaHealth.l1.enabled' \
                   "$image_root/home/feralfile/.config/controld.json" >/dev/null ||
                 ! grep -aqF -- '--ffos-headless' "$image_root/usr/bin/feral-controld" ||
                 ! grep -aqF -- 'ffos-headless' "$image_root/usr/lib/feral-display/libff_browser.so" ||
                 ! grep -qF -- '--ffos-start-url' "$image_root/home/feralfile/scripts/ff1-burnin.sh" ||
                 ! grep -qF -- '--ffos-persistent-profile' "$image_root/home/feralfile/scripts/migrate-legacy-playback.py"; then
-              echo "::error::A Chromium-free image needs matching feral-display, feral-controld and user scripts from ffos-user."
+              echo "::error::A Chromium-free image needs matching feral-display, feral-controld and user scripts."
               exit 1
             fi
           fi
@@ -771,7 +510,7 @@ jobs:
             mv "$ISO_FILE" "/build/out/$NEW_NAME"
             echo "ISO created: /build/out/$NEW_NAME"
 
-            bash "$GITHUB_WORKSPACE/scripts/verify-native-iso.sh" "/build/out/$NEW_NAME" "${{ needs.build-native-player.outputs.native_version }}" "${{ inputs.version }}" feral-controld feral-watchdog feral-sys-monitord
+            DEV_ISO="${{ inputs.dev_iso }}" bash "$GITHUB_WORKSPACE/scripts/verify-native-iso.sh" "/build/out/$NEW_NAME" /build/native-repo/manifest.json
             cd /build/out
             sha256sum "$NEW_NAME" | tee "$NEW_NAME.sha256"
 
@@ -812,6 +551,23 @@ jobs:
             echo "Error: ISO file not found"
             exit 1
           fi
+
+      # Production ships what Staging tested: a Production build takes this
+      # artifact and builds nothing (scripts/package-set.py). Uploaded as soon
+      # as the ISO is in R2, so the newest set always describes the Staging
+      # ISO that devices on the staging channel can install, even when a later
+      # step of this run fails. Only the staging branch, and not a development
+      # ISO: a Production build looks for exactly that.
+      - name: Record the package set this Staging image used
+        if: ${{ inputs.environment == 'Staging' && github.ref_name == 'staging' && !inputs.dev_iso }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: staging-set-${{ inputs.version }}
+          path: |
+            /build/native-repo/*.pkg.tar.zst
+            /build/native-repo/manifest.json
+          if-no-files-found: error
+          overwrite: true
 
       - name: Update version info JSON
         if: ${{ inputs.environment == 'Development' || !inputs.dev_iso || inputs.update_min_version || inputs.update_required_version || inputs.update_recovery_version }}

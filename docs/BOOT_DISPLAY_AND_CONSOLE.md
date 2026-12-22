@@ -43,7 +43,7 @@ hardware.
    no watermark; `airootfs/usr/share/plymouth/themes/ff1`) is shown by
    `plymouth-start` at boot, `plymouth-reboot/poweroff` at shutdown, and by
    `feral-kiosk-fallback.service`, which `feral-watchdog` starts after its
-   Chromium restart budget is exhausted: a stable "Something went wrong..."
+   kiosk restart budget is exhausted: a stable "Something went wrong..."
    instead of a black screen. `plymouth.ignore-serial-consoles` is required
    because plymouth otherwise treats `console=tty3` as a serial console and
    degrades to text mode. Plymouth is **not** in the initramfs HOOKS: the
@@ -57,7 +57,7 @@ hardware.
    password login: plug a keyboard, press Ctrl+Alt+F2 (cage runs with `-s`,
    which allows VT switching), work, press Alt+F1 to return. `logind.conf.d`
    sets `NAutoVTs=0`/`ReserveVT=0` so no other VT ever spawns a getty.
-   `start-kiosk.sh` (ffos-user) refuses to launch cage while tty1 is not the
+   `users/feralfile/scripts/start-kiosk.sh` refuses to launch cage while tty1 is not the
    active VT, and the watchdog suppresses escalation in that state, so a
    kiosk restart cannot steal the developer's console. SSH via the
    controld dev-ssh flow is unchanged.
@@ -89,14 +89,13 @@ The installed boot menu (hold a key at power-on; `timeout 0` hides it
 otherwise) has one factory entry next to the factory reset:
 `ff1_factory.conf`, "FF1 - Factory test (factory use only)". It runs every
 factory test from one screen flow: a device QR, ten minutes of aging, then a
-menu of nine tests that all return to the menu (ffos-user
-`docs/plans/factory-test-menu.md`).
+menu of eleven tests that all return to the menu.
 
 Its cmdline carries `systemd.unit=ff1-burnin.target ff1.burnin`, so the boot
 reaches `ff1-burnin.target` instead of the default target, and only the
 target's list starts:
 - NetworkManager, bluetooth, logind, systemd-user-sessions, seatd, nftables;
-- `ff1-burnin.service`, which runs ffos-user `ff1-burnin.sh` on tty1.
+- `ff1-burnin.service`, which runs `users/feralfile/scripts/ff1-burnin.sh` on tty1.
 
 A boot set saved before this entry (a factory reset restores the install-time
 set) still has the three `ff1_factory_{panel,hardware,fields}.conf` entries
@@ -114,8 +113,7 @@ normally pull them:
 - `systemd-user-sessions`, or `/run/nologin` stops `user@1000`, and with it
   feralfile's PulseAudio.
 
-Plans: ffos-user `docs/plans/factory-burnin.md` (the boot isolation) and
-`docs/plans/factory-test-menu.md` (the flow). `scripts/verify.sh` pins all
+`scripts/verify.sh` pins all
 of this, and pins `ff1_write_boot_set` (ff1-boot-options.sh) as the only
 writer of the installed boot set.
 
@@ -133,7 +131,7 @@ writer of the installed boot set.
 | i2c membership for ddcutil (no uaccess without a session) | `archiso-ff1/airootfs/etc/group`, `etc/gshadow`, `archiso-ff1/packages.x86_64` (`i2c-tools`) |
 | Enabled units | `archiso-ff1/airootfs/etc/systemd/system-preset/90-default.preset` |
 | Plymouth | `archiso-ff1/airootfs/etc/plymouth/plymouthd.conf`, `archiso-ff1/airootfs/usr/share/plymouth/themes/ff1/` |
-| Kiosk side (`cage -s`, VT1 wait, fallback stop, watchdog policy) | ffos-user `users/feralfile/`, `components/feral-watchdog/` |
+| Kiosk side (`cage -s`, VT1 wait, fallback stop, watchdog policy) | `users/feralfile/`, `components/feral-watchdog/` |
 
 ## Update and reset paths (rehearsed on an FF1)
 

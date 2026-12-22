@@ -1,0 +1,26 @@
+[Unit]
+Description=Feral File Controld
+After=system-ready.target feral-sys-monitord.service
+# No start-rate lockout: since the setupd merge, controld is the device's ONLY
+# provisioning path (SoftAP portal + LAN hub — there is no BLE fallback). Five
+# fast crashes must degrade into slow Restart=always retries, never a permanent
+# "start-limit-hit" dead state that bricks setup on an offline device.
+StartLimitIntervalSec=0
+
+[Service]
+Type=notify
+Environment="DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/1000/bus"
+Environment="WAYLAND_DISPLAY=wayland-0"
+Environment="XDG_RUNTIME_DIR=/run/user/1000"
+ExecStart=/usr/bin/feral-controld
+Restart=always
+RestartSec=5
+WatchdogSec=30s
+StandardOutput=append:/home/feralfile/.logs/controld.log
+StandardError=append:/home/feralfile/.logs/controld.log
+
+# Activation is the explicit start in .start-services.sh — units in this dir are
+# bind-mounted, never `systemctl --user enable`d, so [Install] alone starts
+# nothing. Kept for consistency with the other units here.
+[Install]
+WantedBy=default.target

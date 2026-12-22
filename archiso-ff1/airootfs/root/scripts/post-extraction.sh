@@ -100,10 +100,8 @@ else
     echo "WARNING: FeralFile package key not found at /etc/pacman.d/feralfile-pkg-pubkey.asc"
 fi
 
-# --- Step 7: sync package databases ---
-echo "Syncing package databases..."
-# Don't make pacman -Syy fatal - network issues shouldn't abort an otherwise successful update
-pacman -Syy || echo "Warning: Failed to sync package databases, continuing anyway"
+# No package database sync here: a device installs images and nothing else, so
+# an update needs no package repository and must not depend on the network.
 
 # --- Step 8: Configure tss group and udev rules ---
 echo "Configuring TPM access..."

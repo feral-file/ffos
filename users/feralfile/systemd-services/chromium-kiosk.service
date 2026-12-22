@@ -1,0 +1,34 @@
+[Unit]
+Description=Feral File Native Player (Cage/Wayland)
+After=system-ready.target
+
+[Service]
+Type=simple
+Environment="XDG_RUNTIME_DIR=/run/user/1000"
+# feral-watchdog shows feral-kiosk-fallback.service (plymouth: spinner +
+# "Something went wrong...") once its restart budget is exhausted. Plymouth
+# holds DRM master, so every kiosk start clears it first. `-` because the unit
+# does not exist on images that predate it and sudo may be denied; either way
+# the kiosk must still start. The sudoers allowlist must keep this command.
+ExecStartPre=-/usr/bin/sudo -n /usr/bin/systemctl stop feral-kiosk-fallback.service
+ExecStart=/home/feralfile/scripts/start-kiosk.sh
+StandardOutput=append:/home/feralfile/.logs/chromium.log
+StandardError=append:/home/feralfile/.logs/chromium.log
+Restart=always
+RestartSec=5
+KillMode=mixed
+TimeoutStopSec=10
+TasksMax=512
+# When memory runs out the kernel takes the artwork first (1000, set by
+# feral-display itself) and this host after all of it. The host has to survive:
+# it is what stops retrying a work that does not fit. At 500 it was killed along
+# with the artwork and started the same work again, without end (ffos#288). At
+# the default 200 it was killed when a WebGL texture hog replaced Orchids #336
+# on a 6 GiB FF1. 0 needs user@1000.service.d/20-ff1-oom.conf: a user service
+# cannot go below its manager.
+OOMScoreAdjust=0
+# The default would stop the host when the kernel kills its artwork.
+OOMPolicy=continue
+
+[Install]
+WantedBy=default.target

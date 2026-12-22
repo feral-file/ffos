@@ -1,8 +1,8 @@
 # feral-display package
 
-`feral-display` hosts CEF and libmpv. The kiosk starts `/usr/lib/feral-display/feral-display`. The previous native package (`ff-player-native`) and the production web package (`feral-player`) move to this layout with a full-image update. Existing native installations keep their playback state and skip the Chromium import. The ffos-user Linux workflow builds the runtime archive. The full-image workflow packages that archive together with its matching controld, watchdog and user session.
+`feral-display` hosts CEF and libmpv. The kiosk starts `/usr/lib/feral-display/feral-display`. The previous native package (`ff-player-native`) and the production web package (`feral-player`) move to this layout with a full-image update. Existing native installations keep their playback state and skip the Chromium import. `build-packages.yaml` builds and tests the runtime archive and packages it. An image takes it with the controld, watchdog and user session of the same commit.
 
-The factory test, offline artwork capture, nightly media-health render probe, and legacy playback import use this package's CEF worker. Build a Chromium-free image with compatible controld and user scripts from the same `ffos-user` revision. Historical images select the capture browser from their original package list.
+The factory test, offline artwork capture, nightly media-health render probe, and legacy playback import use this package's CEF worker.
 
 ```sh
 python3 packages/feral-display/prepare.py \
@@ -10,4 +10,4 @@ python3 packages/feral-display/prepare.py \
   --version "$pkgver" --epoch "$commit_epoch" --output /tmp/ff1-cef-package
 ```
 
-Run `makepkg` in that directory. Pacman replaces either legacy package name. The image supplies the matching Cage session and service configuration.
+Run `makepkg` in that directory. Installed by hand over a legacy player package, pacman offers to remove that package, because they conflict. The image supplies the matching Cage session and service configuration.

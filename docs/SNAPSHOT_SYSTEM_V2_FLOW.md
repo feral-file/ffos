@@ -63,7 +63,7 @@ OTA is implemented in `feral-system-update.sh`. High-level sequence:
 1. Mount btrfs top-level (subvolid=0).
 2. Remove any existing `@snapshots/@ota_new`.
 3. Create a writable snapshot: `@snapshots/@` → `@snapshots/@ota_new`.
-4. **Free-space precheck** (ffos#124): refuse the update, before downloading, unless the filesystem has room for the rest of the ISO download, `@ota_new` growth estimated at 3.5 ISO sizes (rsync writes changed files as full new copies; matches the image workflows' disk budget), 128 MiB of boot staging, and a 5% reserve meant to keep usage under feral-watchdog's 95% disk-critical reboot line for the whole update. It is an estimate, not a guarantee. A short first measurement is re-checked every 10 s for up to 120 s before refusing, because btrfs returns freed space (e.g. the stale `@ota_new` deleted in step 2) lazily. The error (`Not enough free disk space for the update: ...`) is classified permanent by feral-controld's OTA gate (`otagate/classify.go`); keep the prefix in step. If the filesystem cannot be measured the check is skipped. Then download the release ISO and verify its signature.
+4. **Free-space precheck** (ffos#124): refuse the update, before downloading, unless the filesystem has room for the rest of the ISO download, `@ota_new` growth estimated at 3.5 ISO sizes (rsync writes changed files as full new copies; matches the image workflow's disk budget), 128 MiB of boot staging, and a 5% reserve meant to keep usage under feral-watchdog's 95% disk-critical reboot line for the whole update. It is an estimate, not a guarantee. A short first measurement is re-checked every 10 s for up to 120 s before refusing, because btrfs returns freed space (e.g. the stale `@ota_new` deleted in step 2) lazily. The error (`Not enough free disk space for the update: ...`) is classified permanent by feral-controld's OTA gate (`otagate/classify.go`); keep the prefix in step. If the filesystem cannot be measured the check is skipped. Then download the release ISO and verify its signature.
 5. Mount the ISO and its SquashFS. If live controller state exists and the mounted image cannot carry it (no `ota-control-state.sh`, or a `feral-controld` without the `feral-controld-control-v1` capability marker), refuse the update here, before the rsync (downgrade guard, feral-file#3551). Otherwise rsync the filesystem into `@ota_new` (with standard exclusions — see [What survives an OTA](#what-survives-an-ota)).
 6. **Stage boot files** into `@ota_new/var/lib/ota_boot_staging` (vmlinuz, initramfs, ucode, loader, EFI). The live `/boot` is not modified yet.
 7. Bind-mount that staging directory as `/boot` inside `@ota_new` and run **`post-extraction.sh`** in chroot (boot entries, mkinitcpio, pacman keys, etc.).
@@ -73,7 +73,7 @@ OTA is implemented in `feral-system-update.sh`. High-level sequence:
 11. Run **`bootctl set-oneshot arch-candidate.conf`** (with TERM/INT/HUP ignored) so the next boot uses the candidate entry once.
 12. Reboot.
 
-While the update runs, `feral-updater.sh` (the caller of this script and of the pacman path, `feral-service-update.sh`) holds `/run/feral-updater.lock`. feral-watchdog (ffos-user) reads that lock from `/proc/locks` and defers its reboots and Chromium escalation until it is released, because the update's IO and disk use can trip them and the update ends in its own reboot. It caps one hold at 8 h, so a wedged update cannot disable recovery indefinitely. Keep the lock path, and keep it held across both children until each has requested its reboot. controld's boot OTA gate no longer stops the watchdog around the update.
+While the update runs, `feral-updater.sh` (the caller of this script) holds `/run/feral-updater.lock`. feral-watchdog reads that lock from `/proc/locks` and defers its reboots and kiosk escalation until it is released, because the update's IO and disk use can trip them and the update ends in its own reboot. It caps one hold at 8 h, so a wedged update cannot disable recovery indefinitely. Keep the lock path, and keep it held across the image update until it has requested its reboot. controld's boot OTA gate no longer stops the watchdog around the update.
 
 The btrfs default subvolume remains `@snapshots/@` throughout. Only after a successful boot from `@ota_new` does the subvolume manager promote it (see Post-boot promotion).
 
@@ -100,7 +100,6 @@ deletes the old `@`, that removal is permanent. Device state therefore survives
 | `/etc/NetworkManager/system-connections/*` | Saved Wi-Fi profiles; losing them strands the device offline. |
 | `/var/lib/systemd/random-seed` | Per-device entropy seed. |
 | `/home/feralfile/.cache` | Protected for feral-controld's offline artwork blob store at `offlineCache.rootDir` (itself bounded by `maxDiskBytes`, 80 GB). Expensive to rebuild — every item re-downloads and software artworks re-capture through headless Chromium. The whole XDG cache directory inherits this protection; see below. |
-| `/home/feralfile/.config/chromium` | Kiosk browser profile. |
 | `/home/feralfile/.logs`, `/home/feralfile/.state` | Diagnostics and daemon state, including `failed_recovery_version` and controld's owner-set records: the device name and the DP-1 signature verification mode (`signature-verification.json`, `silent`/`notify`/`strict`). Losing the latter would silently drop an owner's `strict` choice back to the `notify` default on every update. `.state/control`, `control.new` and `control.retired` are carried live, and `.state/media-health` best effort; see below. |
 
 **`.state` is the copy from the start of the OTA, except controld's control state.**
@@ -108,7 +107,7 @@ The exclusion protects the `.state` that `@ota_new` inherited from the
 snapshot taken at step 3, before the download. Anything written to `.state`
 during the download and install is lost on promotion. For
 `/home/feralfile/.state/control` (feral-controld's controller grants and
-replay counters, ffos-user `docs/ff1-control-v1.md` section 8) that would
+replay counters, `docs/ff1-control-v1.md` section 8) that would
 bring back a controller revoked during the update and make an accepted
 request replayable again. Two siblings belong to the same state:
 `.state/control.new/` (a new identity mid-creation, renamed into `control/`
@@ -120,7 +119,7 @@ candidate come up with `control/` gone and no lock, as a fresh device.
 
 Only these three are carried live and strictly. One more path rides the
 same stopped window **best effort**: `.state/media-health/`, feral-controld's
-media observation store (ffos-user#392, `docs/media-health.md` there), a
+media observation store (ffos-user#392), a
 bbolt database of per-source media verdicts and play history. Its loss costs
 re-probing, never correctness, so the trade-off is the reverse of
 `control/`: it is mirrored (copied when live, removed from the candidate when
@@ -217,7 +216,7 @@ feral-controld process still runs, the carry could not stop it, so the
 script fails now with the same `Could not stop feral-controld` prefix
 (transient in `otagate/classify.go`) instead of after a full download.
 
-**Contract with feral-watchdog (ffos-user): `/run/feral-controld-ota-stop`.**
+**Contract with feral-watchdog: `/run/feral-controld-ota-stop`.**
 Immediately before stopping controld, the step creates this marker (empty,
 root-owned, mode 0644, written to a temp file and renamed into place).
 feral-watchdog suppresses its "controld inactive" report only while the
@@ -240,7 +239,7 @@ Factory reset and reflash **erase** all three (`control/`, `control.new/`,
 initramfs `btrfs-rollback` hook) replaces the whole root with `@factory_reset`
 / `@recovery_candidate`, a recovery candidate is rebuilt from the ISO with no
 `.state` exclusion, and the installer creates no control state, so none of
-those roots ever holds it. ffos-user's factory reset also writes the
+those roots ever holds it. feral-controld's factory reset also writes the
 tombstone and deletes `control/` itself before starting the reset unit; the
 root a completed reset boots has no tombstone. The reflash evidence
 preserver (`ff1-preserve-evidence.sh`, ffos#170) copies only `.logs` and
@@ -252,29 +251,26 @@ firmware without this step has no control state.
 
 **Release-ordering constraint.** That "harmless" holds only while no image
 without this carry step ever runs with secure control on. No image that
-lacks it may ship with `control.enabled=true` in its `controld.json`,
-including images rebuilt from older tags with `build-image-from-tags.yml`:
+lacks it may ship with `control.enabled=true` in its `controld.json`:
 such a device would create control state and lose it (or resurrect revoked
-grants) on its next full-image OTA, because the old script decides. The
-image workflows enforce this: after the `controld.json` overlay they strip
-`.control` (`del(.control)`) whenever the checked-out ffos ref lacks
-`ota-control-state.sh` or the ffos-user ref lacks
-`components/feral-controld/control/` (a pre-protocol controld), and log
-which branch they took; a missing ffos-user checkout fails the build.
-`scripts/verify.sh` pins that gate in all three. In
-`pure-build-image-to-cf.yml` controld comes from the branch's package
-repository, not from that checkout, so there the ffos-user check only
-reflects the ref; the device-side marker check below covers it. An old image that only
-gets a newer controld through the package rail (`feral-service-update.sh`)
-never creates control state, because `controld.json` is written only at
-image build. That argument does not cover a *downgrade*: a device that
-already holds control state and moves to an older image keeps that state
-and can then run a current controld via the package rail, with the old
-updater deciding its next OTA. That is why the downgrade guard above
-refuses such an update. The package rail itself holds `feral-controld`
-back when control state exists live and the repository build does not
-provide `feral-controld-control-v1` (or cannot be read), or when a control
-path cannot be classified (stat error: counts as present, §8.1); the other
+grants) on its next full-image OTA, because the old script decides. An
+image is built from one commit of this repository, so the carry step
+(`ota-control-state.sh`) and the protocol
+(`components/feral-controld/control/`) always ship together;
+`scripts/verify.sh` fails when either is gone.
+
+Images up to 3.2.5 also update packages between images
+(`feral-service-update.sh`, removed after 3.2.5; later images install full
+images only). On those images an old image that only gets a newer controld
+that way never creates control state, because `controld.json` is written
+only at image build. That argument does not cover a *downgrade*: a device
+that already holds control state and moves to an older image keeps that
+state and can then run a current controld from the package repo, with the
+old updater deciding its next OTA. That is why the downgrade guard above
+refuses such an update. Their package updater holds `feral-controld` back
+when control state exists live and the repository build does not provide
+`feral-controld-control-v1` (or cannot be read), or when a control path
+cannot be classified (stat error: counts as present, §8.1); the other
 packages still update.
 
 **Reset images and legacy retirement (feral-file#3551).** A
@@ -282,7 +278,7 @@ factory reset boots `@factory_reset` or `@recovery_candidate`, and units
 still in their boxes boot their install image; any of those can be
 pre-G3 firmware, which withholds its claim QR until the legacy
 relayer issues it a topic. The legacy relayer is shut down in one step (its
-worker is deleted) only once both of ffos-user `docs/ff1-control-v1.md`
+worker is deleted) only once both of `docs/ff1-control-v1.md`
 §15.4's gates hold; the reset image is an input to Gate B (devices), not a
 separate retirement stage. Before that, a human raises
 `update_recovery_version` to a G3 image (the recovery update service then
@@ -296,38 +292,30 @@ nearly all devices (a missing file reads `unknown`, which counts as older). Both
 updaters decide whether the device is online through `internet-check.sh`
 (TCP 443 to the Google resolvers, then to mainland-China resolvers, then
 the old ping), never a
-ping of `8.8.8.8` alone, which skipped every update on mainland networks. The image workflows also refuse a `controld.json` with no
-`.relayV2.endpoint` for any ffos-user ref that carries the v2 relay client
-(`relaywire/`), inside the same pinned control-gate block. Separately, once a channel ships dual-stack
-firmware (legacy relayer plus the v2 relay, ffos-user `docs/ff1-control-v1.md`
+ping of `8.8.8.8` alone, which skipped every update on mainland networks. The image workflow also refuses a `controld.json` with no
+`.relayV2.endpoint`, because feral-controld carries the v2 relay client
+(`relaywire/`); `scripts/verify.sh` pins that gate. Separately, once a channel ships dual-stack
+firmware (legacy relayer plus the v2 relay, `docs/ff1-control-v1.md`
 §7.2) it is never moved back below it: the capability marker proves only
 that the image carries `control/`, and a controller registered without a
 topic would be stranded off the LAN on older firmware.
 
 <a id="controld-capability-marker"></a>**Controld capability marker.** The
-component builds (`build-components.yaml`, `manual-build-components.yaml`,
-`build-image-from-tags.yml`) add `provides=('feral-controld-control-v1')` to
-the feral-controld package exactly when the ffos-user checkout contains
+package recipe (`packages/go-service/build.sh`) adds `provides=('feral-controld-control-v1')` to
+the feral-controld package exactly when the checkout contains
 `components/feral-controld/control/`; `scripts/verify.sh` pins it. On a
-device that holds control state, both the OTA guard and the package rail
-require that marker and ignore the version: `pkgver` is the operator-typed
-`version` input and says nothing about the protocol, so a pre-protocol ref
-built with a higher number would otherwise pass. Runbook consequences:
+device that holds control state, the OTA guard (and, on images up to 3.2.5,
+the package updater) requires that marker and ignore the version: neither the
+image version nor `pkgver` says anything about the protocol, so a pre-protocol
+build with a higher number would otherwise pass. Runbook consequences:
 
 - A pre-protocol controld can never reach a device that holds control state,
-  through an image or the package rail, whatever its version.
-- Rolling controld back on the package rail is allowed only to a build that
-  carries the marker (any protocol-capable ref). Such a rollback still needs
-  a version `pacman` sees as different, since `pacman -S --needed` skips an
-  equal one and installs a lower one with a warning.
+  through an image or a package, whatever its version.
 - Once a device has run a control-enabled release, it cannot OTA to an image
   without the carry step or the marker except through a factory reset.
-- Packages and images built before the marker existed carry the protocol
-  but not the marker. Before any control-enabled image ships on a channel,
-  rebuild and push `feral-controld` on that channel from a marker-emitting
-  workflow; otherwise devices that already hold control state (lab and
-  staging) hold controld on the package rail and refuse those images.
-- The same builds refuse a feral-controld checkout that has the device-ID
+- Images built before the marker existed carry the protocol but not the
+  marker; devices that already hold control state refuse them.
+- The same recipe refuses a feral-controld checkout that has the device-ID
   relay client (`components/feral-controld/relaywire/`) but no `control/`:
   such a daemon would dial the open v2 relay with no authority behind it and
   run plaintext commands from anyone who knows the device ID.
@@ -351,8 +339,8 @@ deletes `.cache/offline-artworks-headless-profile` and `.cache/chromium`, and
 that list is an **allowlist-by-exception**: anything new written under
 `~/.cache` that must not outlive an update has to be added to it.
 
-**Constraint:** `offlineCache.rootDir` (written by the image-build workflows,
-defaulted in ffos-user's `offlinecache/bootstrap.go`) must stay under
+**Constraint:** `offlineCache.rootDir` (written by the image workflow,
+defaulted in `components/feral-controld/offlinecache/bootstrap.go`) must stay under
 `/home/feralfile/.cache`. Relocating it outside that directory reinstates the
 wipe, and the symptom is silence rather than a failure — which is why
 `scripts/verify.sh` pins both halves of the invariant (the exclusion entry, and
@@ -388,11 +376,11 @@ the change, not an oversight.
 Promotion path:
 
 1. **(OTA only)** Create `/etc/FF_OS_OTA_AUTO_TEST` for any post-update checks.
-2. **Deploy staged boot files** from the snapshot (`var/lib/ota_boot_staging` or `var/lib/factory_reset_boot`) to the live `/boot` (rsync with delete).
+2. **Deploy staged boot files** from the snapshot (`var/lib/ota_boot_staging` or `var/lib/factory_reset_boot`) to the live `/boot` (rsync with delete). The candidate entry is armed again first, and it and `/boot/candidate/` are left alone, so a power cut while `/boot` is being replaced boots the candidate again and repeats the promotion.
 3. Mount btrfs top-level.
 4. Delete the existing `@snapshots/@` subvolume (old root).
 5. **(Migration)** If an old top-level `@` exists (v1 remnant), delete it.
-6. **Rename** the candidate into place: `mv @snapshots/@ota_new` (or `@factory_reset_new`) **→** `@snapshots/@`. This is a metadata-only rename; no data copy.
+6. Clear the one-shot, then **rename** the candidate into place: `mv @snapshots/@ota_new` (or `@factory_reset_new`) **→** `@snapshots/@`. This is a metadata-only rename; no data copy.
 7. Set `@snapshots/@` as the default subvolume.
 8. **(Factory reset only, when recovery candidate was used)** Promote `@recovery_candidate` to `@factory_reset` (rename) and remove the old `@factory_reset` if present.
 9. Remove `/boot/loader/entries/arch-candidate.conf` and `/boot/candidate/`.
@@ -409,7 +397,7 @@ Cleanup path:
 3. If a recovery candidate was tried and failed (marker `/var/lib/recovery_update/attempted`): record the failed version in `/home/feralfile/.state/failed_recovery_version` (falling back to reading the version from the `@recovery_candidate` snapshot's `ff1-config.json` if the marker is empty), delete `@recovery_candidate`, clear the marker.
 4. Remove `arch-candidate.conf` and `/boot/candidate/`.
 
-This keeps the system in a consistent state after a failed candidate boot (one-shot expired, next boot used default `@snapshots/@`).
+This keeps the system in a consistent state after a failed candidate boot (one-shot expired, next boot used default `@snapshots/@`). A candidate that panics, or whose root the initramfs cannot mount or start, reboots by itself (`btrfs-rollback` hook); one that hangs elsewhere before promotion, or panics before that hook runs, needs a power cycle. The hook and the promotion script are the candidate's own, so a factory-reset candidate built from an older image has neither protection. A power cut while the boot loader file itself is written to the FAT partition is still not recoverable.
 
 ### Booted from any other subvolume
 
@@ -503,7 +491,7 @@ This keeps v1 devices (root at `@`) and v2 devices (root at `@snapshots/@`) work
 - Sets the environment (e.g. "live"); no getty autologin is written (see `docs/BOOT_DISPLAY_AND_CONSOLE.md`)
 - Writes `/boot/loader/loader.conf` and entries (`arch.conf`, `factory_reset.conf`, and the `ff1_factory.conf` test entry) with `ff1_write_boot_set` from `/root/scripts/ff1-boot-options.sh` (the same writer the installers use), with the correct PARTUUID and the shared kernel options
 - Configures mkinitcpio (including the btrfs-rollback hook) and runs `mkinitcpio -P`
-- Initializes pacman keys and FeralFile package key; runs `pacman -Syy`
+- Initializes pacman keys and FeralFile package key
 - Sets TPM udev rules and group membership
 - Applies systemd presets
 

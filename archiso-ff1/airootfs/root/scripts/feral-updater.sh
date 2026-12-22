@@ -53,12 +53,13 @@ fi
 
 # Acquire exclusive lock (non-blocking).
 #
-# Cross-repo contract (ffos#124): ffos-user's feral-watchdog reads this lock
-# from /proc/locks and defers its reboots and Chromium escalation while it is
+# Contract with feral-watchdog (ffos#124): components/feral-watchdog/
+# update_gate.go reads this lock from /proc/locks and makes the watchdog
+# defer its reboots and Chromium escalation while it is
 # held, so an update is not killed by recovery actions it provokes itself.
-# That relies on this path and on the lock staying held across both children
-# below, until each has requested its reboot (they get 9>&- only so they do
-# not inherit the fd; this shell keeps it). Moving the lock or releasing it
+# That relies on this path and on the lock staying held across the image
+# update below until it has requested its reboot (it gets 9>&- only so it
+# does not inherit the fd; this shell keeps it). Moving the lock or releasing it
 # early silently turns the watchdog's gate off. The watchdog caps one hold at
 # 8 h, so a wedged update cannot disable recovery indefinitely.
 exec 9>"$LOCKFILE"
@@ -143,8 +144,12 @@ if [[ "$ENV_MODE" == "live" ]]; then
     log_info "📦 New Image version detected. Running full OTA update..."
     /root/scripts/feral-system-update.sh "$image_url" "$UNIQUE_ID" 9>&-
   else
-    log_info "✅ Image already up-to-date. Checking for package updates..."
-    /root/scripts/feral-service-update.sh "$UNIQUE_ID" 9>&-
+    # Nothing else to do: daemons and the player reach a device only inside
+    # a full image, so units, session scripts and binaries always match.
+    # The progress=100 line is the completion signal: feral-controld's OTA
+    # gate (feral-controld otagate/runner.go) ends a run only on that or on an
+    # [ERROR] line, and reports a run that exits without one as failed.
+    echo "$(date '+%Y-%m-%dT%H:%M:%S%z') [PROGRESS] id=$UNIQUE_ID progress=100 message=\"Image already up-to-date.\""
   fi
 else
   log_info "Aborting update in test mode. No updates will be applied."

@@ -37,10 +37,6 @@
 #     refused only when live state exists, before anything is stopped; a
 #     stat error on the image probe or the live state is refused with its
 #     own message;
-#   - package rail (feral-service-update.sh): feral-controld is held back
-#     when the repository build lacks the capability (or cannot be read) and
-#     live state exists; a live stat error holds controld and updates the
-#     rest;
 #   - pre-download stop check: refused only when live state exists, the user
 #     manager is unreachable and controld still runs; nothing is stopped;
 #   - the arming block: a failed bootctl set-oneshot clears the oneshot and
@@ -109,10 +105,9 @@ for a in "\$@"; do
 done
 exec "$REAL_STAT" "\$@"
 EOF
-# pacman: -Qi/-Si print a Provides field read from a file (missing or
-# empty = not installed / unreadable, exit 1), shaped like real pacman output
-# with a wrapped continuation line; -S logs its package list and reports
-# nothing to do.
+# pacman: -Qi prints a Provides field read from a file (missing or empty =
+# not installed / unreadable, exit 1), shaped like real pacman output with a
+# wrapped continuation line.
 cat > "$WORK/bin/pacman" <<'EOF'
 #!/bin/sh
 info() {
@@ -127,9 +122,6 @@ info() {
 }
 case "$*" in
   "--dbpath "*" -Qi feral-controld") info image_prov ;;
-  "-Si feral-controld") info repo_prov ;;
-  "-Sy --noconfirm") exit 0 ;;
-  "-S "*) echo "pacman $*" >> "$STUB_DIR/calls"; echo " there is nothing to do"; exit 0 ;;
 esac
 echo "pacman stub: unexpected $*" >&2
 exit 2
@@ -179,7 +171,6 @@ reset_case() {
   echo 0 > "$WORK/show_rc"
   echo 1 > "$WORK/pgrep_rc"
   echo feral-controld-control-v1 > "$WORK/image_prov"
-  echo feral-controld-control-v1 > "$WORK/repo_prov"
   mkdir -p "$DEST"
   echo '{"v":1,"gen":1,"controllers":["revoked-later"]}' > "$DEST/grants.json"
   echo stale > "$DEST/left-over.tmp"
@@ -698,43 +689,6 @@ run_helper check_controld_stoppable
 (( RC != 0 )) || fail "stoppable: live stat error accepted"
 grep -q "^ERROR Cannot stat control state path $LIVE" "$WORK/out" || { cat "$WORK/out"; fail "stoppable: live stat error message"; }
 [[ ! -s "$WORK/calls" ]] || fail "stoppable: probed after a stat error"
-
-echo "== package rail"
-# run_service_update: the real feral-service-update.sh against the stubs.
-run_service_update() {
-  RC=0
-  (
-    export PATH="$WORK/bin:$PATH"
-    export FF1_CONTROL_HELPER="$HELPER"
-    export FF1_CONTROL_STATE_DIR="$LIVE"
-    bash "$SCRIPTS/feral-service-update.sh" test-id
-  ) > "$WORK/out" 2>&1 || RC=$?
-}
-all_pkgs="pacman -S --needed --noconfirm feral-controld feral-sys-monitord feral-watchdog feral-display"
-reset_case
-echo None > "$WORK/repo_prov"
-run_service_update
-(( RC == 0 )) || { cat "$WORK/out"; fail "rail: rc=$RC"; }
-grep -qxF -- "pacman -S --needed --noconfirm feral-sys-monitord feral-watchdog feral-display" "$WORK/calls" || { cat "$WORK/calls"; fail "rail: controld without the marker not held back with live state"; }
-grep -q "Holding feral-controld: the repository build does not provide feral-controld-control-v1" "$WORK/out" || { cat "$WORK/out"; fail "rail: hold not logged"; }
-! grep -q "\[ERROR\]" "$WORK/out" || fail "rail: hold logged as an error"
-reset_case
-: > "$WORK/repo_prov"
-run_service_update
-grep -qxF -- "pacman -S --needed --noconfirm feral-sys-monitord feral-watchdog feral-display" "$WORK/calls" || { cat "$WORK/calls"; fail "rail: unreadable repo controld not held back"; }
-reset_case
-run_service_update
-grep -qxF -- "$all_pkgs" "$WORK/calls" || { cat "$WORK/out" "$WORK/calls"; fail "rail: marker-carrying controld held back"; }
-reset_case
-rm -rf "$LIVE"
-echo None > "$WORK/repo_prov"
-run_service_update
-grep -qxF -- "$all_pkgs" "$WORK/calls" || { cat "$WORK/out" "$WORK/calls"; fail "rail: controld held back with no live state"; }
-reset_case
-echo "$LIVE" > "$WORK/stat_eio"
-run_service_update
-(( RC == 0 )) || { cat "$WORK/out"; fail "rail: rc=$RC after a live stat error"; }
-grep -qxF -- "pacman -S --needed --noconfirm feral-sys-monitord feral-watchdog feral-display" "$WORK/calls" || { cat "$WORK/calls"; fail "rail: a live stat error must hold controld and update the rest"; }
 
 echo "== arming block"
 # Run the real block from feral-system-update.sh (from the signal trap to the

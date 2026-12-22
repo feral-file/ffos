@@ -3,14 +3,14 @@
 # feral-recovery-update.sh. Source it; it defines internet_reachable and
 # nothing runs on source.
 #
-# Same targets and staging as feral-sys-monitord's probe (ffos-user
-# components/feral-sys-monitord/connectivity.go): a TCP connect to port 443
+# Same targets and staging as feral-sys-monitord's probe
+# (components/feral-sys-monitord/connectivity.go): a TCP connect to port 443
 # of the Google resolvers first, and only when both fail, of the AliDNS and
 # DNSPod resolvers. The Google prefixes are blocked on every mainland-China
 # network (feral-file#3539, #3453), so a check that dials only them (the
 # `ping 8.8.8.8` these scripts used) skipped every OTA and recovery update
-# there, and left the reset-target gauge `unknown` (ffos-user
-# docs/ff1-control-v1.md §15.4 Gate B). The mainland resolvers are a
+# there, and left the reset-target gauge `unknown`
+# (docs/ff1-control-v1.md §15.4 Gate B). The mainland resolvers are a
 # fallback, not peers: dialing Chinese infrastructure from every device
 # worldwide is what enterprise and venue IDS/GeoIP policies flag, so it
 # happens only where Google already failed. TCP, not ICMP, also passes

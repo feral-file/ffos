@@ -6,8 +6,7 @@
 //   - org.freedesktop.NetworkManager.wifi.share  (shared-mode / hotspot)
 // so no additional rule is required for the provisioning hotspot. This grant
 // ships proactively: the P0.2 service-context spike could not run
-// pre-implementation, so the rule is reviewed during the hardware pass
-// (see docs/softap-spike-results.md in the ffos-user repo).
+// pre-implementation, so the rule is reviewed during the hardware pass.
 polkit.addRule(function (action, subject) {
     if (action.id.startsWith("org.freedesktop.NetworkManager.") &&
         subject.user == "feralfile") {

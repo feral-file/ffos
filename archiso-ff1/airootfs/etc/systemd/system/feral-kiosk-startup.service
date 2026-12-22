@@ -18,6 +18,8 @@ ConditionKernelCommandLine=!archisobasedir
 # getty@tty1 drop-in's own ConditionKernelCommandLine keeps it off installed
 # devices; that is the only mechanism.
 Wants=user@1000.service seatd.service
+# A restarted user manager has none of our services: run this again for it.
+PartOf=user@1000.service
 # plymouth-quit-wait: cage must not fight plymouth for DRM master at boot.
 After=user@1000.service seatd.service systemd-logind.service systemd-user-sessions.service plymouth-quit-wait.service btrfs-subvolume-manager.service
 
