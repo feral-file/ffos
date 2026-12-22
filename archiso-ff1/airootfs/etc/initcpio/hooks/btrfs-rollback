@@ -150,9 +150,26 @@ run_gesture_check() {
   return 0
 }
 
+# An update or factory-reset candidate boots once; any reboot returns to the
+# system before it. mkinitcpio's answer to a root it cannot start is a shell,
+# and the kernel's answer to a panic is to stop: on a device with no keyboard
+# both wait for someone to pull the power. A candidate reboots instead. Keyed
+# on the subvolume, so it also works when an older updater wrote the entry.
+is_candidate_boot() {
+  grep -qE 'subvol=/?@snapshots/@(ota_new|factory_reset_new)( |,|$)' /proc/cmdline
+}
+
+run_emergencyhook() {
+  is_candidate_boot || return 0
+  echo "[btrfs-rollback] Candidate cannot start; rebooting to the previous system." > /dev/kmsg
+  sync
+  reboot -f
+}
+
 run_hook() {
   mkdir -p /run
   LOG="/run/btrfs-rollback.log"
+  is_candidate_boot && echo 10 > /proc/sys/kernel/panic
   local mode=""
 
   for param in $(cat /proc/cmdline); do
