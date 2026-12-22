@@ -944,7 +944,7 @@ func TestChromiumMonitorFallbackHoldDefersRebootForDevConsole(t *testing.T) {
 	}
 }
 
-// TestCommandHandlerRestartKioskRefusedWhileFallbackShown pins the RAM/GPU
+// TestCommandHandlerRestartKioskRefusedWhileFallbackShown pins the GPU
 // handler interaction: their restartKiosk calls must not run the kiosk's
 // ExecStartPre (which stops the fallback unit) while the error screen is
 // deliberately up, and must work again once the monitor clears it.
@@ -969,7 +969,7 @@ func TestCommandHandlerRestartKioskRefusedWhileFallbackShown(t *testing.T) {
 }
 
 // TestChromiumMonitorFallbackBusyRetriesWithoutReboot pins the contention
-// path: if a RAM/GPU kiosk restart holds the kiosk lock at the moment the
+// path: if a GPU kiosk restart holds the kiosk lock at the moment the
 // budget is exhausted, nothing was stopped, so the monitor must neither reboot
 // nor arm the hold; the next tick retries once the lock is free.
 func TestChromiumMonitorFallbackBusyRetriesWithoutReboot(t *testing.T) {

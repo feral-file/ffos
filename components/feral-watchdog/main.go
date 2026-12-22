@@ -125,7 +125,6 @@ func main() {
 	// Native host owns presentation and durable playback.
 
 	// Initialize resource monitors
-	ramHandler := NewMemoryHandler(log, commandHandler)
 	diskHandler := NewDiskHandler(log, commandHandler)
 	gpuHandler := NewGPUHandler(log, commandHandler)
 	thermalHandler := NewThermalHandler(log, func(ctx context.Context, active bool) error {
@@ -137,7 +136,7 @@ func main() {
 	defer chromiumMonitor.Stop()
 
 	// Initialize mediator
-	mediator := NewMediator(dbusClient, diskHandler, ramHandler, gpuHandler, thermalHandler, log)
+	mediator := NewMediator(dbusClient, diskHandler, gpuHandler, thermalHandler, log)
 	mediator.Start()
 	defer mediator.Stop()
 

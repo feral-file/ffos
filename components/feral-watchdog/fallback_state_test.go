@@ -161,7 +161,7 @@ func TestChromiumMonitorParksAfterRebootCap(t *testing.T) {
 		t.Fatalf("want hold armed and parked, got inHold=%v parked=%v", inHold, parked)
 	}
 	if !monitor.commandHandler.isFallbackShown() {
-		t.Fatal("fallback screen must stay owned so RAM/GPU restarts cannot erase it")
+		t.Fatal("fallback screen must stay owned so GPU restarts cannot erase it")
 	}
 	if n, _ := loadChromiumFallbackReboots(path); n != CHROMIUM_MAX_FALLBACK_REBOOTS {
 		t.Fatalf("parking must not change the persisted count, got %d", n)

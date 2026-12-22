@@ -27,13 +27,13 @@ import (
 // these constants are the zero-config behavior. The numbers are anchored to
 // the two independent protection layers that already exist OUTSIDE this
 // daemon, so the gate always acts strictly earlier than they do:
-//   - feral-watchdog: CPU 93°C sustained -> player notification; RAM 95%
-//     sustained -> kiosk restart, escalating to reboot.
+//   - feral-watchdog: CPU 93°C sustained -> player notification; (it
+//     has no memory rule: past that point the kernel kills the artwork).
 //   - firmware: thermal shutdown at Tjmax 95°C.
 const (
-	// WatchdogCriticalCPUTempC / WatchdogCriticalMemoryPercent mirror
-	// feral-watchdog's own action thresholds (thermal.go's
-	// cpuHoldTemperature, ram.go's RAM_CRITICAL_THRESHOLD). Every
+	// WatchdogCriticalCPUTempC mirrors feral-watchdog's thermal.go
+	// (cpuHoldTemperature); WatchdogCriticalMemoryPercent is this gate's
+	// own ceiling, near which the kernel starts killing artwork. Every
 	// threshold below is expressed as a DERIVED berth beneath them rather
 	// than as an independent magic number, so the gate provably acts
 	// earlier than the layer it is protecting against and the
@@ -174,7 +174,7 @@ type AdmissionPolicy struct {
 	//
 	// This coupling is the point. A static "block above 80%" is only
 	// safe at one RAM size: with a 2 GiB cap on a 16 GB device a capture
-	// admitted at 80% peaks near 92%, under the watchdog's 95% line —
+	// admitted at 80% peaks near 92%, under the 95% ceiling —
 	// but the SAME numbers on an 8 GB device peak at 105%, i.e. an OOM
 	// the gate was supposed to prevent. Deriving the threshold from the
 	// cap keeps the two settings correct together on any device and

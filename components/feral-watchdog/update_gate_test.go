@@ -157,7 +157,7 @@ func TestFlockHeldAgainstKernel(t *testing.T) {
 }
 
 // TestRebootDeferredDuringUpdate pins the choke point every reboot path goes
-// through (RAM, GPU, disk, Chromium): no `systemctl reboot` while the updater
+// through (GPU, disk, Chromium): no `systemctl reboot` while the updater
 // lock is held, and the normal reboot once it is released.
 func TestRebootDeferredDuringUpdate(t *testing.T) {
 	_, rebootFile := installCountingSystemctlWithReboot(t)
@@ -322,30 +322,6 @@ func TestDiskPolicySitsOutUpdate(t *testing.T) {
 	disk.checkDiskUsage(context.Background(), full)
 	if got := readRestartCount(t, rebootFile); got != "1" {
 		t.Fatalf("disk reboot must proceed after the update, got %s", got)
-	}
-}
-
-// TestRAMRebootWaitsForUpdate pins the RAM side of C2: the reboot step
-// (critical again within RAM_REBOOT_DURATION_THRESHOLD of a kiosk restart)
-// waits for the update without the per-tick Error lines.
-func TestRAMRebootWaitsForUpdate(t *testing.T) {
-	_, rebootFile := installCountingSystemctlWithReboot(t)
-	core, logs := observer.New(zapcore.ErrorLevel)
-	ram := NewMemoryHandler(zap.New(core), NewCommandHandler(zap.NewNop(), nil))
-	ram.highMemoryMonitoring = true
-	ram.highMemStartTime = time.Now().Add(-RAM_MONITOR_DURATION_THRESHOLD - time.Second)
-	ram.lastKioskRestart = time.Now()
-	full := &SysMetrics{Memory: MemoryMetrics{MaxCapacity: 100, UsedCapacity: 99}}
-	simulateUpdate(t)
-
-	for i := 0; i < 3; i++ {
-		ram.checkMemoryUsage(context.Background(), full)
-	}
-	if got := readRestartCount(t, rebootFile); got != "0" {
-		t.Fatalf("RAM reboot must wait for the update, got %s", got)
-	}
-	if logs.Len() != 0 {
-		t.Fatalf("RAM policy must not log Error per tick while waiting, got %d", logs.Len())
 	}
 }
 

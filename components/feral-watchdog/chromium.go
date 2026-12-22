@@ -532,7 +532,7 @@ func (m *ChromiumMonitor) restartChromium(ctx context.Context) {
 		case kioskFallbackShown:
 			m.fallbackSince = now
 		case kioskFallbackBusy:
-			// A RAM/GPU-triggered kiosk restart is in flight; nothing was
+			// A GPU-triggered kiosk restart is in flight; nothing was
 			// stopped. Leave the budget exhausted and let the next tick
 			// retry once the other operation has cleared.
 			m.logger.Warn("Chromium: fallback screen deferred; another kiosk operation is in flight")
