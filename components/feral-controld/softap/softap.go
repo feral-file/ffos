@@ -47,11 +47,11 @@ type Backend interface {
 	// Up raises the AP and returns the advertised credentials. Info.PortalURL
 	// is NOT filled here — see PortalURL for why the lookup is a separate call.
 	//
-	// Every raise gets a new random password, so a phone that joined an
+	// Every setup gets a new random password, so a phone that joined an
 	// earlier setup hotspot cannot re-join this one by itself and take over
-	// the setup screen. keepPassword is the one exception: the re-raise after
-	// a failed Wi-Fi join, where the phone that submitted it has to come back
-	// on its own for the portal page it still shows to offer the retry.
+	// the setup screen. keepPassword is for a re-raise the person setting up
+	// did not ask for, which their phone has to survive: after a failed Wi-Fi
+	// join, and after the periodic recheck for the saved network.
 	Up(ctx context.Context, keepPassword bool) (Info, error)
 	// Down tears the AP down. Missing/inactive is treated as success.
 	Down(ctx context.Context) error

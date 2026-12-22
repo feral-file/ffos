@@ -694,8 +694,8 @@ type Machine struct {
 	apStationUnknown  int
 	apStationWatchOff bool
 	// keepAPPassword makes the next raise reuse the last hotspot password
-	// (softap.Backend.Up). Set by a join, and cleared once a raise succeeds or
-	// the machine leaves setup, so only the retry of a failed join uses it. Loop goroutine
+	// (softap.Backend.Up). Set by a join, for the retry if it fails, and by the
+	// recheck blink. Cleared once a raise succeeds or the machine leaves setup. Loop goroutine
 	// only, like the raise itself.
 	keepAPPassword bool
 

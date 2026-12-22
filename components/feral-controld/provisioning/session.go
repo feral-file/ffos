@@ -951,6 +951,10 @@ func (m *Machine) runRecheckBlink(ctx context.Context) {
 	if scanUsable && measured {
 		m.recheckCycle++
 	}
+	// The same setup goes on: someone who left the portal to look up their
+	// Wi-Fi password must be able to come back, and over saved artwork the new
+	// QR would not stay on screen for them to scan.
+	m.keepAPPassword = true
 	m.transition(ctx, StateAPActive, Detail{
 		Reason:  m.sessionReason,
 		Message: "Wi-Fi still unavailable; reopening setup",
