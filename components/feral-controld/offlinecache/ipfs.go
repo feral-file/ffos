@@ -253,8 +253,7 @@ func (m *DeviceLocalMaterializer) retryLater(item dp1playlist.PlaylistItem, fail
 	}
 	f.stop()
 	f.retry = nil
-	// isDiskPressure: the store's budget is full of works on this playlist.
-	if errors.Is(err, ipfs.ErrNotFound) || errors.Is(err, errNothingToOpen) || errors.Is(err, ipfs.ErrTooLarge) || isDiskPressure(err) {
+	if errors.Is(err, ipfs.ErrNotFound) || errors.Is(err, errNothingToOpen) || errors.Is(err, ipfs.ErrTooLarge) || errors.Is(err, errPlaylistFillsStore) {
 		return
 	}
 	delay := ipfsRetryDelays[min(f.reads, len(ipfsRetryDelays)-1)]

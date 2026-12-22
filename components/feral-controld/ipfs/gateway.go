@@ -9,7 +9,6 @@ import (
 	"mime/multipart"
 	"net/http"
 	"net/url"
-	"slices"
 	"time"
 
 	"github.com/feral-file/ffos-user/components/feral-controld/contentpath"
@@ -39,33 +38,34 @@ func (r *Reader) UseGateways(web HTTPClient, origins []string) {
 	r.web, r.gateways = web, origins
 }
 
-// fetchByGateway puts the work's blocks into the node from the first gateway
-// that has them, and reads the work again. It returns ErrStalled when that
-// did not bring the work.
+// fetchByGateway puts the work's blocks into the node from one gateway after
+// another until the work can be read. An archive the node accepted can still
+// lack blocks, so only reading the work settles it. It returns ErrStalled when
+// no gateway brought the whole work.
 func (r *Reader) fetchByGateway(ctx context.Context, ref contentpath.IPFSRef, gateways []string, dir string) (*Tree, error) {
-	// What the address names comes first: a file can sit in a folder of
-	// thousands. Only a work that turns out to need its folder stalls again.
 	target := ref.CID
 	if ref.Path != "" {
 		target += "/" + ref.Path
 	}
-	for _, ask := range []struct {
-		query string
-		limit int64
-	}{
-		{target + "?format=car&dag-scope=entity", r.limits.MaxFileBytes},
-		{ref.CID + "?format=car&dag-scope=all", r.limits.MaxTreeBytes},
-	} {
-		if !slices.ContainsFunc(gateways, func(origin string) bool {
-			return r.load(ctx, origin+"/ipfs/"+ask.query, ask.limit, dir) == nil
-		}) {
-			return nil, ErrStalled
-		}
-		// What was asked for is in the node now, so a stall means the work
-		// needs more, not that a peer is slow.
-		tree, err := r.attempt(ctx, ref, dir, r.limits.PeerWait/4)
-		if !errors.Is(err, ErrStalled) {
-			return tree, err
+	for _, origin := range gateways {
+		// What the address names comes first: a file can sit in a folder of
+		// thousands. Only a work that turns out to need its folder stalls again.
+		for _, ask := range []struct {
+			query string
+			limit int64
+		}{
+			{target + "?format=car&dag-scope=entity", r.limits.MaxFileBytes},
+			{ref.CID + "?format=car&dag-scope=all", r.limits.MaxTreeBytes},
+		} {
+			if r.load(ctx, origin+"/ipfs/"+ask.query, ask.limit, dir) != nil {
+				break
+			}
+			// What was asked for is in the node now, so a stall means the work
+			// needs more, not that a peer is slow.
+			tree, err := r.attempt(ctx, ref, dir, r.limits.PeerWait/4)
+			if !errors.Is(err, ErrStalled) {
+				return tree, err
+			}
 		}
 	}
 	return nil, ErrStalled
@@ -77,7 +77,7 @@ func (r *Reader) load(ctx context.Context, from string, limit int64, dir string)
 	defer cancel(nil)
 	w := &watch{timer: time.AfterFunc(r.limits.PeerWait, func() { cancel(ErrStalled) }), stall: r.limits.PeerWait}
 	defer w.timer.Stop()
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, from, nil)
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, from, nil) //nolint:gosec // G704: the client is the source guard
 	if err != nil {
 		return fmt.Errorf("ipfs: %w", err)
 	}

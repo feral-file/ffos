@@ -314,6 +314,10 @@ const deviceLocalBrowserPolicyVersion = 2
 // errDeviceLocalCleared reports a job whose work was cleared while it was read.
 var errDeviceLocalCleared = errors.New("device-local: the work was cleared while it was being read")
 
+// errPlaylistFillsStore reports a work that does not fit the disk budget with
+// nothing left to evict but the playlist's own works.
+var errPlaylistFillsStore = errors.New("device-local: the playlist's works fill the store")
+
 // errNoResolver reports a device-local scheme this build has no resolver for
 // (its config disabled it, or nothing wired one).
 var errNoResolver = errors.New("device-local: no resolver for this scheme")
@@ -623,6 +627,7 @@ func (m *DeviceLocalMaterializer) materialize(ctx context.Context, item dp1playl
 	for evicted := 0; isDiskPressure(err) && evicted < deviceLocalMaxEvictions; evicted++ {
 		victim, ok := m.oldestEvictable(key)
 		if !ok {
+			err = fmt.Errorf("%w: %w", errPlaylistFillsStore, err)
 			break
 		}
 		if evictErr := m.evict(victim); evictErr != nil {

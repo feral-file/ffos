@@ -34,8 +34,9 @@ func (l *lonely) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, `{"Message":"mismatch in content integrity"}`, http.StatusInternalServerError)
 			return
 		}
-		s := string(b)
-		l.imported.Store(&s)
+		if s := string(b); s != "partial" { // accepted, but not the whole work
+			l.imported.Store(&s)
+		}
 		return
 	}
 	if l.imported.Load() == nil {
@@ -73,6 +74,9 @@ func TestGatewaysAreAskedWhenNoPeerDelivers(t *testing.T) {
 		"one that is down or serves pages is passed over": {
 			answer: map[string][3]any{"own.example": {403, "text/html", "blocked"}, "one.example": {200, "text/html", "<html>"}, "two.example": {200, car, "blocks"}},
 			asked:  []string{"own.example", "one.example", "two.example"}},
+		"an archive that lacks blocks does not end the search": {
+			answer: map[string][3]any{"own.example": {200, car, "partial"}, "one.example": {200, car, "blocks"}},
+			asked:  []string{"own.example", "own.example", "one.example"}},
 		"blocks the node refuses bring nothing": {
 			refuse: true, answer: map[string][3]any{"own.example": {200, car, "bad"}},
 			asked: []string{"own.example", "one.example", "two.example"}, err: ErrStalled},
@@ -89,7 +93,11 @@ func TestGatewaysAreAskedWhenNoPeerDelivers(t *testing.T) {
 			var asked []string
 			r.UseGateways(web(func(q *http.Request) (int, string, string) {
 				asked = append(asked, q.URL.Host)
-				assert.Equal(t, "/ipfs/"+root+"/art/clip.mp4", q.URL.Path)
+				want := "/ipfs/" + root + "/art/clip.mp4"
+				if q.URL.Query().Get("dag-scope") == "all" {
+					want = "/ipfs/" + root
+				}
+				assert.Equal(t, want, q.URL.Path)
 				a, ok := tc.answer[q.URL.Host]
 				if !ok {
 					return 0, "", ""
