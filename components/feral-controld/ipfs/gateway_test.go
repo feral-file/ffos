@@ -119,7 +119,7 @@ func TestGatewaysAreAskedWhenNoPeerDelivers(t *testing.T) {
 // A full disk is the caller's to solve, not a reason to ask the next gateway.
 func TestGatewayImportReportsAFullDisk(t *testing.T) {
 	n := &lonely{node: node{files: page}}
-	r := testReader(t, n, Limits{MaxFileBytes: 1 << 30, MaxTreeBytes: 1 << 30, MinFreeBytes: 100, Stall: time.Second, PeerWait: 50 * time.Millisecond})
+	r := testReader(t, n, Limits{MaxFileBytes: 1 << 30, MaxTreeBytes: 1 << 30, MinFreeBytes: 100, Stall: time.Second, PeerWait: time.Second})
 	r.free = func(string) (int64, error) { return 10, nil }
 	asked := 0
 	r.UseGateways(web(func(*http.Request) (int, string, string) {
