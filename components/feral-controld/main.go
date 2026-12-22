@@ -1159,8 +1159,10 @@ func initializeApp(
 		deviceLocalMaterializer = offlinecache.NewDeviceLocalMaterializer(cfg)
 		nativeCommands.LocalSource = deviceLocalMaterializer.LocalSource
 		playbackObservers = append(playbackObservers, func(st *status.PlayerStatus) {
+			// With the work the viewer asked for, which is not the one on
+			// screen while it loads (feral-file#3673).
 			if st != nil && st.Items != nil && st.Index != nil {
-				deviceLocalMaterializer.Prioritize(*st.Items, *st.Index)
+				deviceLocalMaterializer.Prioritize(*st.Items, *st.Index, st.LoadingSource)
 			}
 		})
 		logger.Info("device-local materializer ready",

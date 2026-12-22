@@ -236,6 +236,14 @@ func nativePlayerStatus(s playerlink.Snapshot, decode func(json.RawMessage, *pla
 	if playlistURL != "" {
 		out.PlaylistURL = &playlistURL
 	}
+	if sel := s.Selected; sel != nil && s.Presented != nil && sel.ID != s.Presented.ID {
+		var item struct {
+			Source string `json:"source"`
+		}
+		if json.Unmarshal(sel.Item, &item) == nil {
+			out.LoadingSource = item.Source
+		}
+	}
 	if occurrence != nil {
 		out.Index = &occurrence.Index
 		if playPosition != nil {
