@@ -34,7 +34,7 @@ build.
 
 | Input | Value |
 | --- | --- |
-| version | to be chosen by the release operator (3.2.5 is on `release`; development images used 3.2.6 and 3.2.7) |
+| version | to be chosen by the release operator (3.2.5 is on `release`; a Staging image of 3.2.6 exists without #299 and #300, and a device on it does not update to the same version; development images used 3.2.6 and 3.2.7) |
 | environment | Staging |
 | pacman_snapshot | 2026/07/13 |
 | dev_iso | false |
@@ -51,7 +51,8 @@ recorded, so both must come from the same source tree.
     device (`docs/ipfs.md`). Gateways are asked only when no peer delivers, and
     every block is checked against its hash. A work has to arrive whole before
     it plays; the first play of a large or uncommon one can take minutes (#263,
-    #286, #287, #292, #293).
+    #286, #287, #292, #293, #299). A playlist saved by 3.2.5 keeps loading its
+    IPFS works from their gateways until it is cast again.
   - A work can save files, and its viewer fetches them on a phone over the LAN
     from a QR code (#283).
   - Wi-Fi setup: iPhones get the second QR code again (#282), and the setup
@@ -63,6 +64,9 @@ recorded, so both must come from the same source tree.
   - A work that needs more memory than the FF1 has is stopped and passed over.
     It no longer takes the network, the screen or the whole device with it
     until someone pulls the plug (#288, #296).
+  - An update that cannot start returns to the version before it by itself, and
+    one cut off by a power cut while it installs no longer makes the next
+    update fail (#299, #300).
 - **Contents, underneath.** The device calls neither loopback nor the LAN for a
   playlist: `playlistUrl`, `dynamicQuery` and catalog fetches go through the
   source guard, so a playlist hosted on a LAN address is refused, and
@@ -78,6 +82,8 @@ recorded, so both must come from the same source tree.
   - a 3.2.5 → this-version OTA, and a 3.0.1 or 3.1.x → this-version OTA with a
     cast saved: expect "Legacy playback migration: active" in the
     `btrfs-subvolume-manager` journal and the cast resuming;
+  - a power cut while an update installs, then the update again: the device
+    starts the version before it, and the second update succeeds;
   - setup with an iPhone and an Android phone that set this device up on an
     earlier version. **Both must join with the new code although they remember
     the hotspot with its old password.** Then a wrong Wi-Fi password once: the
@@ -85,7 +91,9 @@ recorded, so both must come from the same source tree.
   - IPFS: an `ipfs://` work, one on `ipfs.io`, one held only by Pinata or
     Filebase, a page that loads a CDN library, and the S01:E01 list; the same
     with only ports 80 and 443 open; 4K video during a fetch; a power cut
-    during a fetch; stored works with the WAN unplugged;
+    during a fetch; stored works with the WAN unplugged; a power cut right
+    after casting IPFS works that are not stored: they are fetched and play
+    after the restart;
   - selecting an IPFS work that is not stored yet while another one plays: it
     appears once it has arrived;
   - a work that saves files, and the download on a phone;
