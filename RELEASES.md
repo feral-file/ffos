@@ -72,7 +72,10 @@ After `develop` is promoted to `staging`, the release operator dispatches
   playlist hosted on a LAN address is now refused, and dynamicQuery responses
   are capped at 16 MiB; the source guard and feral-display's egress proxy now
   admit 198.18.0.0/15, the fake-IP pool of Clash/sing-box/Surge routers
-  (feral-file#3623).
+  (feral-file#3623). Web works can read gamepads through the Gamepad API.
+  The browser sandbox admits only joystick-tagged input nodes. Connecting
+  or reconnecting a pad reloads the current live web work
+  (feral-file/ffos-user#594).
 - **Update flags.** `update_min_version: true` matches the earlier Staging
   builds. The Production request keeps all three `false`.
 - **Before promoting to `release`.** Bench the Staging image:
@@ -91,6 +94,9 @@ After `develop` is promoted to `staging`, the release operator dispatches
   - a cast by `playlistUrl` and a dynamicQuery playlist still play, and the
     default playlist loads after a reboot (feral-file#3623 moved those fetches
     onto the source guard).
+  - connect a Bluetooth gamepad before starting a live web work and check
+    that `navigator.getGamepads()` lists it and its axes respond. Switch the
+    pad off and on. The work should reload only on reconnect and see it again.
 
 ## 3.2.2 — full-image Staging build request
 

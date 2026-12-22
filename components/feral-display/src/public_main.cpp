@@ -89,6 +89,7 @@ extern "C" int ff_host(int argc, char** argv) {
     // and SwapControl, both of which end before presentation is destroyed.
     protocol.set_presentation_layout([&presentation] { return presentation.layout(); });
     std::map<std::string, std::unique_ptr<ff::PublicBrowser>> clients;
+    ff::GamepadScan gamepads;
     // Works that WebGL showed cannot read hardware-decoded video on this GPU.
     ff::SoftwareVideoWorks software_video(state_path + "/software-video-decode.json");
     ff::WorkFilesCommitter work_files_committer(state_path + "/work-files");
@@ -357,6 +358,13 @@ extern "C" int ff_host(int argc, char** argv) {
           playback.release_input();
           clients.erase(it);
         } else if (it != clients.end() && (it->second->resize_stalled() || it->second->hint_stale())) {
+          playback.release_input();
+          clients.erase(it);
+        } else if (it != clients.end() && it->second->reads_gamepads() &&
+                   ff::gamepad_arrived(it->second->gamepads(), gamepads.at(std::chrono::steady_clock::now()))) {
+          // A pad connected after this worker started; its sandbox cannot be
+          // given one later. Rebuild the same occurrence, which now binds it.
+          std::cerr << "browser: gamepad connected; restarting " << desired->id << '\n';
           playback.release_input();
           clients.erase(it);
         } else if (it != clients.end() && it->second->needs_live_restart())
