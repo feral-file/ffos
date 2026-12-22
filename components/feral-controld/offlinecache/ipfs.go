@@ -139,14 +139,30 @@ func (m *DeviceLocalMaterializer) deviceRead(items []dp1playlist.PlaylistItem) [
 	return out
 }
 
-// Prioritize puts waiting reads in play order from index, the work the viewer
-// selected: the one loading, or the one playing when none is. Without it a
+// Prioritize puts waiting reads in play order from the work the viewer
+// selected: loading, the source of the one loading behind the work on screen,
+// or the work at index, the one on screen, when loading is "". Without it a
 // viewer who jumps to the far end of a long list would wait for everything
 // before it. The selected work itself goes ahead of the rest, in the slot kept
 // for it (ipfsSelectedJobs).
-func (m *DeviceLocalMaterializer) Prioritize(items []dp1playlist.PlaylistItem, index int) {
+//
+// loading is a source because items can be the document of the work on
+// screen, which a playlist update may have replaced since: the selection is
+// then at another place in items, or not in it. Not in it, it still goes
+// first, and the rest stay in order from index.
+func (m *DeviceLocalMaterializer) Prioritize(items []dp1playlist.PlaylistItem, index int, loading string) {
 	if m.ipfs == nil || index < 0 || index >= len(items) {
 		return
+	}
+	selected, _ := contentpath.IPFSLocalSource(items[index].Source)
+	if loading != "" {
+		selected, _ = contentpath.IPFSLocalSource(loading)
+		for i := range items {
+			if local, ok := contentpath.IPFSLocalSource(items[i].Source); ok && local == selected {
+				index = i
+				break
+			}
+		}
 	}
 	m.mu.Lock()
 	var waiting []*deviceLocalJob
@@ -162,7 +178,7 @@ func (m *DeviceLocalMaterializer) Prioritize(items []dp1playlist.PlaylistItem, i
 	// replaced by one of the same length, or reordered, ranks afresh. Hashed
 	// only while reads wait, since this runs on every status poll.
 	h := fnv.New64a()
-	_, _ = fmt.Fprintf(h, "%d\x00", index)
+	_, _ = fmt.Fprintf(h, "%d\x00%s\x00", index, selected)
 	for i := range items {
 		_, _ = h.Write([]byte(items[i].Source))
 		_, _ = h.Write([]byte{0})
@@ -185,7 +201,6 @@ func (m *DeviceLocalMaterializer) Prioritize(items []dp1playlist.PlaylistItem, i
 			active[SourceKey(local)] = true
 		}
 	}
-	selected, _ := contentpath.IPFSLocalSource(items[index].Source)
 	m.mu.Lock()
 	m.active = active
 	m.selected = selected

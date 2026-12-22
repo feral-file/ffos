@@ -169,7 +169,7 @@ func TestIPFSWorksAreFetchedInPlayOrder(t *testing.T) {
 	require.Eventually(t, func() bool { return len(reader.fetched()) == 3 }, 5*time.Second, 5*time.Millisecond)
 	assert.ElementsMatch(t, []string{"a", "b", "c"}, reader.fetched())
 
-	m.Prioritize(items, 4) // the viewer jumped to e
+	m.Prioritize(items, 4, "") // the viewer jumped to e
 	for i, want := range []string{"e", "f", "d"} {
 		reader.gate <- struct{}{}
 		require.Eventually(t, func() bool { return len(reader.fetched()) == 4+i }, 5*time.Second, 5*time.Millisecond)
@@ -191,10 +191,44 @@ func TestIPFSSelectedWorkStartsBehindStalledReads(t *testing.T) {
 	m.Ensure(t.Context(), items, 0)
 	require.Eventually(t, func() bool { return len(reader.fetched()) == 3 }, 5*time.Second, 5*time.Millisecond)
 
-	m.Prioritize(items, 4) // the viewer jumped to e; a, b and c are stalled
+	m.Prioritize(items, 4, "") // the viewer jumped to e; a, b and c are stalled
 	require.Eventually(t, func() bool { return len(reader.fetched()) == 4 }, 5*time.Second, 5*time.Millisecond)
 	assert.Equal(t, "e", reader.fetched()[3])
 	close(reader.gate)
+}
+
+// The list the player reports can be the one of the work on screen, from
+// before a playlist update: the selected work is at another place in it, or
+// not in it. It goes first all the same (PR #294 review F2).
+func TestIPFSSelectionIsFoundBySourceNotByIndex(t *testing.T) {
+	work := func(q string) dp1playlist.PlaylistItem {
+		return dp1playlist.PlaylistItem{Source: "ipfs://" + ipfsCID + "/?" + q}
+	}
+	onScreen := dp1playlist.PlaylistItem{Source: "https://example.org/a.png"}
+	before := []dp1playlist.PlaylistItem{onScreen, work("b"), work("c"), work("d"), work("e"), work("f")}
+	for _, tc := range []struct{ name, selected string }{
+		{"at another place in the reported list", "f"},
+		{"not in the reported list", "g"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			store, _ := newTestStore(t)
+			reader := &fakeIPFS{files: map[string]string{"index.html": "x"}, gate: make(chan struct{})}
+			m := newTestMaterializer(t, store, nil, offlinecache.DeviceLocalMaterializerConfig{IPFS: reader, StagingDir: t.TempDir()})
+			// The update dropped the work on screen and added g.
+			m.Ensure(t.Context(), []dp1playlist.PlaylistItem{work("b"), work("c"), work("d"), work("e"), work("f"), work("g")}, 0)
+			require.Eventually(t, func() bool { return len(reader.fetched()) == 3 }, 5*time.Second, 5*time.Millisecond)
+
+			m.Prioritize(before, 0, work(tc.selected).Source)
+			require.Eventually(t, func() bool { return len(reader.fetched()) == 4 }, 5*time.Second, 5*time.Millisecond)
+			assert.Equal(t, tc.selected, reader.fetched()[3])
+			// The next status says the same; the read is left alone.
+			m.Prioritize(before, 0, work(tc.selected).Source)
+			time.Sleep(50 * time.Millisecond)
+			assert.Len(t, reader.fetched(), 4)
+			close(reader.gate)
+			m.DrainForTest()
+		})
+	}
 }
 
 // The viewer selects a second work while the first selected one is still
@@ -211,10 +245,10 @@ func TestIPFSKeptSlotFollowsTheSelection(t *testing.T) {
 	}
 	m.Ensure(t.Context(), items, 0)
 	require.Eventually(t, func() bool { return len(reader.fetched()) == 3 }, 5*time.Second, 5*time.Millisecond)
-	m.Prioritize(items, 4) // e takes the kept slot
+	m.Prioritize(items, 4, "") // e takes the kept slot
 	require.Eventually(t, func() bool { return len(reader.fetched()) == 4 }, 5*time.Second, 5*time.Millisecond)
 
-	m.Prioritize(items, 5) // f: no read has finished
+	m.Prioritize(items, 5, "") // f: no read has finished
 	require.Eventually(t, func() bool { return len(reader.fetched()) == 5 }, 5*time.Second, 5*time.Millisecond)
 	assert.Equal(t, "f", reader.fetched()[4])
 
@@ -240,15 +274,15 @@ func TestIPFSSelectingAFailedWorkRetriesItNow(t *testing.T) {
 	require.Eventually(t, func() bool { return len(reader.fetched()) == 2 }, 5*time.Second, 5*time.Millisecond)
 	m.DrainForTest()
 
-	m.Prioritize(items, 1) // the viewer selects b, 15 s before its retry
+	m.Prioritize(items, 1, "") // the viewer selects b, 15 s before its retry
 	require.Eventually(t, func() bool { return len(reader.fetched()) == 3 }, 5*time.Second, 5*time.Millisecond)
 	assert.Equal(t, "b", reader.fetched()[2])
 	m.DrainForTest()
 
-	m.Prioritize(items, 0)
+	m.Prioritize(items, 0, "")
 	require.Eventually(t, func() bool { return len(reader.fetched()) == 4 }, 5*time.Second, 5*time.Millisecond)
 	m.DrainForTest()
-	m.Prioritize(items, 1) // b again, inside the window
+	m.Prioritize(items, 1, "") // b again, inside the window
 	time.Sleep(100 * time.Millisecond)
 	assert.Equal(t, []string{"b", "a"}, reader.fetched()[2:], "b is not read a third time")
 }
@@ -267,13 +301,13 @@ func TestIPFSPriorityFollowsAReplacedList(t *testing.T) {
 	}
 	first := list("a", "b", "c", "d", "e", "f")
 	m.Ensure(t.Context(), first, 0)
-	m.Prioritize(first, 0)
+	m.Prioritize(first, 0, "")
 	require.Eventually(t, func() bool { return len(reader.fetched()) == 3 }, 5*time.Second, 5*time.Millisecond)
 	assert.ElementsMatch(t, []string{"a", "b", "c"}, reader.fetched())
 
 	second := list("f", "b", "c", "e", "d", "a")
 	m.Ensure(t.Context(), second, 0)
-	m.Prioritize(second, 0)
+	m.Prioritize(second, 0, "")
 	reader.gate <- struct{}{}
 	require.Eventually(t, func() bool { return len(reader.fetched()) == 4 }, 5*time.Second, 5*time.Millisecond)
 	assert.Equal(t, "f", reader.fetched()[3], "the work now first goes next")
@@ -295,7 +329,7 @@ func TestIPFSRefusedCastKeepsTheListOnScreen(t *testing.T) {
 		m := newTestMaterializer(t, store, nil, offlinecache.DeviceLocalMaterializerConfig{IPFS: reader, StagingDir: t.TempDir()})
 		shown := list("a", "b", "c", "d", "e", "f")
 		m.Ensure(t.Context(), shown, 0)
-		m.Prioritize(shown, 0)
+		m.Prioritize(shown, 0, "")
 		require.Eventually(t, func() bool { return len(reader.fetched()) == 3 }, 5*time.Second, 5*time.Millisecond)
 		cast := []dp1playlist.PlaylistItem{{Source: "https://example.org/dead.png"}}
 		if taken {
@@ -303,7 +337,7 @@ func TestIPFSRefusedCastKeepsTheListOnScreen(t *testing.T) {
 		}
 		m.Ensure(t.Context(), cast, 0)
 		if taken {
-			m.Prioritize(cast, 0)
+			m.Prioritize(cast, 0, "")
 		}
 		close(reader.gate)
 		m.DrainForTest()

@@ -111,11 +111,14 @@ type PlayerStatus struct {
 	CurrentItem       *dp1playlist.PlaylistItem `json:"currentItem,omitempty"`
 	CurrentItemHealth *mediahealth.ItemHealth   `json:"currentItemHealth,omitempty"`
 
-	// LoadingIndex is where in Items the work the viewer selected is, while
-	// it loads behind another work still on screen; nil otherwise. Index
-	// names the work on screen then, and controllers rely on that. Internal:
-	// what is fetched first follows the selection (feral-file#3673).
-	LoadingIndex *int `json:"-"`
+	// LoadingSource is the source of the work the viewer selected, while it
+	// loads behind another work still on screen; "" otherwise. Index names
+	// the work on screen then, and controllers rely on that. Internal: what
+	// is fetched first follows the selection (feral-file#3673). A source and
+	// not a position: after a playlist update the work on screen can still
+	// belong to the document before it, where the selection's index means
+	// another work or none (PR #294 review F2).
+	LoadingSource string `json:"-"`
 }
 
 // PlayerDeviceSettings is PlayerStatus.DeviceSettings' shape: a mix of

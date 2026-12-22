@@ -1,7 +1,6 @@
 package main
 
 import (
-	"cmp"
 	"context"
 	"errors"
 	"flag"
@@ -1155,13 +1154,10 @@ func initializeApp(
 		deviceLocalMaterializer = offlinecache.NewDeviceLocalMaterializer(cfg)
 		nativeCommands.LocalSource = deviceLocalMaterializer.LocalSource
 		playbackObservers = append(playbackObservers, func(st *status.PlayerStatus) {
-			if st == nil || st.Items == nil {
-				return
-			}
-			// The work the viewer asked for, not the one still on screen
-			// while it loads (feral-file#3673).
-			if at := cmp.Or(st.LoadingIndex, st.Index); at != nil {
-				deviceLocalMaterializer.Prioritize(*st.Items, *at)
+			// With the work the viewer asked for, which is not the one on
+			// screen while it loads (feral-file#3673).
+			if st != nil && st.Items != nil && st.Index != nil {
+				deviceLocalMaterializer.Prioritize(*st.Items, *st.Index, st.LoadingSource)
 			}
 		})
 		logger.Info("device-local materializer ready",

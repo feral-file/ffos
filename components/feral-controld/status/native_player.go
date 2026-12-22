@@ -231,20 +231,18 @@ func nativePlayerStatus(s playerlink.Snapshot, decode func(json.RawMessage, *pla
 				out.SkippedIndices = playPositions(out.SkippedIndices, order)
 				out.Items = &played
 			}
-			// The selection counts in the same document only while the work
-			// on screen belongs to the current cast.
-			if sel := s.Selected; sel != nil && s.Presented != nil && currentCast && sel.ID != s.Presented.ID &&
-				sel.Index >= 0 && sel.Index < len(playlist.Items) {
-				at := sel.Index
-				if order := s.PlayOrder(len(playlist.Items)); order != nil {
-					at = slices.Index(order, sel.Index)
-				}
-				out.LoadingIndex = &at
-			}
 		}
 	}
 	if playlistURL != "" {
 		out.PlaylistURL = &playlistURL
+	}
+	if sel := s.Selected; sel != nil && s.Presented != nil && sel.ID != s.Presented.ID {
+		var item struct {
+			Source string `json:"source"`
+		}
+		if json.Unmarshal(sel.Item, &item) == nil {
+			out.LoadingSource = item.Source
+		}
 	}
 	if occurrence != nil {
 		out.Index = &occurrence.Index

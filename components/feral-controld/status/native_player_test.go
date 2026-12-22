@@ -401,42 +401,41 @@ func TestNativeStatusReportsSkippedIndicesInItemOrder(t *testing.T) {
 }
 
 // While a selected work loads behind the one on screen, index keeps naming
-// the work on screen and LoadingIndex names the selection, in play order.
+// the work on screen and LoadingSource names the selection. The selection is
+// read from its own item, not looked up by index: after a playlist update the
+// work on screen can belong to the document before it (PR #294 review F2).
 func TestNativeStatusNamesTheWorkLoadingBehindTheOneOnScreen(t *testing.T) {
-	document := json.RawMessage(`{"dpVersion":"1.0.0","id":"p","title":"t","items":[{"id":"a","source":"https://example.org/a"},{"id":"b","source":"https://example.org/b"},{"id":"c","source":"https://example.org/c"}]}`)
-	owns, foreign := true, false
-	occurrence := func(id string, index int, stage string) *playerlink.Occurrence {
+	before := json.RawMessage(`{"dpVersion":"1.0.0","id":"p","title":"t","items":[{"id":"a","source":"https://example.org/a"},{"id":"b","source":"https://example.org/b"},{"id":"c","source":"https://example.org/c"}]}`)
+	after := json.RawMessage(`{"dpVersion":"1.0.0","id":"p","title":"t","items":[{"id":"b","source":"https://example.org/b"},{"id":"c","source":"https://example.org/c"}]}`)
+	owns := true
+	occurrence := func(id, work string, index int, stage string) *playerlink.Occurrence {
 		return &playerlink.Occurrence{ID: id, Index: index, Generation: 2, Stage: stage, NavigationCommitted: stage == "presented", Context: "personal",
-			Item: json.RawMessage(`{"id":"a","source":"https://example.org/a"}`), Display: playerlink.Display{Scaling: "fit", Margin: json.RawMessage(`0`), Background: "#000000"}}
+			Item: json.RawMessage(`{"id":"` + work + `","source":"https://example.org/` + work + `"}`), Display: playerlink.Display{Scaling: "fit", Margin: json.RawMessage(`0`), Background: "#000000"}}
 	}
-	at := func(n int) *int { return &n }
 	for _, tc := range []struct {
 		name     string
+		current  json.RawMessage
 		selected *playerlink.Occurrence
-		shuffle  bool
-		owns     *bool
-		want     *int
+		want     string
 	}{
-		{"a work loading behind the one on screen", occurrence("next", 2, "loading"), false, &owns, at(2)},
-		{"counted in play order while shuffled", occurrence("next", 2, "loading"), true, &owns, at(0)},
-		{"the work on screen is the selection", occurrence("shown", 0, "presented"), false, &owns, nil},
-		{"the work on screen is from an older cast", occurrence("next", 2, "loading"), false, &foreign, nil},
-		{"a selection outside the list", occurrence("next", 9, "loading"), false, &owns, nil},
+		{"a work loading behind the one on screen", before, occurrence("next", "c", 2, "loading"), "https://example.org/c"},
+		{"the list was updated under the work on screen", after, occurrence("next", "c", 1, "loading"), "https://example.org/c"},
+		{"the work on screen is the selection", before, occurrence("shown", "a", 0, "presented"), ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			snapshot := nativeSnapshot()
-			snapshot.Shuffle, snapshot.Order, snapshot.PresentedOwnsCast = tc.shuffle, []int{2, 0, 1}, tc.owns
-			snapshot.Playlist, snapshot.PresentedPlaylist = document, document
-			snapshot.Selected, snapshot.Presented = tc.selected, occurrence("shown", 0, "presented")
+			snapshot.PresentedOwnsCast = &owns
+			snapshot.Playlist, snapshot.PresentedPlaylist = tc.current, before
+			snapshot.Selected, snapshot.Presented = tc.selected, occurrence("shown", "a", 0, "presented")
 			got, err := NativePlayerStatus(snapshot)
 			if err != nil {
 				t.Fatal(err)
 			}
-			if (got.LoadingIndex == nil) != (tc.want == nil) || (tc.want != nil && *got.LoadingIndex != *tc.want) {
-				t.Fatalf("LoadingIndex %v, want %v", got.LoadingIndex, tc.want)
+			if got.LoadingSource != tc.want {
+				t.Fatalf("LoadingSource %q, want %q", got.LoadingSource, tc.want)
 			}
-			if wantIndex := map[bool]int{false: 0, true: 1}[tc.shuffle && tc.owns == &owns]; *got.Index != wantIndex {
-				t.Fatalf("index %d, want %d: it names the work on screen", *got.Index, wantIndex)
+			if *got.Index != 0 || len(*got.Items) != 3 {
+				t.Fatalf("index %d of %d items: they describe the work on screen", *got.Index, len(*got.Items))
 			}
 		})
 	}
