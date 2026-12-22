@@ -2,7 +2,7 @@
 
 The FF1 reads an IPFS work by its address alone (feral-file/feral-file#3599, #3661). The address is the hash of the
 content, so the device finds whoever holds it now, checks every block against the hash, keeps the result, and plays it
-from disk. No gateway is written in FF OS, and the one named in a playlist is ignored.
+from disk. Gateways are asked only when no peer delivers, and what they send is checked against the hash as well.
 
 Always on. There is no setting.
 
@@ -13,7 +13,7 @@ feral-controld ── adds ffLocalSource = https://<cid>.ipfs.invalid/…
       ├─► DeviceLocalMaterializer ── unix socket ──► feral-ipfs (Kubo)
       │        │ whole, checked work                  peer:  Feral File's node, always connected
       │        │                                      find:  DHT + public index, together
-      │        ▼                                      fetch: peers only, block by block
+      │        ▼                                      fetch: peers, block by block; if none delivers, a gateway
       │   offline store                               check: every block against its hash
       ▼        │
    feral-display ◄──┘  waits, or plays something else, until the work is there
@@ -52,9 +52,20 @@ and images are there and nothing lists them. An SVG brings its folder only when 
 **Order.** Three at a time, in play order from the work on screen. Jumping in a long list reorders the queue. A new playlist
 drops what was still queued for the old one.
 
+**When no peer delivers.** After 20 s without a byte, controld asks gateways over HTTPS: the one the playlist named, then
+`mediaHealth.ipfsGateways` (Filebase and Pinata by default). Some networks let out only ports 80 and 443, and some holders serve
+gateways but hand no blocks to other nodes. A gateway is trusted for nothing: it is asked for a CAR, the blocks themselves, and the
+node checks each against its hash and refuses the archive at the first that differs (`feral-controld/ipfs/gateway.go`). One that
+serves only web pages is passed over. If no gateway helps, the peers get one more try with the full 60 s. Requests to a gateway go
+through the source guard, so a playlist cannot aim one at the home network.
+
+**A new playlist** ends the reads of the old one at once, running ones too. What they fetched stays in the node's cache.
+
 **Failure.** A read ends after 60 s without a byte; a slow one that keeps arriving does not. It is tried again after 15 s, 1 min,
 5 min, then every 30 min while the work is on the playlist, and at once when a permanent peer connects (Feral File's node, or the
-node itself coming back), at most once every 5 minutes. A work over the limits, or with nothing to open, is not retried.
+node itself coming back), at most once every 5 minutes. A work over the limits, with
+nothing to open, or that does not fit the store beside the rest of its playlist, is not retried. The periodic playlist refresh leaves
+failed works to this schedule; casting again starts them afresh.
 
 **Keeping.** Records do not expire: the bytes cannot change, and reading them again could fail once the holders are gone. Space is
 reclaimed by least recent play.
@@ -71,14 +82,14 @@ reads. It carries no CID, so it does not say what anyone has on the wall.
 
 ## The node
 
-Every setting and its reason is in `start-ipfs.sh`. In short: peers only (no HTTPS retrieval), nothing served, announced or
+Every setting and its reason is in `start-ipfs.sh`. In short: peers only (the node itself asks no gateway), nothing served, announced or
 listened on, private addresses never dialed, network settings written in the image and never downloaded, at most 160
 connections, and no usage reports to Kubo's makers.
 
 **Feral File's node.** prod-02 (`ipfs.feralfile.com`, ff-deploy) holds every work Feral File publishes, about 74,000. Each FF1
 keeps a connection to it (`Peering.Peers`) and Kubo reconnects when it drops, so it is asked for every work whether or not the
 DHT lists it. It is trusted for nothing: its blocks are checked like anyone's. Many Feral File works are held elsewhere only by
-Filebase and Pinata, which do not hand blocks to other nodes; without this peer they cannot be read at all. Its peer ID is
+Filebase and Pinata, which do not hand blocks to other nodes; without this peer they come only through a gateway. Its peer ID is
 written in the image, so a new key for that node needs a new image. Its repository is a disposable cache. Peers and the index see the device's address and the CIDs it asks for, as
 a gateway would; there are more of them.
 
@@ -86,15 +97,16 @@ a gateway would; there are more of them.
 
 | Gone | What happens |
 |---|---|
-| Any gateway | Nothing. None is used |
+| Any gateway | Nothing, while a peer has the work. Otherwise the next gateway is asked |
 | Filebase, Pinata, or any one holder | Another holder serves it, if there is one |
 | The public index (`cid.contact`) | The DHT finds most works |
 | The DHT | The index still names holders |
 | The standard entry servers | Kubo rejoins through peers it has saved. A new device needs one that answers |
 | Feral File's node | Works only it holds wait, and play once it is back. The rest come from other holders |
+| Ports other than 80 and 443 | Works come through gateways |
 | Every holder | It plays only if already stored |
 
-A file whose only holder does not announce it, and is not a permanent peer, cannot be found.
+A file whose only holder does not announce it, and is not a permanent peer, and is behind no gateway asked, cannot be found.
 
 ## Known limits
 
@@ -120,14 +132,14 @@ cache each time.
 
 - Kubo used up to 357 MB and about 70% of one of 16 cores, and did not restart.
 - The one animated work measured under load kept its 20 frames a second.
-- HTTPS made no clear difference, so it is off.
+- HTTPS made no clear difference where peers were reachable, so the node does not use it.
 - Not measured: 4K video during a fetch, a home router, other networks, and this code on a device.
 
 ## Choices
 
 | Not this | Because |
 |---|---|
-| An ordered gateway list (#601) | Still a list of hosts |
+| Gateways first (#601) | Still a list of hosts. They are the last resort, and are asked for blocks, not files |
 | Replacing `source`, as onchfs and web3 do | Breaks matching in installed apps and loses downloads |
 | A gateway inside the FF1 for the player | A stalled fetch would freeze the art mid-play |
 | IPFS libraries inside controld | A peer-to-peer stack in the service that owns recovery |

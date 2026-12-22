@@ -1147,7 +1147,12 @@ func initializeApp(
 		if web3Resolver != nil {
 			cfg.Web3 = web3Resolver
 		}
-		cfg.IPFS = ipfs.NewReader(ipfs.DefaultSocketPath(), ipfs.DefaultLimits)
+		ipfsReader := ipfs.NewReader(ipfs.DefaultSocketPath(), ipfs.DefaultLimits)
+		// Asked when no peer delivers. Guarded: a playlist can name one. No
+		// overall timeout: the reader ends a transfer that stalls.
+		ipfsReader.UseGateways(offlinecache.NewGuardedHTTPClient(net.DefaultResolver, 0),
+			mediahealth.NewGateways(config.Get().MediaHealthTuning(logger).IPFSGateways, nil).IPFS())
+		cfg.IPFS = ipfsReader
 		// Beside the store, so it is on the same volume and not in its count.
 		cfg.StagingDir = offlinecache.OptionsFromConfig(offlineCacheConfig).RootDir + "-incoming"
 		status.RegisterMetrics(offlinecache.IPFSMetrics()...)

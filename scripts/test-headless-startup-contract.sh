@@ -97,6 +97,7 @@ assert_contains "$repo_root/components/feral-controld/ipfs/ipfs.go" '"feral-ipfs
 # No gateway is used or served, and nothing accepts a connection.
 assert_contains "$ipfs_script" "set_json HTTPRetrieval.Enabled false"
 assert_contains "$ipfs_script" '\"Gateway\":[],\"Swarm\":[]'
+assert_contains "$ipfs_script" 'set_json Datastore.Spec "$spec"'
 assert_contains "$ipfs_script" "set_json AutoConf.Enabled false"
 assert_contains "$ipfs_script" "set_json Peering.Peers"
 assert_contains "$ipfs_script" '"telemetry":{"Config":{"Mode":"off"}}'

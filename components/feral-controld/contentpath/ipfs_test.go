@@ -91,3 +91,18 @@ func TestIPFSRefusesWhatItCannotName(t *testing.T) {
 		}
 	}
 }
+
+func TestIPFSGateway(t *testing.T) {
+	for raw, want := range map[string]string{
+		"https://Art.mypinata.cloud/ipfs/" + tramaV0 + "/a.png": "https://art.mypinata.cloud",
+		"https://gateway.example:8443/ipfs/" + tramaV1:          "https://gateway.example:8443",
+		"https://" + tramaV1 + ".ipfs.dweb.link/a.png":          "https://dweb.link",
+		"http://plain.example/ipfs/" + tramaV0:                  "",
+		"ipfs://" + tramaV0:                                     "",
+		"https://example.org/a.png":                             "",
+	} {
+		if got := contentpath.IPFSGateway(raw); got != want {
+			t.Errorf("%s: got %q, want %q", raw, got, want)
+		}
+	}
+}

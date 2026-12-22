@@ -38,7 +38,7 @@ type fakeIPFS struct {
 	full func() error
 }
 
-func (f *fakeIPFS) Fetch(ctx context.Context, ref contentpath.IPFSRef, dir string) (*ipfs.Tree, error) {
+func (f *fakeIPFS) Fetch(ctx context.Context, ref contentpath.IPFSRef, _, dir string) (*ipfs.Tree, error) {
 	f.mu.Lock()
 	f.order = append(f.order, ref.Query)
 	err := f.err
@@ -527,4 +527,74 @@ func TestIPFSPeerBackInsideTheWindowRetriesWhenItEnds(t *testing.T) {
 		_, err := store.LoadItem(offlinecache.SourceKey(ipfsLocal(t, source)))
 		return err == nil
 	}, 5*time.Second, 5*time.Millisecond, "when the window ends")
+}
+
+func ipfsList(qs ...string) (items []dp1playlist.PlaylistItem) {
+	for _, q := range qs {
+		items = append(items, dp1playlist.PlaylistItem{Source: "ipfs://" + ipfsCID + "/?" + q})
+	}
+	return items
+}
+
+// The refresher calls Ensure every few minutes. A work that failed is read
+// again by its own retry only, and one that can never be stored not at all,
+// until the viewer casts it again.
+func TestIPFSRefresherLeavesFailedWorksAlone(t *testing.T) {
+	defer offlinecache.SetIPFSRetryDelaysForTest(time.Hour)()
+	for name, err := range map[string]error{"nobody answered": ipfs.ErrStalled, "over every limit": ipfs.ErrTooLarge} {
+		t.Run(name, func(t *testing.T) {
+			store, _ := newTestStore(t)
+			reader := &fakeIPFS{err: err}
+			m := newTestMaterializer(t, store, nil, offlinecache.DeviceLocalMaterializerConfig{IPFS: reader, StagingDir: t.TempDir()})
+			for range 5 {
+				m.Ensure(t.Context(), ipfsList("a"), 0)
+				m.DrainForTest()
+			}
+			assert.Len(t, reader.fetched(), 1)
+			m.ForgetFailures() // a cast
+			m.Ensure(t.Context(), ipfsList("a"), 0)
+			m.DrainForTest()
+			assert.Len(t, reader.fetched(), 2)
+
+			// Off the list and back: a new playlist starts afresh.
+			m.Ensure(t.Context(), ipfsList("other"), 0)
+			m.DrainForTest()
+			m.Ensure(t.Context(), ipfsList("a"), 0)
+			m.DrainForTest()
+			assert.Len(t, reader.fetched(), 4)
+		})
+	}
+}
+
+// Works nobody will watch give their slots up at once, however long they take.
+func TestIPFSNewPlaylistEndsRunningReads(t *testing.T) {
+	store, _ := newTestStore(t)
+	reader := &fakeIPFS{files: map[string]string{"index.html": "x"}, gate: make(chan struct{})}
+	m := newTestMaterializer(t, store, nil, offlinecache.DeviceLocalMaterializerConfig{IPFS: reader, StagingDir: t.TempDir()})
+	m.Ensure(t.Context(), ipfsList("a", "b", "c"), 0)
+	require.Eventually(t, func() bool { return len(reader.fetched()) == 3 }, 5*time.Second, time.Millisecond)
+	m.Ensure(t.Context(), ipfsList("new"), 0) // the gate stays shut: a, b and c never finish
+	require.Eventually(t, func() bool { return len(reader.fetched()) == 4 }, 5*time.Second, time.Millisecond)
+	assert.Equal(t, "new", reader.fetched()[3])
+	close(reader.gate)
+	m.DrainForTest()
+	_, err := store.LoadItem(offlinecache.SourceKey(ipfsLocal(t, ipfsList("a")[0].Source)))
+	assert.Error(t, err)
+}
+
+// A work whose read is being ended when the viewer casts it again is read.
+func TestIPFSWorkCastAgainWhileItsReadEnds(t *testing.T) {
+	defer offlinecache.SlowJobEndingForTest(50 * time.Millisecond)()
+	store, _ := newTestStore(t)
+	reader := &fakeIPFS{files: map[string]string{"index.html": "x"}, gate: make(chan struct{})}
+	m := newTestMaterializer(t, store, nil, offlinecache.DeviceLocalMaterializerConfig{IPFS: reader, StagingDir: t.TempDir()})
+	m.Ensure(t.Context(), ipfsList("a"), 0)
+	require.Eventually(t, func() bool { return len(reader.fetched()) == 1 }, 5*time.Second, time.Millisecond)
+	m.Ensure(t.Context(), ipfsList("b"), 0)
+	m.Ensure(t.Context(), ipfsList("a"), 0)
+	close(reader.gate)
+	require.Eventually(t, func() bool {
+		_, err := store.LoadItem(offlinecache.SourceKey(ipfsLocal(t, ipfsList("a")[0].Source)))
+		return err == nil
+	}, 5*time.Second, time.Millisecond)
 }

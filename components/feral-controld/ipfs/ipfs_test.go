@@ -106,7 +106,7 @@ func fetch(t *testing.T, r *Reader, p string) (*Tree, error) {
 	t.Helper()
 	ref, ok := contentpath.ParseIPFS("ipfs://" + root + p)
 	require.True(t, ok)
-	return r.Fetch(t.Context(), ref, t.TempDir())
+	return r.Fetch(t.Context(), ref, "", t.TempDir())
 }
 
 var page = []entry{

@@ -30,6 +30,8 @@ func (f *fakeOnchfs) Ensure(_ context.Context, items []dp1playlist.PlaylistItem,
 	return 0
 }
 
+func (f *fakeOnchfs) ForgetFailures() { *f.order = append(*f.order, "forget") }
+
 type orderedProber struct {
 	fakeMediaHealth
 	order *[]string
@@ -67,7 +69,7 @@ func TestCommandHandler_Process_DisplayPlaylist_ReadsOnchfsWorksBeforeThePreflig
 	_, err := ts.handler.Process(ts.ctx, displayPlaylistURLCommand(playlistURL))
 	require.Error(t, err)
 
-	assert.Equal(t, []string{"onchfs", "preflight"}, order)
+	assert.Equal(t, []string{"forget", "onchfs", "preflight"}, order)
 	require.Len(t, materializer.items, 1)
 	assert.Equal(t, onchfsSource, materializer.items[0][0].Source)
 	assert.Positive(t, materializer.wait)
