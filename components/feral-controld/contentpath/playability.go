@@ -26,7 +26,10 @@ const localArtworks = "/home/feralfile/artworks/"
 // Matching is by exact spelling, as the player does it.
 var resolvedPrefixes = []string{"https://", "http://", "data:", "ipfs://", "onchfs://"}
 
-// SourcePlayability classifies one item source.
+// SourcePlayability classifies one item source, by its address alone. For an
+// installed artwork the player also asks for a media type
+// (ff::native_media), which a DP-1 item does not carry: one it cannot decode
+// is skipped by the player and reads here as resolved.
 func SourcePlayability(source string) Playability {
 	if _, ipfs := IPFSLocalSource(source); ipfs || IsDeviceLocalSource(source) {
 		return PlayHeld

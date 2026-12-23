@@ -319,8 +319,6 @@ class Playback {
   void replace(Json& next, const Json& params);
   bool held_slot_blocked(const Json& playlist, int index, const Json& state) const;
   bool refresh_blocks(const Occurrence& occurrence, const Json& items, const Json& policy) const;
-  // As refresh_blocks, for content rules alone: an unplayable source is not one.
-  bool policy_blocks(const Occurrence& occurrence, const Json& items, const Json& policy) const;
   void refresh_boot(Json& next, const Json& old_playlist, const Json& refreshed,
                     const std::string& context, const Json& plan);
   Json update_playlist(const Json& params,const Json& plan = nullptr);

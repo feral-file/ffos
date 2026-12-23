@@ -93,6 +93,15 @@ void unsupported_sources(const std::filesystem::path& directory) {
       check(code == "unsupported_source" && r.selected() == "a" && r.p->desired()->id == shown,
             "A refresh with nothing playable keeps the work on screen");
     }
+    // Nothing due yet and only the work on screen turned unplayable: it stays
+    // until the next one is due.
+    {
+      auto later = items;
+      later[1]["source"] = url("b");
+      r.p->command("playback.update", {{"items", later}, {"activationTimes", {99999999999, 99999999999}}});
+      check(r.selected() == "a" && r.p->desired() && r.p->desired()->id == shown,
+            "An unplayable source alone never blanks the screen");
+    }
     // A content rule still takes the work down.
     r.p->command("policy.set", {{"version", 1}, {"showMatureContent", false}, {"strictPersonal", false}, {"blockUnratedCurated", false}});
     items[0]["contentRating"] = "mature";

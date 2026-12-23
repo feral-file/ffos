@@ -37,15 +37,13 @@ const Json& refreshed_slot(const Json& old, int index, const Json& items) {
 bool Playback::held_slot_blocked(const Json& playlist, int index, const Json& state) const {
   if (!waiting_for_refresh_activation()) return false;
   const auto& plan = state["cohortPlan"];
-  return !allowed(refreshed_slot(playlist["items"], index, doc(plan["playlist"])["items"]),
-                  {{"policy", state["policy"]}, {"context", plan["context"]}});
+  return !permitted(refreshed_slot(playlist["items"], index, doc(plan["playlist"])["items"]),
+                    {{"policy", state["policy"]}, {"context", plan["context"]}});
 }
 
+// Both ask what fresh labels say about a work that is already held, so both are
+// content rules only: a new address this player cannot load blocks nothing.
 bool Playback::refresh_blocks(const Occurrence& occurrence, const Json& items, const Json& policy) const {
-  return !allowed(refreshed_slot(occurrence.playlist()["items"], occurrence.index, items), policy);
-}
-
-bool Playback::policy_blocks(const Occurrence& occurrence, const Json& items, const Json& policy) const {
   return !permitted(refreshed_slot(occurrence.playlist()["items"], occurrence.index, items), policy);
 }
 
@@ -133,12 +131,9 @@ Json Playback::update_playlist(const Json& p,const Json& plan) {
   bool any=items.empty();for(const auto& item:items)any|=allowed(item,next);
   // When fresh labels block the current work, retirement must not be undone
   // by an all-blocked replacement. Retain that intent for future policy relax.
-  // Only a content rule may take the current work down with nothing to follow
-  // it. A source this player cannot load must not: the refresh is refused and
-  // what is on screen stays.
-  const bool policy_retire=p.value("retireBlockedCurrent",false)||(selected_&&policy_blocks(*selected_,labels,next))||
-    (same_presented&&policy_blocks(*presented_,labels,next));
-  if(!any&&!policy_retire){
+  // Retirement comes from content rules alone, so a list with nothing loadable
+  // is refused and what is on screen stays.
+  if(!any&&!retire){
     require(std::any_of(items.begin(),items.end(),loadable_source),"unsupported_source",
             "No item has a source this device can play; current playback retained");
     require(false,"content_blocked","No refreshed item is allowed; current playback retained");

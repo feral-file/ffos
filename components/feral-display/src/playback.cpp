@@ -1010,7 +1010,7 @@ Json Playback::dispatch(std::string_view method, const Json& p) {
                         refresh_blocks(*presented_,items,policy);
       // As in update_playlist: a list with nothing loadable takes the current
       // work down only when a content rule requires it.
-      if (!p.value("retireBlockedCurrent",false) && !(retain_frame && policy_blocks(*presented_,items,policy)))
+      if (!p.value("retireBlockedCurrent",false) && !(retain_frame && refresh_blocks(*presented_,items,policy)))
         require_loadable(items);
       const auto update_id=uuid();
       next["updateOutcome"]={{"id",update_id},{"outcome","applied"},{"contentBlocked",false}};
