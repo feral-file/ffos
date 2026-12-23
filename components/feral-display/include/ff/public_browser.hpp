@@ -1,6 +1,7 @@
 #pragma once
 #include <optional>
 #include "ff/cef_health_probe.hpp"
+#include "ff/artwork_watchdog.hpp"
 #include <sys/types.h>
 
 #include <deque>
@@ -20,7 +21,7 @@ class PublicBrowser {
  public:
   PublicBrowser(Playback&, Presentation&, Occurrence, const std::string& launcher,
                 const std::string& profile, const std::string& bundle_root,
-                const std::string& resources, bool decoration = false, bool debugger = false,
+                const std::string& resources, const std::string& state_path, bool decoration = false, bool debugger = false,
                 const std::string& cache_mode = "", bool render_ahead = false, Json streams = Json::object(),
                 std::shared_ptr<const CaptureSnapshot> capture = {}, bool software_video = false,
                 WorkFilesCommitter* work_files_committer = nullptr);
@@ -67,6 +68,7 @@ class PublicBrowser {
   ff_browser_server* server_ = nullptr;
   ff_browser_view* view_ = nullptr;
   pid_t pid_ = -1;
+  ArtworkWatchdog watchdog_;
   Json streams_;
   std::shared_ptr<const CaptureSnapshot> capture_;
   std::chrono::steady_clock::time_point loaded_at_;

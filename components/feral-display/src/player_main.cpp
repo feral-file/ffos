@@ -1,5 +1,8 @@
 // Load only the role needed in this process. In particular, the limited-address-
 // space media decoder must not map Chromium or initialize the Go runtime.
+#include "ff/artwork_watchdog.hpp"
+#include <cerrno>
+#include <unistd.h>
 #include <dlfcn.h>
 #include <filesystem>
 #include <fstream>
@@ -15,10 +18,17 @@ int launch_sandbox(int argc, char** argv);
 static void die_first() { std::ofstream("/proc/self/oom_score_adj") << 1000; }
 __attribute__((no_stack_protector)) int main(int argc, char** argv) {
   std::string_view role = argc > 1 ? argv[1] : "";
+  if (role == "--artwork-watchdog") return ff::artwork_watchdog_main(argc, argv);
   const char* library = "libff_host.so";
   const char* symbol = "ff_host";
   bool cef_child = false;
   if (role == "--launch-browser" || role == "--launch-media") {
+    // A user service cannot raise its own priority. Let CEF and its
+    // descendants yield to the watchdog and the compositor under contention.
+    if (role == "--launch-browser") {
+      errno = 0;
+      if (nice(5) == -1 && errno) std::perror("Artwork priority");
+    }
     die_first();
     return launch_sandbox(argc, argv);
   }

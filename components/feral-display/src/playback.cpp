@@ -455,6 +455,7 @@ void Playback::defer_input_release(bool defer) {
   if (!defer && pending) release_input();
 }
 void Playback::clear_recovery() {
+  memory_notice_until_.reset();
   recovery_attempt_=0;recovery_device_fault_=false;recovery_at_=0;recovery_error_.clear();recovery_occurrence_.clear();
 }
 void Playback::finish_offline_capture(bool restore_selection) {
@@ -1504,7 +1505,7 @@ Json Playback::snapshot(bool references) const {
           {"presentationFailure",presentation_failure_},
           {"composition",presented_&&!composition_.is_null()&&composition_.value("occurrence","")==presented_->id?composition_:Json(nullptr)},
           {"recovery",{{"attempt",recovery_attempt_},{"limit",3},{"pending",recovery_at_!=0},
-            {"exhausted",selected_&&selected_->stage=="failed"&&recovery_attempt_==3},
+            {"exhausted",selected_&&selected_->stage=="failed"&&retries_exhausted()},
             {"lastError",recovery_error_},{"failedOccurrence",recovery_occurrence_},
             {"retryDelayMs",recovery_at_?1000<<recovery_attempt_:0}}},
           {"selected", occurrence_json(selected_)}, {"presented", occurrence_json(presented_)},
@@ -1734,7 +1735,7 @@ void Playback::record_play(bool ok, const SourceFault& fault) {
   play_outcomes_.push_back(std::move(play));
   if (play_outcomes_.size() > play_outcome_limit) play_outcomes_.erase(play_outcomes_.begin());
 }
-void Playback::failed(const std::string& id, std::string reason, SourceFault fault) {
+void Playback::failed(const std::string& id, std::string reason, SourceFault fault, Failure failure) {
   if(presented_&&presented_->id==id&&(!selected_||selected_->id!=id)){
     // The outgoing frame has its own lifecycle while its replacement loads.
     // Retire it without retrying over, or charging the budget of, that newer
@@ -1756,11 +1757,14 @@ void Playback::failed(const std::string& id, std::string reason, SourceFault fau
     return;
   }
   recovery_error_=selected_->error;recovery_occurrence_=id;
-  recovery_at_=recovery_attempt_<3?now_+(1000<<recovery_attempt_):0;
+  // A confirmed breach is terminal for this occurrence. Keep its notice
+  // visible before skipping, without inventing three renderer retries.
+  if (failure == Failure::memory_limit) memory_notice_until_ = now_ + 5000;
+  recovery_at_ = retries_exhausted() ? 0 : now_ + (1000 << recovery_attempt_);
   // One play is one entry however often it was retried, and it is the
   // artwork's fault only if every attempt was, on a healthy online device.
   if (fault.stage.empty() || !online_ || connectivity_assumed_ || service_failure_) recovery_device_fault_ = true;
-  if (recovery_attempt_ >= 3) record_play(false, recovery_device_fault_ ? SourceFault{} : fault);
+  if (retries_exhausted()) record_play(false, recovery_device_fault_ ? SourceFault{} : fault);
   if(!media_status_.is_null())media_status_["workerResponsive"]=false;
   if (presented_ && presented_->id == id) presented_.reset();
   ++revision_;
@@ -1986,11 +1990,12 @@ void Playback::tick(int64_t monotonic_ms, int64_t wall_time_ms) {
     }
     if(!selected_&&state_["stopped"]==false&&state_["sleeping"]==false&&!state_.value("pendingUpdate",Json(nullptr)).is_null())
       apply_pending_update();
-    if (selected_ && selected_->stage == "failed" && recovery_attempt_ == 3) {
+    if (selected_ && selected_->stage == "failed" && retries_exhausted() &&
+        (!memory_notice_until_ || now_ >= *memory_notice_until_)) {
       // Exhaustion still skips failed items in repeat-one mode. Give the
       // existing frame its remaining time before applying that rule.
       const auto seconds = duration();
-      const bool keep_visible_slot = offline_slot_started_at_ && presented_ &&
+      const bool keep_visible_slot = !memory_limited() && offline_slot_started_at_ && presented_ &&
                                     presented_->cast_id == selected_->cast_id &&
                                     presented_->index == selected_->index && seconds > 0 &&
                                     now_ - *offline_slot_started_at_ < seconds * 1000;
@@ -2016,7 +2021,7 @@ void Playback::tick(int64_t monotonic_ms, int64_t wall_time_ms) {
     }
     const bool selected_presented = selected_ && presented_ && selected_->id == presented_->id;
     if (selected_ && (selected_presented || (offline_slot_started_at_ && overlay().is_null())) &&
-        (selected_->stage != "failed" || recovery_attempt_ < 3) &&
+        (selected_->stage != "failed" || !retries_exhausted()) &&
         state_["paused"] == false && state_["sleeping"] == false && duration() > 0 &&
         now_ - offline_slot_started_at_.value_or(presented_at_) >= duration() * 1000)
       advance();
