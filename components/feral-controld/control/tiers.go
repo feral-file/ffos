@@ -51,6 +51,8 @@ var commandTiers = map[string]Tier{
 	string(commands.CMD_DISPLAY_CAPSULE):            TierOwner,
 	string(commands.CMD_SSH_ACCESS):                 TierOwner,
 	string(commands.CMD_CLEAR_DISPLAY_CACHE):        TierOwner,
+	string(commands.CMD_GET_ARTWORK_PERMISSIONS):    TierOwner,
+	string(commands.CMD_SET_ARTWORK_PERMISSIONS):    TierOwner,
 	string(commands.CMD_FACTORY_RESET):              TierOwner,
 	string(commands.CMD_START_WIFI_SETUP):           TierOwner,
 	string(commands.CMD_UPDATE_TO_LATEST):           TierOwner,
@@ -163,6 +165,17 @@ var commandTiers = map[string]Tier{
 	string(commands.CMD_SET_MEDIA_HEALTH):        TierInternal, // refused; see commands
 	CmdEnvelope:                                  TierInternal,
 	"mintPairingDisplay":                         TierInternal, // controld → player mint-pairing paint
+}
+
+// RequiresEnvelope reports the owner commands that no route or device state
+// admits in plaintext. The legacy relayer admits every other owner command
+// before an owner exists (§7.2).
+func RequiresEnvelope(cmd string) bool {
+	switch commands.Type(cmd) {
+	case commands.CMD_CLEAR_DISPLAY_CACHE, commands.CMD_GET_ARTWORK_PERMISSIONS, commands.CMD_SET_ARTWORK_PERMISSIONS:
+		return true
+	}
+	return false
 }
 
 // TierOf returns cmd's tier. Unknown names are owner-only (§7.1).

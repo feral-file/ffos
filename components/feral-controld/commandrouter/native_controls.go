@@ -33,7 +33,7 @@ func SetNativeControls(h Handler, player NativeControlPlayer) {
 
 func nativeControl(command commands.Type) bool {
 	switch command {
-	case "checkStatus", commands.CMD_REFRESH_ARTWORK, commands.CMD_CLEAR_DISPLAY_CACHE, "moveToArtwork", "setShuffle", "setLoop", "updateArtFraming", "updateDisplaySettings", "updateDefaultDuration":
+	case "checkStatus", commands.CMD_REFRESH_ARTWORK, commands.CMD_CLEAR_DISPLAY_CACHE, commands.CMD_GET_ARTWORK_PERMISSIONS, commands.CMD_SET_ARTWORK_PERMISSIONS, "moveToArtwork", "setShuffle", "setLoop", "updateArtFraming", "updateDisplaySettings", "updateDefaultDuration":
 		return true
 	}
 	return false
@@ -41,6 +41,25 @@ func nativeControl(command commands.Type) bool {
 
 func controlFailure(code, message string) (interface{}, error) {
 	return map[string]any{"message": map[string]any{"ok": false, "code": code, "error": message}}, nil
+}
+
+// A player without the grant omits it from its snapshot, and its setter would
+// reject the field as malformed. Name the real cause so a client can hide the
+// setting.
+var errNoGamepadPermission = &playerlink.RemoteError{Code: "unsupported", Message: "This player has no gamepad permission"}
+
+// artworkPermissionsReply answers getArtworkPermissions from the snapshot. It
+// lists only the grants an owner can change here; the player holds others
+// (camera, localNetwork, ...) that no controller command exposes.
+func artworkPermissionsReply(command commands.Command, state playerlink.Snapshot) (interface{}, error) {
+	if len(command.Arguments) != 0 {
+		return controlFailure("invalid_params", "getArtworkPermissions takes no request fields")
+	}
+	gamepad := state.ArtworkPermissions.Gamepad
+	if gamepad == nil {
+		return controlFailure(errNoGamepadPermission.Code, errNoGamepadPermission.Message)
+	}
+	return map[string]any{"message": map[string]any{"ok": true, "artworkPermissions": map[string]any{"gamepad": *gamepad}}}, nil
 }
 
 // Fields without implemented native semantics fail visibly instead of claiming
@@ -54,6 +73,17 @@ func nativeControlOperation(command commands.Command, state playerlink.Snapshot)
 	switch command.Type {
 	case commands.CMD_CLEAR_DISPLAY_CACHE:
 		method = "artworkCache.clear"
+	case commands.CMD_SET_ARTWORK_PERMISSIONS:
+		keys = []string{"gamepad"}
+		method = "artworkPermissions.set"
+		gamepad, ok := args["gamepad"].(bool)
+		if !ok {
+			return "", nil, fmt.Errorf("gamepad must be a boolean")
+		}
+		if state.ArtworkPermissions.Gamepad == nil {
+			return "", nil, errNoGamepadPermission
+		}
+		params["gamepad"] = gamepad
 	case commands.CMD_REFRESH_ARTWORK:
 		method = "playback.refresh"
 		if state.Selected == nil {
@@ -160,6 +190,9 @@ func (h *handler) processNativeControl(ctx context.Context, command commands.Com
 	}
 	if command.Type == "checkStatus" {
 		return h.nativeStatusReply(ctx, state)
+	}
+	if command.Type == commands.CMD_GET_ARTWORK_PERMISSIONS {
+		return artworkPermissionsReply(command, state)
 	}
 	method, params, err := nativeControlOperation(command, state)
 	if err != nil {

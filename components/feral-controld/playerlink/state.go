@@ -102,6 +102,7 @@ type Snapshot struct {
 	ConnectivityKnown   bool                 `json:"connectivityKnown"`
 	Protection          *ProtectionStatus    `json:"protection,omitempty"`
 	Settings            Settings             `json:"settings"`
+	ArtworkPermissions  ArtworkPermissions   `json:"artworkPermissions"`
 	Overlay             *Overlay             `json:"overlay"`
 	Media               json.RawMessage      `json:"media"`
 	Storage             StorageStatus        `json:"storage"`
@@ -131,6 +132,12 @@ func (s Snapshot) HoldsPlayback() bool {
 		return false
 	}
 	return s.PlaylistRef != nil && s.PlaylistRef.ItemCount > 0
+}
+
+// ArtworkPermissions is the part of the player's global grants that controld
+// reads. nil: a player without that grant.
+type ArtworkPermissions struct {
+	Gamepad *bool `json:"gamepad,omitempty"`
 }
 
 // PendingUpdate identifies a durable source refresh waiting for a slot boundary.

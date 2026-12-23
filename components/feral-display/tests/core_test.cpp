@@ -270,6 +270,21 @@ int main(int argc, char** argv) {
       check(!store.load().contains("artworkPermissions"), "Restart finishes interrupted SQLite cleanup");
       check(p.global_policy().at("localNetwork") && !p.global_policy().at("notifications"),
             "Manual edit replaces saved grants on restart");
+      const auto stored = [&]{ return ff::parse(std::string(std::istreambuf_iterator<char>(std::ifstream(directory/"global-policy.json").rdbuf()), {})); };
+      check(p.snapshot()["artworkPermissions"].at("gamepad") == false, "Gamepads are off by default, and reported");
+      p.command("artworkPermissions.set", {{"notifications",true}});
+      check(!stored().contains("gamepad"), "An older player must not find a grant it does not know");
+      p.command("artworkPermissions.set", {{"gamepad",true}});
+      check(stored().at("gamepad") == true, "The gamepad grant is durable");
+    }
+    {
+      ff::Store store(path); ff::Playback p(store);
+      check(p.global_policy().at("gamepad") == true, "The gamepad grant survives restart");
+      p.command("playback.replace", {{"playlist", playlist()}});
+      const auto running = p.desired()->id;
+      p.command("artworkPermissions.set", {{"gamepad",false}});
+      check(p.desired()->id != running, "Revoking gamepads retires the running worker");
+      check(p.global_policy().at("gamepad") == false && p.global_policy().at("notifications") == true, "and nothing else");
     }
     {
       std::ofstream(directory/"global-policy.json") << R"({"localNetwork":true,"camera":1})";

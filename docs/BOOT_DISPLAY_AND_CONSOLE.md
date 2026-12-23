@@ -129,6 +129,7 @@ writer of the installed boot set.
 | No autovt | `archiso-ff1/airootfs/etc/systemd/logind.conf.d/10-ff1-no-autovt.conf` |
 | seatd for user units | `archiso-ff1/airootfs/etc/systemd/user.conf.d/10-ff1-seatd.conf` |
 | i2c membership for ddcutil (no uaccess without a session) | `archiso-ff1/airootfs/etc/group`, `etc/gshadow`, `archiso-ff1/packages.x86_64` (`i2c-tools`) |
+| Input nodes: `feralfile` opens gamepads only, cage gets the rest from seatd (ffos#303) | `archiso-ff1/airootfs/etc/group`, `etc/gshadow`, `etc/udev/rules.d/71-ff1-gamepad.rules`, `usr/local/bin/ff1-is-gamepad` |
 | Enabled units | `archiso-ff1/airootfs/etc/systemd/system-preset/90-default.preset` |
 | Plymouth | `archiso-ff1/airootfs/etc/plymouth/plymouthd.conf`, `archiso-ff1/airootfs/usr/share/plymouth/themes/ff1/` |
 | Kiosk side (`cage -s`, VT1 wait, fallback stop, watchdog policy) | `users/feralfile/`, `components/feral-watchdog/` |

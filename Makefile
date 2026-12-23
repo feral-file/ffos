@@ -74,6 +74,7 @@ verify-go-component-test:
 verify-scripts:
 	@./scripts/test-headless-startup-contract.sh
 	@./scripts/test-enable-wake-on-lan.sh
+	@./scripts/test-ff1-is-gamepad.sh
 	@./scripts/test-wifi-reading.sh
 	@./scripts/test-unit-checks.sh
 	@./scripts/test-display-check.sh

@@ -1,5 +1,6 @@
 #include <json.hpp>
 #include "ff/cache_path.hpp"
+#include "ff/gamepad_events.hpp"
 #include <fstream>
 #include <set>
 #include <fcntl.h>
@@ -73,7 +74,7 @@ int launch_sandbox(int argc, char** argv) {
     const std::string self = fs::canonical("/proc/self/exe");
     const fs::path root = fs::path(self).parent_path();
     bool browser = std::string_view(argv[1]) == "--launch-browser";
-    if ((browser && argc != 12) || (!browser && argc != 3)) return 2;
+    if ((browser && argc != 13) || (!browser && argc != 3)) return 2;
     const std::string_view video = browser ? argv[11] : "";
     if (browser && video != "hardware-video" && video != "software-video") return 2;
     bool online = browser ? std::string_view(argv[3]) == "online" : std::string_view(argv[2]) != "--offline";
@@ -114,6 +115,17 @@ int launch_sandbox(int argc, char** argv) {
         if (zone.string().starts_with("/usr/share/zoneinfo/"))
           append(args, {"--symlink", zone.string(), "/etc/localtime"});
       }
+      // The owner's gamepad grant. The live directories, not the pads of this
+      // moment, so one that connects later appears without a new sandbox. What
+      // keeps keyboards out is the device: feralfile can open gamepad nodes
+      // and no other input node (71-ff1-gamepad.rules in the image).
+      if (std::string_view(argv[12]) == "gamepad") {
+        append(args, {"--dev-bind-try", "/dev/input", "/dev/input"});
+        for (const char* path : {"/sys/class/input", "/run/udev/data"})
+          append(args, {"--ro-bind-try", path, path});
+        // libudev listens for events only where this path exists.
+        append(args, {"--dir", "/run/udev/control"});
+      }
       auto index = fs::path(argv[2]) / "stream-index.json";
       if (fs::exists(index)) {
         // Each mount holds one immutable captured object. The store, other
@@ -145,6 +157,9 @@ int launch_sandbox(int argc, char** argv) {
       if (online) append(child, {"--proxy-server=http://127.0.0.1:17873", "--proxy-bypass-list=<-loopback>"});
       child.push_back(std::string_view(argv[6]) == "auto" ? "--autoplay-policy=no-user-gesture-required"
                                                           : "--autoplay-policy=user-gesture-required");
+      if (std::string_view(argv[12]) == "gamepad")
+        if (int channel = ff::start_gamepad_relay(); channel >= 0)
+          child.push_back("--gamepad-relay=" + std::to_string(channel));
       lease = browser_cache(args, child, argv[7], argv[8], argv[9]);
       child.push_back("about:blank");
     } else {

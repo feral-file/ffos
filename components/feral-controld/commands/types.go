@@ -283,8 +283,14 @@ const (
 	CMD_CLEAR_PLAYLIST_CACHE      Type = "clearPlaylistCache"
 	CMD_GET_OFFLINE_CACHE_STATUS  Type = "getOfflineCacheStatus"
 	CMD_CLEAR_DISPLAY_CACHE       Type = "clearDisplayCache"
-	CMD_GET_CONTENT_POLICY        Type = "getContentPolicy"
-	CMD_SET_CONTENT_POLICY        Type = "setContentPolicy"
+	// The owner's grants for what an artwork may use on the device. The player
+	// stores and enforces them (artworkPermissions.*); controld only decides
+	// who may ask and which grants are exposed.
+	CMD_GET_ARTWORK_PERMISSIONS Type = "getArtworkPermissions"
+	CMD_SET_ARTWORK_PERMISSIONS Type = "setArtworkPermissions"
+
+	CMD_GET_CONTENT_POLICY Type = "getContentPolicy"
+	CMD_SET_CONTENT_POLICY Type = "setContentPolicy"
 
 	// Series-playback device override (feral-file/ffos-user#425): controld-
 	// owned, never forwarded to the player — the player has no

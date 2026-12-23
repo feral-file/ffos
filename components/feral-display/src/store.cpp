@@ -122,13 +122,13 @@ bool sync_parent_directory(const std::string& path) {
 
 Json default_global_policy() {
   return {{"autoplay", true}, {"localNetwork", false}, {"geolocation", false},
-          {"camera", false}, {"microphone", false}, {"notifications", false},
+          {"camera", false}, {"microphone", false}, {"notifications", false}, {"gamepad", false},
           {"cache", {{"maxAgeDays", 30}, {"maxBytes", 1073741824}}}};
 }
 }
 
 void validate_global_policy(const Json& policy) {
-  fields(policy, {"autoplay","localNetwork","geolocation","camera","microphone","notifications","cache"});
+  fields(policy, {"autoplay","localNetwork","geolocation","camera","microphone","notifications","gamepad","cache"});
   for (const auto& [name, value] : policy.items()) {
     if (name == "cache") {
       fields(value, {"maxAgeDays", "maxBytes"});
@@ -187,7 +187,12 @@ Json Store::load_global_policy(Json& playback_state, bool& state_changed) {
 }
 
 bool Store::save_global_policy(const Json& policy) {
-  const auto contents = policy.dump(2) + "\n";
+  // Players before the gamepad grant refuse a file that names it and fall back
+  // to the defaults, dropping every other grant. Write it only when it is on,
+  // so an older image keeps the grants of an owner who never used it.
+  auto saved = policy;
+  if (saved.value("gamepad", false) == false) saved.erase("gamepad");
+  const auto contents = saved.dump(2) + "\n";
   auto temporary = policy_path_ + ".XXXXXX";
   int fd = mkstemp(temporary.data());
   require(fd >= 0, "storage_unavailable", "Cannot create temporary global policy file");
