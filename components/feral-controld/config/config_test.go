@@ -944,3 +944,34 @@ func TestArweaveTuningPermissiveDecode(t *testing.T) {
 		t.Error("a malformed block with a nil logger must still default to enabled")
 	}
 }
+
+// TezosStorageTuning follows Web3Tuning's rule: salvage, never reject.
+func TestTezosStorageTuningPermissiveDecode(t *testing.T) {
+	cases := map[string]struct {
+		raw          string
+		wantDisabled bool
+		wantChains   int
+		wantTimeout  int
+	}{
+		"absent block is the built-in defaults":   {"", false, 0, 0},
+		"a full block decodes":                    {`{"chains":{"mainnet":{"rpc":["https://a.example"]}},"requestTimeoutSeconds":20}`, false, 1, 20},
+		"the kill switch decodes":                 {`{"disabled":true}`, true, 0, 0},
+		"a malformed block is the defaults":       {`{"chains":`, false, 0, 0},
+		"a malformed block keeps an explicit off": {`{"disabled":true,"chains":[]}`, true, 0, 0},
+	}
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			c := &config.Config{}
+			if tc.raw != "" {
+				c.TezosStorage = json.RawMessage(tc.raw)
+			}
+			got := c.TezosStorageTuning(zaptest.NewLogger(t))
+			if got.Disabled != tc.wantDisabled || len(got.Chains) != tc.wantChains || got.RequestTimeoutSeconds != tc.wantTimeout {
+				t.Errorf("got %+v, want disabled=%v chains=%d timeout=%d", got, tc.wantDisabled, tc.wantChains, tc.wantTimeout)
+			}
+		})
+	}
+	if got := (&config.Config{TezosStorage: json.RawMessage(`{"chains":`)}).TezosStorageTuning(nil); got.Disabled {
+		t.Error("a malformed block with a nil logger must still default to enabled")
+	}
+}

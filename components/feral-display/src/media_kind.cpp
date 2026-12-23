@@ -19,7 +19,7 @@ std::string source_host(const std::string& source) {
 
 bool virtual_cache_source(const std::string& source) {
   const auto host=source_host(source);
-  for(auto suffix:{".onchfs.invalid",".web3.invalid",".ipfs.invalid",".arweave.invalid"})if(host.ends_with(suffix))return true;
+  for(auto suffix:{".onchfs.invalid",".web3.invalid",".ipfs.invalid",".arweave.invalid",".tezos-storage.invalid"})if(host.ends_with(suffix))return true;
   return false;
 }
 bool isolated_source(const std::string& source) { return source_host(source).ends_with(".onchfs.invalid"); }

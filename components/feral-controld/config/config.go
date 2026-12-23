@@ -426,6 +426,11 @@ type Config struct {
 	// salvage-not-reject rule as Web3 above.
 	Arweave json.RawMessage `json:"arweave,omitempty"`
 
+	// TezosStorage tunes how the device reads TZIP-16 `tezos-storage://`
+	// works (the mainnet nodes, the request timeout, a kill switch). Raw
+	// bytes decoded by TezosStorageTuning(), for the same reason as Web3.
+	TezosStorage json.RawMessage `json:"tezosStorage,omitempty"`
+
 	// Provisioning carries the escape-policy tuning block
 	// (docs/network-recovery-ux.md §4.1/§4.2) as RAW bytes, decoded
 	// permissively by ProvisioningTuning(). RawMessage on purpose: config.Load
@@ -829,6 +834,49 @@ func (c *Config) ArweaveTuning(logger *zap.Logger) ArweaveConfig {
 		return ArweaveConfig{Disabled: disabled}
 	}
 	return a
+}
+
+// TezosStorageConfig tunes the device's own TZIP-16 reader (feral-file#3599).
+// Every field is optional; the defaults (tezosstorage.DefaultEndpoints, a 15 s
+// request timeout) are what an unconfigured device runs.
+type TezosStorageConfig struct {
+	// Disabled turns the reader off: tezos-storage works are then left as
+	// unplayable `tezos-storage://` sources.
+	Disabled bool `json:"disabled,omitempty"`
+	// Chains overrides the nodes for a network, keyed by alias. Only
+	// "mainnet" is read; any other key is ignored. Like web3's, these nodes
+	// are trusted: a big-map value has no content address, so changing this
+	// list changes what the device will show, not only where it looks.
+	Chains map[string]TezosStorageChainConfig `json:"chains,omitempty"`
+	// RequestTimeoutSeconds bounds one RPC request; 0 is the default.
+	RequestTimeoutSeconds int `json:"requestTimeoutSeconds,omitempty"`
+}
+
+// TezosStorageChainConfig is one network's node list, in order of preference.
+type TezosStorageChainConfig struct {
+	RPC []string `json:"rpc"`
+}
+
+// TezosStorageTuning decodes the tezosStorage block by the same rule as
+// Web3Tuning: absent or malformed is the built-in defaults, and an explicit
+// "disabled": true is honored even when a sibling field does not decode.
+func (c *Config) TezosStorageTuning(logger *zap.Logger) TezosStorageConfig {
+	if len(c.TezosStorage) == 0 {
+		return TezosStorageConfig{}
+	}
+	var t TezosStorageConfig
+	if err := json.Unmarshal(c.TezosStorage, &t); err != nil {
+		var st struct {
+			Disabled bool `json:"disabled"`
+		}
+		disabled := json.Unmarshal(c.TezosStorage, &st) == nil && st.Disabled
+		if logger != nil {
+			logger.Error("tezosStorage config block malformed; using built-in defaults",
+				zap.Bool("disabled", disabled), zap.Error(err), zap.String("raw", string(c.TezosStorage)))
+		}
+		return TezosStorageConfig{Disabled: disabled}
+	}
+	return t
 }
 
 // ProvisioningTuning carries the on-device knobs for the provisioning escape

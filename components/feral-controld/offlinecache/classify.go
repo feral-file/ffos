@@ -95,6 +95,11 @@ const (
 	// its id. Derived from the scheme like the two above; the constant is
 	// only a name for tests and logs.
 	ClassArweave = MediaClass(contentpath.SchemeArweave)
+
+	// ClassTezosStorage is a device-local tezos-storage source
+	// (https://<KT1 hash>.<network>.tezos-storage.invalid/<key>). Derived from
+	// the scheme like the two above.
+	ClassTezosStorage = MediaClass(contentpath.SchemeTezosStorage)
 )
 
 // IsDeviceHeldClass reports whether a class is one the device produces itself
