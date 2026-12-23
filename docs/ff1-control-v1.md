@@ -2481,10 +2481,8 @@ device without control state on disk (fresh from the factory or just
 factory-reset onto a G3 reset target) builds no control authority otherwise (`newControlWiring`),
 so it never dials v2 and its claim QR keeps waiting for a legacy topic; once
 the legacy host is gone such a device can be neither claimed nor reached
-remotely. No workflow checks this one: the release operator confirms it in
-the secret of every environment a G3 image is built on, and that the build
-log has no `forcing del(.control)` warning (an older ffos ref strips the
-block). In production G3 is therefore the first
+remotely. The image workflow refuses a `controld.json` whose
+`control.enabled` is not `true` or that still has a `relayer` block. In production G3 is therefore the first
 control-enabled release, and §15.1's preconditions (app force-update floor,
 OTA carry step, release notes) apply to it. Before Gate B, once G3 is on a channel (human
 operator, recorded in that entry): `update_min_version=true`

@@ -338,6 +338,11 @@ if [[ -z "$overlay_line" || -z "$gate_line" ]] || (( gate_line < overlay_line ))
   printf '%s: the build must fail on an empty .relayV2.endpoint, after the controld.json overlay (feral-file#3551)\n' "$IMAGE_WORKFLOW" >&2
   exit 1
 fi
+control_gate_line="$(grep -nF ".control.enabled == true and (has(\"relayer\") | not)" "$IMAGE_WORKFLOW" | head -n1 | cut -d: -f1)"
+if [[ -z "$control_gate_line" ]] || (( control_gate_line < overlay_line )); then
+  printf '%s: the build must fail unless .control.enabled is true and .relayer is absent, after the controld.json overlay (feral-file#3551)\n' "$IMAGE_WORKFLOW" >&2
+  exit 1
+fi
 [[ -d components/feral-controld/relaywire && -d components/feral-controld/control ]] || {
   printf 'components/feral-controld lost relaywire/ or control/: the relay endpoint gate and the control marker assume both\n' >&2
   exit 1
