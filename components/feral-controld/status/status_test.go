@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+	"sync"
 	"testing"
 	"time"
 
@@ -998,5 +999,142 @@ func TestPlayerStatus_TombstoneOmittedWhenAbsent(t *testing.T) {
 	}
 	if _, present := ds["tombstone"]; present {
 		t.Fatal("tombstone should be omitted when the player did not report one")
+	}
+}
+
+type syncPlayer struct {
+	mu      sync.Mutex
+	current *PlayerStatus
+}
+
+func (p *syncPlayer) set(s *PlayerStatus) {
+	p.mu.Lock()
+	p.current = s
+	p.mu.Unlock()
+}
+
+func (p *syncPlayer) FetchPlayerStatus(context.Context) (*PlayerStatus, error) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.current == nil {
+		return nil, nil
+	}
+	copyStatus := *p.current
+	return &copyStatus, nil
+}
+
+type channelWS struct {
+	ch chan map[string]any
+}
+
+func (c *channelWS) NewConnection(http.ResponseWriter, *http.Request) (string, error) { return "", nil }
+func (c *channelWS) Send(string, any) error                                           { return nil }
+func (c *channelWS) Close()                                                           {}
+func (c *channelWS) SendAll(payload any) error {
+	if m, ok := payload.(map[string]any); ok {
+		select {
+		case c.ch <- m:
+		default:
+		}
+	}
+	return nil
+}
+
+type syncRelayer struct {
+	connected bool
+}
+
+func (r *syncRelayer) IsConnected() bool                       { return r.connected }
+func (r *syncRelayer) Connect(context.Context) error           { return nil }
+func (r *syncRelayer) RetryableConnect(context.Context) error  { return nil }
+func (r *syncRelayer) Send(context.Context, interface{}) error { return nil }
+func (r *syncRelayer) OnRelayerMessage(relayer.Handler)        {}
+func (r *syncRelayer) RemoveRelayerMessage(relayer.Handler)    {}
+func (r *syncRelayer) Close()                                  {}
+
+// TestPoller_ForceRefreshPlayerStatusNotBlockedByDDC verifies that a slow or
+// wedged ddcutil CollectStatus on the device/DDC poll loop does not delay a
+// ForceRefresh() player_status push (for example, SetPresentedHook firing
+// right after displayPlaylist's own ForceRefresh started a DDC read).
+func TestPoller_ForceRefreshPlayerStatusNotBlockedByDDC(t *testing.T) {
+	t.Parallel()
+
+	ddcEntered := make(chan context.Context, 1)
+	wsOut := make(chan map[string]any, 8)
+
+	idx0, idx1 := 0, 1
+	player := &syncPlayer{
+		current: &PlayerStatus{
+			Ok:      true,
+			Command: "displayPlaylist",
+			Index:   &idx0,
+			Runtime: &RuntimeStatus{Instance: "inst-1"},
+		},
+	}
+
+	p := NewPoller(
+		player,
+		&syncRelayer{connected: true},
+		&channelWS{ch: wsOut},
+		&fakeDeviceStatus{status: &DeviceStatusResponse{InstalledVersion: "3.2.6"}},
+		&blockingPanelDDC{ctxCh: ddcEntered},
+		wrapper.NewJSON(),
+		zap.NewNop(),
+	).(*poller)
+	p.displayConnected = func() bool { return true }
+
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() {
+		p.Start(ctx)
+		close(done)
+	}()
+
+	// Wait until the device/DDC loop is actively blocked inside CollectStatus.
+	select {
+	case <-ddcEntered:
+	case <-time.After(2 * time.Second):
+		cancel()
+		t.Fatal("DDC CollectStatus never started")
+	}
+
+	// Wait for the initial player_status (index 0).
+	waitForIndex := func(want int) {
+		t.Helper()
+		deadline := time.After(500 * time.Millisecond)
+		for {
+			select {
+			case msg := <-wsOut:
+				if msg["notification_type"] != string(relayer.NOTIFICATION_TYPE_PLAYER_STATUS) {
+					continue
+				}
+				ps, ok := msg["message"].(*PlayerStatus)
+				if ok && ps.Index != nil && *ps.Index == want {
+					return
+				}
+			case <-deadline:
+				t.Fatalf("timed out waiting for player_status with index %d while DDC was blocked", want)
+			}
+		}
+	}
+	waitForIndex(0)
+
+	// Simulate the native host presenting the newly cast work while CollectStatus
+	// is still blocked on I2C.
+	player.set(&PlayerStatus{
+		Ok:      true,
+		Command: "displayPlaylist",
+		Index:   &idx1,
+		Runtime: &RuntimeStatus{Instance: "inst-1"},
+	})
+	p.ForceRefresh()
+
+	waitForIndex(1)
+
+	cancel()
+	select {
+	case <-done:
+	case <-time.After(2 * time.Second):
+		t.Fatal("poller.Start did not exit promptly on context cancel")
 	}
 }
