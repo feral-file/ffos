@@ -407,16 +407,26 @@ list of them; other sections and documents point here.
 |---|---|---|
 | Items in one playlist | 10,000, as the player reports it (`control.limits.playlistItems`) | refused, `playlist_invalid` |
 | Playlist size as the player serializes it | 16 MiB (`control.limits.playlistBytes`) | refused, `playlist_invalid` |
+| One item as compact JSON | 64 KiB; a `data:` source over 16 KiB is not counted, the rest of its item is | the playlist is refused, `playlist_invalid` |
+| Item `source` at cast time | 16 KiB; a `data:` source is bounded by the playlist size instead | the playlist is refused, `invalid_params` |
+| Playlist `id`, `title`, `curator`, `dpVersion`, `slug`, `created`; item `id`, `title`, `slug`, `license`, `ref`, `refHash`; `metadata.title` and each artist name | 4,096 bytes each | refused, `playlist_invalid` |
+| Item `mimeType` / `display.background` | 256 / 64 bytes | refused, `playlist_invalid` |
+| `metadata.artists` | 128 entries | refused, `playlist_invalid` |
+| `display.margin` | a number up to 16,384; a CSS string of at most 96 bytes, each length up to 16,384 and each percentage up to 100 | refused, `playlist_invalid` |
+| `playlistUrl` sent with a cast | 16 KiB | refused, `playlist_invalid` |
 | Inline document before decoding (LAN hub body, relayer frame, control v1 compact form) | 4 MiB | refused |
 | Document fetched by URL, and each `dynamicQuery` response | 16 MiB | the fetch fails |
 | `dp1_call_gz` document once inflated | the smaller of the player's byte cap and 16 MiB (`control.limits.inlineBytes`) | refused |
 | Items of a `dynamicQuery` or series playlist in its first cast | 255 | the rest are left out of that cast; a later refresh is bounded by the player's caps |
 | `signatures[]` entries verified | 16 | verdict `invalid` (`too many signatures`); playback is not blocked |
 | Signature `alg` / `role` / `kid` | 32 / 32 / 256 bytes | verdict `invalid`; playback is not blocked |
-| Playback plan | 64 KiB per item, 16 MiB in all | the cast is sent without a plan |
+| Playback plan the device adds to a cast (title cards, display settings) | 64 KiB per item with its plan entry, 16 MiB in all | the cast is sent without a plan; the playlist must still be within the player's limits above |
 | Items one offline `downloadPlaylist` queues | 255 | the rest are not queued; the playlist record stays whole |
 | Source URL of an item cached for offline use (`data:` excepted) | 2,048 bytes | that item is not downloaded |
 | Sources in one offline cache status request | 1,024 | `invalid_request` |
+
+The `metadata` and `display` bounds hold wherever those blocks appear: on an
+item, in `defaults`, in `override` and in manifests.
 
 Until the connected player has reported its caps, and on firmware before
 feral-file/feral-file#3597 step 3, `control.limits` says 4,096 items and 1 MiB
