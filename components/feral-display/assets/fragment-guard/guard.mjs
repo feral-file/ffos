@@ -1,3 +1,8 @@
+import { geometry } from './geometry.mjs';
+// Experimental bounds for highp simplex noise on FF1. Retain the reference
+// path near the singularity. The geometry and fragment decisions must agree.
+const SIMPLEX_BOUND = 2.2;
+const MIN_INPUT = 0.0009765625;
 // Diagnostic WebGL 1 specialization. No page URLs, asset IDs or material names.
 export function specialize(source, simplex) {
   if (
@@ -74,7 +79,7 @@ export function specialize(source, simplex) {
         .replace(/\s*([^\w\s])\s*/g, '$1');
     const expected = tokens(simplex).replace(/\bsnoise\b/g, fn);
     if (!tokens(prefix).endsWith(expected)) return;
-    bound = '4.0';
+    bound = String(SIMPLEX_BOUND);
   }
   const at = code.indexOf(';', main.index) + 1;
   // The extra uniform is zero except during a validated draw. Keep the
@@ -82,7 +87,9 @@ export function specialize(source, simplex) {
   const early =
     '\nif(' +
     x +
-    '*ffSkipBounded>=0.015625 && ' +
+    '*ffSkipBounded>=' +
+    MIN_INPUT +
+    ' && ' +
     x +
     '<=1.0 && ' +
     den +
@@ -152,6 +159,7 @@ export function install(simplex, specialize, eligible) {
     }
   };
   proto.linkProgram = function (program) {
+    geo.reset(program);
     programs.delete(program);
     linkProgram.call(this, program);
     if (!candidates.has(this)) return;
@@ -169,10 +177,12 @@ export function install(simplex, specialize, eligible) {
       programs.set(program, loc);
       contexts.add(this);
       stats.compiled++;
+      geo.link(this, program, shaders.get(shader));
     }
   };
   // Invalidate even on redundant calls. Never infer that a setter succeeded:
   // query the actual GL state on the next draw. A null location is a miss.
+  const geo = geometry(proto, stats, SIMPLEX_BOUND, MIN_INPUT);
   const state = new WeakMap();
   for (const key of [
     'useProgram',
@@ -213,6 +223,7 @@ export function install(simplex, specialize, eligible) {
       stats.enabled++;
       this.uniform1f(loc, 1);
       try {
+        if (key === 'drawElements' && geo.filter(this, args)) return;
         return draw.apply(this, args);
       } finally {
         this.uniform1f(loc, 0);

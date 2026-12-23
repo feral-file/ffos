@@ -23,7 +23,7 @@ const rewrite = (s) => specialize(s, lib);
 test('alternative variable names, signs, functions and thresholds', () => {
   for (const f of ['sin(u)', 'cos(u)']) assert.match(rewrite(fixture(f)), /ffSkipBounded/);
   const noise = fixture('clouds(gl_FragCoord.xyz / (u*u))', lib.replace('snoise', 'clouds'));
-  assert.match(rewrite(noise), /4\.0\/rate/);
+  assert.match(rewrite(noise), /2\.2\/rate/);
   assert.equal(rewrite(noise.replace('42.0', '410.0')), undefined);
   assert.equal(rewrite(noise.replace('u*u', 'u+u')), undefined);
 });
@@ -173,4 +173,115 @@ test('check state each draw and keep other contexts unchanged', () => {
   } finally {
     delete globalThis.WebGLRenderingContext;
   }
+});
+
+import { makePlans, projectedFilter, geometry } from '../assets/fragment-guard/geometry.mjs';
+
+test('keep boundary rows, preserve index order and check projection on every draw', () => {
+  const idx = new Uint16Array([0, 1, 2, 3, 4, 5, 6, 7, 8]);
+  const uv = new Float32Array([0, 0, 0, 0, 0, 0, 0, 0.2, 0, 0.2, 0, 0.2, 0, 1, 0, 1, 0, 1]);
+  const pos = new Float32Array([
+    0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 1, 0,
+  ]);
+  const plans = makePlans(uv, idx, 1);
+  const key = plans.band(1, 0.7, 4, 2.2, 0.001);
+  const ranges = plans.get(key);
+  assert.deepEqual(ranges, [3, 6]);
+  assert.equal(plans.get(key), ranges);
+  assert.equal(plans.get(plans.band(1, 0.7, 0, 2.2, 0.001)), null);
+  plans.get(plans.band(1, 0.8, 4, 2.2, 0.001));
+  assert.equal(plans.has(key), false);
+  const identity = new Float32Array([1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1]);
+  const apply = projectedFilter(pos, idx);
+  assert.deepEqual([...apply(identity, identity, 128, 128, ranges)], [0, 1, 2, 6, 7, 8]);
+  const edge = identity.slice();
+  edge[0] = 0.0001;
+  assert.deepEqual([...apply(edge, identity, 128, 128, ranges)], [...idx]);
+  const perspective = identity.slice();
+  perspective[11] = -1;
+  assert.equal(apply(identity, perspective, 128, 128, ranges), idx);
+});
+
+test('mesh mutation, viewport, and program changes restore the original draw', () => {
+  class GL {
+    ARRAY_BUFFER = 1;
+    ELEMENT_ARRAY_BUFFER = 2;
+    TRIANGLES = 3;
+    UNSIGNED_SHORT = 4;
+    FLOAT = 5;
+    STATIC_DRAW = 6;
+    STREAM_DRAW = 7;
+    drawingBufferWidth = 128;
+    drawingBufferHeight = 128;
+    bindBuffer(t, b) {
+      if (t === 2) this.index = b;
+    }
+    bufferData() {}
+    bufferSubData() {}
+    vertexAttribPointer() {}
+    useProgram() {}
+    uniform1f() {}
+    uniformMatrix4fv() {}
+    viewport() {}
+    createBuffer() {
+      return {};
+    }
+    getUniformLocation() {
+      return {};
+    }
+    getAttachedShaders() {
+      return [
+        'uniform mat4 clip;uniform mat4 view;void main(){coord = tex;gl_Position = clip * view * vec4(pt.xyz, 1.0);}',
+      ];
+    }
+    getShaderSource(s) {
+      return s;
+    }
+    getAttribLocation(p, k) {
+      return k === 'tex' ? 1 : 0;
+    }
+    drawElements(t, count) {
+      this.drawn = count;
+    }
+  }
+  const filter = geometry(GL.prototype, {}, 2.2, 0.001);
+  const g = new GL(),
+    program = {},
+    indices = {},
+    tex = {};
+  filter.link(
+    g,
+    program,
+    'uniform float exponent; float u = pow(abs(coord.y), exponent);float v=taylorInvSqrt(gl_FragCoord.xyz)/factor;gl_FragColor = vec4(tint,u-v >= cutoff ? opacity:0.0);',
+  );
+  g.useProgram(program);
+  const id = new Float32Array([1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1]);
+  for (const n of ['clip', 'view']) g.uniformMatrix4fv(g.getUniformLocation(program, n), false, id);
+  for (const [n, value] of [
+    ['exponent', 1],
+    ['factor', 4],
+    ['cutoff', 0.7],
+  ])
+    g.uniform1f(g.getUniformLocation(program, n), value);
+  g.bindBuffer(1, {});
+  g.bufferData(1, new Float32Array([0, 0, 0, 1, 0, 0, 0, 1, 0]), 6);
+  g.vertexAttribPointer(0, 3, 5, false, 0, 0);
+  g.bindBuffer(1, tex);
+  g.bufferData(1, new Float32Array([0, 0.2, 0, 0.2, 0, 0.2]), 6);
+  g.vertexAttribPointer(1, 2, 5, false, 0, 0);
+  g.bindBuffer(2, indices);
+  g.bufferData(2, new Uint16Array([0, 1, 2]), 6);
+  const draw = () => filter.filter(g, [3, 3, 4, 0]);
+  assert.equal(draw(), true);
+  assert.equal(g.index, indices);
+  assert.equal(g.drawn, 0);
+  g.viewport(0, 0, 32, 32);
+  assert.equal(draw(), false);
+  g.viewport(0, 0, 128, 128);
+  assert.equal(draw(), true);
+  g.useProgram({});
+  assert.equal(draw(), false);
+  g.useProgram(program);
+  g.bufferSubData(1, 0, new Float32Array([1, 1]));
+  assert.equal(draw(), false);
 });
