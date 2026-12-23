@@ -120,6 +120,7 @@ exec cage -s -- /bin/bash -c "
     done
     export SDL_VIDEODRIVER=wayland
     export AMD_DEBUG=nodcc
+    export FF_NATIVE_FRAME_BUDGET=1
     exec /usr/bin/env -u DBUS_SESSION_BUS_ADDRESS /usr/lib/feral-display/feral-display \
       --state-dir=/home/feralfile/.state/player \
       --socket=/run/user/1000/ff-player/player.sock \
