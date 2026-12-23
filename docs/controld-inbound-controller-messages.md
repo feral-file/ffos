@@ -3638,6 +3638,12 @@ device only reports a source's problem while it can reach other hosts. See
 (`truncated: true` past that); `total` is the full item count. No source URL
 ever appears in a row.
 
+An item whose source the device cannot play (a scheme or spelling outside
+`contentpath.SourcePlayability`) reads `broken` / `unsupported` /
+`unsupported_scheme`. It is judged by its spelling, never dialled or stored,
+and the player passes it over, so the rest of the playlist plays. A playlist
+with no playable item is refused and the screen keeps what it shows.
+
 `{ "ok": true, "status": "empty", "items": [], "total": 0 }` when nothing is
 on screen. `{ "ok": false, "status": "error", "error": "mediaHealthUnavailable" }`
 when the feature is disabled by config or its store could not be opened.

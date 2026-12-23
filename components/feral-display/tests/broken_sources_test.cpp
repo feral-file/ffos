@@ -44,10 +44,46 @@ struct Wall {
 using Names = std::vector<std::string>;
 }
 
+// Items whose source this player cannot load are passed over and reported; the
+// rest of the list plays.
+void unsupported_sources(const std::filesystem::path& directory) {
+  const auto playlist = [](const std::vector<std::string>& sources) {
+    auto list = ff::Json::array();
+    for (const auto& source : sources) list.push_back({{"id", source}, {"source", source}, {"duration", 1}, {"contentRating", "general"}});
+    return ff::Json{{"items", list}};
+  };
+  Wall w(directory);
+  w.p->command("playback.replace", {{"playlist", playlist({"eth://a", url("b"), "file:///etc/passwd", url("d")})}});
+  check(w.selected() == url("b"), "A cast opens on the first item it can load");
+  check(w.skipped() == ff::Json({0, 2}), "Unsupported items are reported skipped");
+  check(w.p->snapshot()["playlist"]["items"].size() == 4, "Unsupported items stay in the list");
+  w.show(); w.later();
+  check(w.selected() == url("d"), "Advance passes over an unsupported item");
+  w.show(); w.later();
+  check(w.selected() == url("b"), "Repeat wraps past an unsupported item");
+  bool refused = false;
+  try { w.p->command("playback.select", {{"index", 0}}); } catch (const ff::Error& error) { refused = error.code == "invalid_params"; }
+  check(refused && w.selected() == url("b"), "An unsupported item cannot be selected");
+  w.broken({"b", "d"}); w.later();
+  check(w.selected() == url("b") || w.selected() == url("d"), "A broken work beats an unsupported one");
+  std::string code;
+  try { w.p->command("playback.replace", {{"playlist", playlist({"eth://a", "ftp://b"})}}); } catch (const ff::Error& error) { code = error.code; }
+  check(code == "unsupported_source" && w.p->snapshot()["playlist"]["items"].size() == 4,
+        "A list with nothing playable is refused and playback retained");
+  for (const auto* method : {"boot.set", "schedule.set"}) {
+    ff::Json params{{"playlist", playlist({"eth://a"})}};
+    if (std::string(method) == "schedule.set") params["atMs"] = 99999999;
+    code.clear();
+    try { w.p->command(method, params); } catch (const ff::Error& error) { code = error.code; }
+    check(code == "unsupported_source", "Nothing unplayable is saved for later");
+  }
+}
+
 int main() {
   auto directory = std::filesystem::temp_directory_path() / ("ff-broken-" + ff::uuid());
   std::filesystem::create_directory(directory);
   try {
+    unsupported_sources(directory);
     {
       Wall w(directory);
       check(w.skipped() == ff::Json::array(), "skippedIndices is always present");

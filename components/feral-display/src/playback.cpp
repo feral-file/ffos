@@ -361,7 +361,16 @@ DocumentPtr Playback::playlist_for(const std::string& digest) const {
   if (selected_ && selected_->document && digest == selected_->document->digest) return selected_->document;
   return nullptr;
 }
+// A list with nothing this player can load is refused where it is handed in,
+// so no screen, schedule or boot entry ends up holding one.
+static void require_loadable(const Json& items) {
+  require(items.empty() || std::any_of(items.begin(), items.end(), loadable_source),
+          "unsupported_source", "No item has a source this device can play; current playback retained");
+}
 bool Playback::allowed(const Json& item, const Json& s) const {
+  // Strict, unlike a broken work: an item the player cannot load is never
+  // mounted, whatever else the list holds.
+  if (!loadable_source(item)) return false;
   if (s["policy"].value("showMatureContent", false) || (s["context"] == "personal" && !s["policy"].value("strictPersonal", false))) return true;
   auto rating = item.value("contentRating", "");
   if (rating == "mature") return false;
@@ -409,8 +418,9 @@ void validate_playlist_document(const Json& playlist, bool restoring, size_t ser
     }
     if (item.contains("ffLocalSource"))
       require(addressed_source(string_field(item, "ffLocalSource", max_source_url_bytes)), "playlist_invalid", "Invalid device-local source");
-    auto source = string_field(item, "source", carried ? max_playlist_bytes : max_source_url_bytes);
-    require(source.starts_with("https://") || source.starts_with("http://") || source.starts_with("data:") || source.starts_with("ipfs://") || source.starts_with("onchfs://") || (!local_artwork_name(source).empty() && native_media(item)), "playlist_invalid", "Unsupported artwork URL scheme");
+    // Which sources play is not a fact about the document: an item this player
+    // cannot load is skipped (loadable_source), never a refusal of the rest.
+    string_field(item, "source", carried ? max_playlist_bytes : max_source_url_bytes);
     if (item.contains("contentRating")) require(item["contentRating"].is_string(), "playlist_invalid", "contentRating must be a string");
     if (item.contains("contentReasons")) {
       require(item["contentReasons"].is_array(), "playlist_invalid", "contentReasons must be an array");
@@ -565,14 +575,14 @@ int Playback::landing(int index, const Json& state, bool backward) const {
 }
 Json Playback::skipped_indices() const {
   auto skipped = Json::array();
-  if (broken_sources_.empty() || state_["playlist"].is_null()) return skipped;
+  if (state_["playlist"].is_null()) return skipped;
   const auto& items = doc(state_["playlist"])["items"];
-  if (!passes_broken(items, state_)) return skipped;
+  const bool passing = passes_broken(items, state_);
   // The slot being played is never listed: a work that turned broken on
   // screen finishes it.
   const int shown = presented_ && presented_->cast_id == cast_id_ ? presented_->index : -1;
   for (int i = 0; i < static_cast<int>(items.size()); ++i)
-    if (broken(items[i]) && i != shown && i != state_["index"]) skipped.push_back(i);
+    if (!loadable_source(items[i]) || (passing && broken(items[i]) && i != shown && i != state_["index"])) skipped.push_back(i);
   return skipped;
 }
 bool Playback::showing(int index) const {
@@ -674,6 +684,7 @@ void Playback::replace(Json& next, const Json& p) {
   if(p.contains("index")) require(p["index"].is_number_integer() && p["index"] >= 0 && p["index"] <= max_playlist_items, "invalid_params", "Invalid playlist index");
   int index = p.value("index", 0);
   require(index >= 0 && (items.empty() ? index == 0 : index < static_cast<int>(items.size())), "invalid_params", "Index out of bounds");
+  require_loadable(items);
   bool any = items.empty();
   for (const auto& item : items) any |= allowed(item, next);
   require(any, "content_blocked", "No item is allowed by the content policy; current playback retained");
@@ -871,7 +882,7 @@ void Playback::system_boot(const std::string& id){
     if (stale_index) params["index"] = 0;
     try{action=prepare_replace(next,params);}
     catch(const Error& error){
-      if(error.code!="content_blocked")throw;
+      if(error.code!="content_blocked"&&error.code!="unsupported_source")throw;
       next=state_;next["scheduleOutcome"]={{"id",uuid()},{"atMs",0},{"executedAtMs",wall_ms()},{"instance",instance_},{"generation",generation_},{"outcome","failed"},{"error",{{"code",error.code},{"message",error.what()}}}};
     }
     if (stale_index) next["boot"]["index"] = 0;
@@ -1270,6 +1281,7 @@ Json Playback::dispatch(std::string_view method, const Json& p) {
       return {{"outcome",selected_ ? "accepted" : "applied"},{"generation",generation_},{"revision",revision_},
               {"occurrence",selected_ ? Json(selected_->id) : Json(nullptr)}};
     }
+    require(loadable_source(doc(next["playlist"])["items"][index]), "invalid_params", "Selected work cannot be played on this device");
     require(allowed(doc(next["playlist"])["items"][index], next) && !held_slot_blocked(doc(next["playlist"]), index, next),
             "content_blocked", "Selected work is blocked");
     // Jumping to the work already on screen starts its slot again and leaves
@@ -1325,6 +1337,7 @@ Json Playback::dispatch(std::string_view method, const Json& p) {
     if (p.value("clear", false)) next[key] = nullptr;
     else {
       require(p.contains("playlist"), "invalid_params", "Missing playlist"); validate_cast(p["playlist"]);
+      require_loadable(doc(p["playlist"])["items"]);
       require(p.value("context","curated")=="curated"||p.value("context","curated")=="personal","invalid_params","Invalid content context");
       if (method == "schedule.set") require(p.contains("atMs") && p["atMs"].is_number_integer() && p["atMs"].get<int64_t>() > 0, "invalid_params", "Invalid schedule timestamp");
       optional_text(p,"playlistUrl",16384);
@@ -1967,7 +1980,7 @@ void Playback::tick(int64_t monotonic_ms, int64_t wall_time_ms) {
         bool applied=false;
         if(!list["items"].empty())try{replace(next,{{"playlist",list},{"context",plan["context"]},{"playlistUrl",plan["playlistUrl"]}});applied=true;}
         catch(const Error& error){
-          if(error.code!="content_blocked")throw;
+          if(error.code!="content_blocked"&&error.code!="unsupported_source")throw;
           next=state_;outcome["outcome"]="failed";outcome["error"]={{"code",error.code},{"message",error.what()}};
           // A pending projection belongs to the previous cohort. Its slots
           // expire at this boundary even when the new cohort cannot play.

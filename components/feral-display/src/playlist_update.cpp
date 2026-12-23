@@ -1,3 +1,4 @@
+#include "ff/media_kind.hpp"
 #include "ff/playback.hpp"
 #include <algorithm>
 #include <numeric>
@@ -200,6 +201,7 @@ bool Playback::apply_pending_update(std::optional<int> requested_slot){
     const auto eligible = [&](const Json& time) { return time.is_null() || time == plan["activeAt"]; };
     require(full_index >= 0 && eligible(times[full_index]), "invalid_params", "Selected work is outside the eligible cohort");
     index = static_cast<int>(std::count_if(times.begin(), times.begin() + full_index, eligible));
+    require(loadable_source(items[index]), "invalid_params", "Selected work cannot be played on this device");
     require(allowed(items[index], next), "content_blocked", "Selected work is blocked");
     any = true;
   } else {

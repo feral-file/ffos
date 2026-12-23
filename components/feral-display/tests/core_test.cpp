@@ -34,6 +34,13 @@ int main(int argc, char** argv) {
     check(!ff::native_raster({{"source","https://example.org/work.SVG?x"},{"mimeType","image/png"}}),"SVG extension stays a browser document even with a conflicting raster type");
     check(!ff::native_raster({{"source","https://example.org/opaque"},{"mimeType","image/svg+xml"}}),"SVG MIME stays a browser document");
     check(!ff::native_media({{"source","https://example.org/artwork/"}}),"Software stays a browser document");
+    // The list controld classifies sources by: the player mounts exactly what it
+    // does not call unsupported.
+    std::ifstream vectors(std::filesystem::path(argv[1]).parent_path() / "../../feral-controld/contentpath/testdata/source_playability.json");
+    const auto sources = ff::Json::parse(vectors);
+    check(!sources.empty(), "Source playability vectors are present");
+    for (const auto& item : sources)
+      check(ff::loadable_source(item) == (item["playability"] != "unsupported"), "Source playability differs from controld");
     for (const auto& fixture : fixtures["parse"]) {
       bool valid = true; try { ff::parse(fixture["wire"].get<std::string>()); } catch (const ff::Error&) { valid = false; }
       check(valid == fixture["valid"], "Shared parsing fixture failed");
