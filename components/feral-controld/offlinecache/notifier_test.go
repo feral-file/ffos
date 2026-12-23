@@ -265,8 +265,8 @@ func TestNotifier_OnItemStateChanged_DoesNotBlockOnSlowRelayerDelivery(t *testin
 // is the saturation regression test for the bounded delivery queue. The
 // queue used to hold one slot per EVENT, capped at 256, and drop whatever
 // arrived once it was full. enqueue emits one "queued" per item and
-// downloadPlaylist drives that in a tight serial loop, so a max-size DP-1
-// playlist (1024 items — the same bound defaultMaxQueueLen is derived
+// downloadPlaylist drives that in a tight serial loop, so a 1024-item
+// download (the same bound defaultMaxQueueLen is derived
 // from) overran the buffer on the "queued" burst alone, before any
 // downloading/terminal transitions, and accepted items silently lost
 // progress the wire contract promises to push. A wedged transport made it
