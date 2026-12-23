@@ -5,13 +5,18 @@
 # ID_INPUT_JOYSTICK alone is not enough to hand a node to artworks. udev sets it
 # from two stray axes, and a keyboard's "System Control" interface has them
 # (seen on an FF1 with a SKN QingLong 4.0). Require a gamepad's or joystick's
-# first button, and refuse a node that can also report ordinary keys.
+# first button, and refuse a node that can also report keyboard keys or mouse
+# buttons. Volume, mute and power keys are fine: some pads have them.
 set -u
 read -r -a words 2>/dev/null <"$1/device/capabilities/key" || exit 1
 # Hexadecimal 64-bit words, highest first.
 count=${#words[@]}
 ((count >= 5)) || exit 1
 keys=$((16#${words[count - 1]}))    # codes 0-63: letters, digits, Enter, Esc
+more=$((16#${words[count - 2]}))    # codes 64-127: keypad, arrows, F keys
 buttons=$((16#${words[count - 5]})) # codes 256-319
-# BTN_TRIGGER (0x120) is bit 32 of that word, BTN_SOUTH (0x130) bit 48.
-((keys == 0 && (buttons >> 32 & 1 || buttons >> 48 & 1)))
+# KEY_MUTE (113) to KEY_POWER (116) are bits 49-52 of the second word.
+# BTN_MOUSE (0x110-0x117) is bits 16-23 of the last, BTN_TRIGGER (0x120) bit 32,
+# BTN_SOUTH (0x130) bit 48.
+((keys == 0 && (more & ~(0xf << 49)) == 0 && (buttons >> 16 & 0xff) == 0 &&
+  (buttons >> 32 & 1 || buttons >> 48 & 1)))
