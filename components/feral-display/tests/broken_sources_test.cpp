@@ -77,6 +77,28 @@ void unsupported_sources(const std::filesystem::path& directory) {
     try { w.p->command(method, params); } catch (const ff::Error& error) { code = error.code; }
     check(code == "unsupported_source", "Nothing unplayable is saved for later");
   }
+  // A refresh that rewrites every address to an unplayable one is refused, and
+  // the work on screen stays.
+  {
+    Wall r(directory);
+    r.cast({"a", "b"});
+    const auto shown = r.show();
+    auto items = playlist({"eth://a", "ftp://b"})["items"];
+    items[0]["id"] = "a"; items[1]["id"] = "b";
+    for (const bool timed : {false, true}) {
+      ff::Json params{{"items", items}};
+      if (timed) params["activationTimes"] = {nullptr, nullptr};
+      code.clear();
+      try { r.p->command("playback.update", params); } catch (const ff::Error& error) { code = error.code; }
+      check(code == "unsupported_source" && r.selected() == "a" && r.p->desired()->id == shown,
+            "A refresh with nothing playable keeps the work on screen");
+    }
+    // A content rule still takes the work down.
+    r.p->command("policy.set", {{"version", 1}, {"showMatureContent", false}, {"strictPersonal", false}, {"blockUnratedCurated", false}});
+    items[0]["contentRating"] = "mature";
+    r.p->command("playback.update", {{"items", items}});
+    check(r.selected() != "a", "A blocked work is retired even with nothing to follow it");
+  }
 }
 
 int main() {

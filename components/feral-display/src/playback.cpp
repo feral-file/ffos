@@ -370,7 +370,9 @@ static void require_loadable(const Json& items) {
 bool Playback::allowed(const Json& item, const Json& s) const {
   // Strict, unlike a broken work: an item the player cannot load is never
   // mounted, whatever else the list holds.
-  if (!loadable_source(item)) return false;
+  return loadable_source(item) && permitted(item, s);
+}
+bool Playback::permitted(const Json& item, const Json& s) const {
   if (s["policy"].value("showMatureContent", false) || (s["context"] == "personal" && !s["policy"].value("strictPersonal", false))) return true;
   auto rating = item.value("contentRating", "");
   if (rating == "mature") return false;
@@ -1006,6 +1008,10 @@ Json Playback::dispatch(std::string_view method, const Json& p) {
       const bool restore_frame = retain_frame && (!selected_ || selected_->id != presented_->id);
       const bool retire=!retain_frame || p.value("retireBlockedCurrent",false) || items.empty() ||
                         refresh_blocks(*presented_,items,policy);
+      // As in update_playlist: a list with nothing loadable takes the current
+      // work down only when a content rule requires it.
+      if (!p.value("retireBlockedCurrent",false) && !(retain_frame && policy_blocks(*presented_,items,policy)))
+        require_loadable(items);
       const auto update_id=uuid();
       next["updateOutcome"]={{"id",update_id},{"outcome","applied"},{"contentBlocked",false}};
       refresh_boot(next, previous["playlist"], plan["playlist"], plan["context"], plan);
