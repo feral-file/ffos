@@ -72,19 +72,17 @@ var ErrItemBusy = errors.New("offline cache: item is currently downloading and c
 // the same reasoning applied here.
 var ErrQueueFull = errors.New("offline cache: download queue is full, try again later")
 
-// dp1MaxPlaylistItems is the DP-1 spec's cap on how many items a single
-// playlist may contain, and therefore the largest burst any ONE command
-// can produce: downloadPlaylist enqueues up to this many jobs, and
-// clearPlaylistCache settles up to this many items, in one shot.
+// commandBurstItems is the FF1's sizing figure for the items one command
+// can put through this package at once. It is not a DP-1 rule (DP-1 sets no
+// maximum item count) and not the playlist cap: see "FF1 limits" in
+// docs/api-design.md for both.
 //
 // Three separate bounds in this package are derived from it rather than
 // each spelling out 1024: defaultMaxQueueLen at 4x (a backlog safety
 // valve, deliberately sized for several bursts), MaxStatusSources and
-// notifyQueueCapacity at 1x (each absorbing exactly one burst). All three
-// exist because of a per-playlist burst, so a future spec change must move
-// them together; naming the shared origin is what makes that lockstep
-// visible instead of leaving it to prose.
-const dp1MaxPlaylistItems = 1024
+// notifyQueueCapacity at 1x. Naming the shared origin makes them move
+// together.
+const commandBurstItems = 1024
 
 // defaultMaxQueueLen bounds jobQueue's length (see ErrQueueFull's doc).
 // Not currently exposed via config: unlike maxDiskBytes (a real
@@ -120,7 +118,7 @@ const dp1MaxPlaylistItems = 1024
 // itself as the verbatim DP-1 item and a silently-hollowed copy would be
 // the worse trade. But size the next bound against the manifest, not
 // against the id-and-URL item this comment was originally written for.
-const defaultMaxQueueLen = 4 * dp1MaxPlaylistItems
+const defaultMaxQueueLen = 4 * commandBurstItems
 
 // ErrClearedDuringDownload is returned by DownloadItem when a
 // ClearItem/ClearPlaylist for the same item landed between the epoch
@@ -271,11 +269,10 @@ const maxReasonBytes = 512
 // (nextCursor) rather than into a multi-hundred-MB response.
 const MaxStatusItems = 1000
 
-// MaxStatusSources bounds StatusRequest.Sources. No legitimate caller
-// needs to ask about more identifiers than a single playlist can hold,
-// while an unbounded list would let a single 4 MiB hub body
+// MaxStatusSources bounds StatusRequest.Sources. It is an FF1 limit
+// ("FF1 limits", docs/api-design.md): an unbounded list would let a single 4 MiB hub body
 // (hub.MAX_REQUEST_BODY_BYTES) drive ~100k store reads.
-const MaxStatusSources = dp1MaxPlaylistItems
+const MaxStatusSources = commandBurstItems
 
 // StatusRequest is the input to Service.Status.
 //

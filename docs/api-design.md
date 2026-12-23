@@ -396,6 +396,44 @@ follow the separate explicit gates above and in the migration plan.
 
 ---
 
+## FF1 limits
+
+These are limits of the FF1, set by this firmware. **None is a DP-1 rule.**
+DP-1 sets no maximum playlist size, item count or signature count, so a
+conforming document can still be larger than an FF1 takes. This is the one
+list of them; other sections and documents point here.
+
+| What | FF1 limit | Past it |
+|---|---|---|
+| Items in one playlist | 10,000, as the player reports it (`control.limits.playlistItems`) | refused, `playlist_invalid` |
+| Playlist size as the player serializes it | 16 MiB (`control.limits.playlistBytes`) | refused, `playlist_invalid` |
+| One item as compact JSON | 64 KiB; a `data:` source over 16 KiB is not counted, the rest of its item is | the playlist is refused, `playlist_invalid` |
+| Item `source` at cast time | 16 KiB; a `data:` source is bounded by the playlist size instead | the playlist is refused, `invalid_params` |
+| Playlist `id`, `title`, `curator`, `dpVersion`, `slug`, `created`; item `id`, `title`, `slug`, `license`, `ref`, `refHash`; `metadata.title` and each artist name | 4,096 bytes each | refused, `playlist_invalid` |
+| Item `mimeType` / `display.background` | 256 / 64 bytes | refused, `playlist_invalid` |
+| `metadata.artists` | 128 entries | refused, `playlist_invalid` |
+| `display.margin` | a number up to 16,384; a CSS string of at most 96 bytes, each length up to 16,384 and each percentage up to 100 | refused, `playlist_invalid` |
+| `playlistUrl` sent with a cast | 16 KiB | refused, `playlist_invalid` |
+| Inline document before decoding (LAN hub body, relayer frame, control v1 compact form) | 4 MiB | refused |
+| Document fetched by URL, and each `dynamicQuery` response | 16 MiB | the fetch fails |
+| `dp1_call_gz` document once inflated | the smaller of the player's byte cap and 16 MiB (`control.limits.inlineBytes`) | refused |
+| Items of a `dynamicQuery` or series playlist in its first cast | 255 | the rest are left out of that cast; a later refresh is bounded by the player's caps |
+| `signatures[]` entries verified | 16 | verdict `invalid` (`too many signatures`); playback is not blocked |
+| Signature `alg` / `role` / `kid` | 32 / 32 / 256 bytes | verdict `invalid`; playback is not blocked |
+| Playback plan the device adds to a cast (title cards, display settings) | 64 KiB per item with its plan entry, 16 MiB in all | the cast is sent without a plan; the playlist must still be within the player's limits above |
+| Items one offline `downloadPlaylist` queues | 255 | the rest are not queued; the playlist record stays whole |
+| Source URL of an item cached for offline use (`data:` excepted) | 2,048 bytes | that item is not downloaded |
+| Sources in one offline cache status request | 1,024 | `invalid_request` |
+
+The `metadata` and `display` bounds hold wherever those blocks appear: on an
+item, in `defaults`, in `override` and in manifests.
+
+Until the connected player has reported its caps, and on firmware before
+feral-file/feral-file#3597 step 3, `control.limits` says 4,096 items and 1 MiB
+(see [`ff1-control-v1.md`](ff1-control-v1.md) §11).
+
+---
+
 ## Error Payload Conventions
 
 ### Content policy commands
@@ -475,7 +513,7 @@ Use `dbus.NewError(message, []interface{}{})` for all D-Bus method errors. The f
 
 `feral-controld` plays only a playlist document that conforms to the DP-1 schema (core with the playlists and content-rating extensions); `dp1.CheckPlayable` is the one gate, run on bytes as received or as stored, on every path that plays a document (inline `dp1_call`, fetched `playlistUrl`, replay and series re-display, offline cached copy, persisted inline `displayAt` source). A refusal is `playlistInvalid` with JSON pointers only. Signatures are not judged by this gate, and the typed decode treats a wrong-typed `signature`/`signatures` as absent. A document that repeats a member name in any object is refused before the schema runs. `items` may be empty only beside `dynamicQuery`, as the schema says; the legacy `dynamicQueries` does not allow it (inline documents aside, below). Items controld takes from elsewhere (catalog series editions, legacy indexer tokens) are judged one by one and a failing one is dropped. Documents controld reads back from the player's status are not re-judged: they were judged on entry. A new path that decodes a playlist to play it must call the gate.
 
-**Compressed inline documents (feral-file/feral-file#3597).** A sealed request may carry an inline document as `dp1_call_gz` (base64 of its gzip) instead of `dp1_call`; the device advertises this as `control.features: ["dp1_call_gz"]` (and in the display-grant status reply). Rules a change must keep: resolve it in ONE place (`commandrouter/inline_gz.go`, run from `Process` after `control.Permits` and before any `dp1_call` reader), rewriting both the decoded map and the verbatim `RawArguments` token so every downstream gate sees the exact document bytes; never accept it on plaintext; keep the inflated cap (`dp1.MaxInflatedInlineBytes`, 2.25 MiB) at today's effective sealed plaintext size until status stops carrying the full item list; a new optional request form is advertised in `control.features`, never by changing the strict `profile` or the envelope. Wire contract: [`ff1-control-v1.md`](ff1-control-v1.md) §10.
+**Compressed inline documents (feral-file/feral-file#3597).** A sealed request may carry an inline document as `dp1_call_gz` (base64 of its gzip) instead of `dp1_call`; the device advertises this as `control.features: ["dp1_call_gz"]` (and in the display-grant status reply). Rules a change must keep: resolve it in ONE place (`commandrouter/inline_gz.go`, run from `Process` after `control.Permits` and before any `dp1_call` reader), rewriting both the decoded map and the verbatim `RawArguments` token so every downstream gate sees the exact document bytes; never accept it on plaintext; inflate no further than the connected player takes, and never past `dp1.MaxInflatedInlineBytes` (see "FF1 limits"); a new optional request form is advertised in `control.features`, never by changing the strict `profile` or the envelope. Wire contract: [`ff1-control-v1.md`](ff1-control-v1.md) §10.
 
 **Temporary ff-app exemption.** Inline documents — a controller's `dp1_call` (display and offline download), and what controld rebuilds or keeps from one (replay, series re-display, persisted inline `displayAt` source) — go through `dp1.CheckInlineCast`, which also accepts a playlist or item `id` that is not a UUID, a `created` with no timezone offset, a playlist `title` over 200 characters, and an empty `items` beside the legacy `dynamicQueries`. Released ff-app builds send these. Documents fetched by URL, and offline cached copies of them, get none of it. Remove it (`components/feral-controld/dp1/inline_exemption.go`, and these sentences in this file, `controld-inbound-controller-messages.md` and the component `AGENTS.md`) once ff-app's wire converter is fixed, shipped, and made the app's `required_version`.
 
@@ -487,7 +525,7 @@ An offline record of a playlist without `id` (optional in DP-1) is filed under `
 
 The native playback plan can carry `original`, containing the admitted DP-1 ID, SHA-256 of the exact document bytes before hydration, and verification status. The digest identifies that input independently of the signature verifier's canonical form. Disabled verification and separately authenticated capsules use `unchecked`. Public cached-copy replies still omit the verdict. Static downloads can preserve the signed document, while dynamic and older records can contain rewritten items. Only cached bytes that pass verification can restore native provenance. Otherwise the plan omits `original`.
 
-Bounds: every ingress caps the document before decoding, but not at one figure — the inline paths at 4 MiB (the hub's request body, the relayer's websocket frame `relayer.MAX_MESSAGE_BYTES`, the control v1 compact form) and a URL fetch at 16 MiB (`dp1.MaxPlaylistBodyBytes`), so the Feral File series published between 4.9 and 8.9 MiB compact (up to ~11.9 MiB as served, formatting included) are displayable by URL (feral-file/feral-file#3597) without widening the hub's open door; the verifier carries its own cap at the LARGEST of them (`sigverify.MaxDocumentBytes`), which must never sit below an ingress, because an over-cap document is reported `invalid` rather than left unjudged; verification stops at 16 `signatures[]` entries (counted by streaming the array and halting at the 17th, so the cap costs no per-entry allocation), and signer fields (`alg`/`role`/`kid`) past 32/32/256 bytes are blanked and reported as malformed before any cryptography runs (in-bounds siblings are reported as `unverified`) — so the unauthenticated hub cannot buy unbounded cryptography or megabytes of log with one display request. Per-entry cost is no longer document-sized: dp1-go canonicalizes the document once per call and each entry is then one check over the resulting 32 bytes, which is what makes the 16 MiB URL bound affordable at all. The verdict is cryptographic only: it does not establish that the signer is one the device trusts. Trust anchoring is a later, separate layer; the reported `kid`s are its input.
+Bounds: the figures are under "FF1 limits". Every ingress caps the document before decoding, but not at one figure: a URL fetch admits more than the inline paths, so the Feral File series published between 4.9 and 8.9 MiB compact (up to ~11.9 MiB as served, formatting included) are displayable by URL (feral-file/feral-file#3597) without widening the hub's open door. The verifier carries its own cap at the LARGEST of them (`sigverify.MaxDocumentBytes`), which must never sit below an ingress, because an over-cap document is reported `invalid` rather than left unjudged. The signature count is checked by streaming the array and halting one past the cap, so it costs no per-entry allocation; an entry with an oversized signer field is blanked and reported as malformed before any cryptography runs (in-bounds siblings are reported as `unverified`), so the unauthenticated hub cannot buy unbounded cryptography or megabytes of log with one display request. Per-entry cost is no longer document-sized: dp1-go canonicalizes the document once per call and each entry is then one check over the resulting 32 bytes, which is what makes the larger URL bound affordable at all. The verdict is cryptographic only: it does not establish that the signer is one the device trusts. Trust anchoring is a later, separate layer; the reported `kid`s are its input.
 
 **Supported algorithms.** dp1-go registers exactly two verifiers at package init, `ed25519` and `eip191` (did:pkh), and the production feed already carries an `eip191` signature. Stated without a version on purpose: the pinned version is `go.mod`'s to say, and a number repeated here goes stale on the next bump while the supported set is what this paragraph is about. Any other `alg` (for example `ecdsa-p256`) verifies as `unsupported alg` → `invalid`; until the library supports it, the `signatureVerification.disabled` config flag is the remedy if such documents appear.
 

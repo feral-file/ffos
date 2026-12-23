@@ -634,17 +634,11 @@ of `&`/`<`/`>` can inflate a valid document past the verifier bound)
 and never the typed struct (which drops fields the signer covered). The offline
 cached-copy fallback carries NO verdict — the stored body is a typed,
 hydrated re-marshal, not the signed bytes — so a display request served from it omits
-the fields below. Bounds, all aimed at untrusted ingress, and no longer one figure: the inline
-paths refuse a document larger than 4 MiB before decoding (hub body limit,
-relayer frame limit, control v1 compact-form limit) while a URL fetch refuses
-one larger than 16 MiB, which is also the verifier's own cap. The URL path is
-allowed the larger document on purpose — the Feral File series published
-between 4.9 and 8.9 MiB compact (up to ~11.9 MiB as served, formatting included) are displayed that way (feral-file/feral-file#3597),
-and a URL fetch runs behind the command gate's heavy budget (at most 4
-concurrent) rather than at the hub's open door (64). At most 16 `signatures[]` entries are verified and a document
-with more is `invalid` (`too many signatures`) without any cryptography
-running; an entry whose `alg`, `role`, or `kid` exceeds 32/32/256 bytes makes the
-document `invalid` before any cryptography runs: that entry is reported as
+the fields below. Document size and signature limits are the FF1's, not DP-1's:
+see [`api-design.md`](api-design.md), "FF1 limits". A document with too many
+`signatures[]` entries is `invalid` (`too many signatures`) without any
+cryptography running; an entry whose `alg`, `role`, or `kid` is too long makes
+the document `invalid` before any cryptography runs: that entry is reported as
 `malformed signature` with the oversized field blanked, and its in-bounds
 siblings as `unverified`. The outcome is one of three `signatureStatus` values:
 `valid`
@@ -844,7 +838,8 @@ tier check and before any reader (`commandrouter/inline_gz.go`), into the
 same `dp1_call` the caller could have sent: the schema gate, the signature
 verdict and the arguments forwarded to the player are identical, and the
 player never sees `dp1_call_gz`. The inflated document is capped at
-2,359,296 bytes (`dp1.MaxInflatedInlineBytes`). Wire rules and the sender's
+`control.limits.inlineBytes` (see [`api-design.md`](api-design.md), "FF1
+limits"). Wire rules and the sender's
 downgrade are in [`ff1-control-v1.md`](ff1-control-v1.md) §10. The same
 applies to `downloadPlaylist` and `downloadPlaylistItem`.
 
@@ -3144,7 +3139,7 @@ to local hub WebSocket clients.
 Delivery is best-effort on both transports, and **neither one runs on the
 goroutine that produced the notification**. Both are enqueued
 (non-blocking) onto one bounded background queue (`notifyQueueCapacity`,
-1024 entries in `notifier.go` — the DP-1 per-playlist item cap), drained
+1024 entries in `notifier.go`, an FF1 limit), drained
 one notification at a time by a dedicated worker that performs the relayer
 send and then the hub-WS send for each.
 
@@ -3160,16 +3155,16 @@ never arrive after `ready` for the same item — intermediate states are
 simply skipped.
 
 This is what keeps the bound safe: the queue's capacity counts in-flight
-*items*, which a single command's playlist size bounds, rather than
-*transitions*, which nothing bounds. A max-size playlist emits 1024 `queued` notifications from
+*items* rather than *transitions*, which nothing bounds. A download of 1024
+items emits 1024 `queued` notifications from
 command admission alone, before any `downloading`/terminal transitions —
 with one slot per transition, those overran the buffer and accepted items
 silently lost progress.
 
-The capacity is one max-size playlist, which is the largest burst a single
-command can produce — not a guarantee that drops cannot happen. Several
-back-to-back `downloadPlaylist` calls (the rate limiter admits a burst of
-3), or a disk-budget eviction sweep (bounded by the device's record count,
+One `downloadPlaylist` queues at most 255 items, so it fits on its own. The
+capacity is not a guarantee that drops cannot happen: several back-to-back
+`downloadPlaylist` calls, a `clearPlaylistCache` of a longer playlist record,
+or a disk-budget eviction sweep (bounded by the device's record count,
 not by any playlist size), can exceed it in aggregate. That is what the
 reconciliation advice below is for.
 
@@ -3196,7 +3191,7 @@ Per transport, at delivery time:
 
 Two situations drop a notification outright, logged as a warning each
 time: the queue is full (more than 1024 *distinct items* are pending
-delivery at once — more than a whole max-size playlist; an update to an
+delivery at once; an update to an
 already-pending item is coalesced into its existing slot and so is never
 dropped for lack of room), or the notification was still queued when the
 daemon began shutting down
