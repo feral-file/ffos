@@ -22,6 +22,7 @@ import (
 	dp1playlist "github.com/display-protocol/dp1-go/playlist"
 	"go.uber.org/zap"
 
+	"github.com/feral-file/ffos-user/components/feral-controld/arweave"
 	"github.com/feral-file/ffos-user/components/feral-controld/contentpath"
 	"github.com/feral-file/ffos-user/components/feral-controld/onchfs"
 	"github.com/feral-file/ffos-user/components/feral-controld/web3"
@@ -210,15 +211,21 @@ type Web3CallResolver interface {
 
 // DeviceLocalMaterializer writes device-local works into the store. Safe for
 // concurrent use.
+// ArweaveTxResolver reads and verifies one Arweave layer-1 transaction.
+type ArweaveTxResolver interface {
+	Resolve(ctx context.Context, req arweave.Request) (*arweave.Work, error)
+}
+
 type DeviceLocalMaterializer struct {
 	store Store
 	// onchfs and web3 are the per-scheme resolvers. Either may be nil: a
 	// scheme with no resolver leaves its works unplayable, exactly as the
 	// whole feature being off does, and never fails another scheme's read.
-	onchfs OnchfsTreeResolver
-	web3   Web3CallResolver
-	logger *zap.Logger
-	now    func() time.Time
+	onchfs  OnchfsTreeResolver
+	web3    Web3CallResolver
+	arweave ArweaveTxResolver
+	logger  *zap.Logger
+	now     func() time.Time
 	// base is the daemon's lifetime: a job outlives the display request that started
 	// it and ends with the daemon.
 	base context.Context
@@ -354,8 +361,9 @@ type DeviceLocalMaterializerConfig struct {
 	Store Store
 	// Onchfs reads onchfs trees; Web3 reads contract calls. A nil resolver
 	// leaves that scheme's works unplayable.
-	Onchfs OnchfsTreeResolver
-	Web3   Web3CallResolver
+	Onchfs  OnchfsTreeResolver
+	Web3    Web3CallResolver
+	Arweave ArweaveTxResolver
 	// IPFS reads works by content address into StagingDir, which is emptied
 	// when the materializer is built and must be on the store's volume.
 	IPFS       IPFSReader
@@ -386,7 +394,7 @@ type DeviceLocalMaterializerConfig struct {
 // NewDeviceLocalMaterializer returns a materializer over cfg.Store.
 func NewDeviceLocalMaterializer(cfg DeviceLocalMaterializerConfig) *DeviceLocalMaterializer {
 	m := &DeviceLocalMaterializer{
-		store: cfg.Store, onchfs: cfg.Onchfs, web3: cfg.Web3, logger: cfg.Logger, base: cfg.Base,
+		store: cfg.Store, onchfs: cfg.Onchfs, web3: cfg.Web3, arweave: cfg.Arweave, logger: cfg.Logger, base: cfg.Base,
 		standalone: cfg.Standalone, maxBytes: cfg.MaxBytes, onReady: cfg.OnReady, now: cfg.Now,
 		inflight: map[string]*deviceLocalJob{},
 		evict:    cfg.Evict, fence: cfg.Fence,
@@ -738,6 +746,20 @@ func (m *DeviceLocalMaterializer) resources(ctx context.Context, source string, 
 		return resources, blobs, done, err
 	case contentpath.SchemeIPFS:
 		return m.ipfsWork(ctx, source)
+	case contentpath.SchemeArweave:
+		a, ok := contentpath.ParseArweaveSourceURL(source)
+		if !ok {
+			return nil, nil, done, fmt.Errorf("arweave: not a device-local arweave source")
+		}
+		if m.arweave == nil {
+			return nil, nil, done, fmt.Errorf("%w: arweave", errNoResolver)
+		}
+		work, err := m.arweave.Resolve(ctx, arweave.Request{TxID: a.TxID})
+		if err != nil {
+			return nil, nil, done, err
+		}
+		resources, blobs, err = arweaveResources(a, source, work, freshUntil)
+		return resources, blobs, done, err
 	}
 	return nil, nil, done, fmt.Errorf("device-local: %s is not a device-local source", truncateSourceForLog(source))
 }
