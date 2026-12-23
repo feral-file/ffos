@@ -363,6 +363,12 @@ jobs:
             echo "::error::controld.json: .relayV2.endpoint is empty; set it in FERAL_CONTROLD_CONFIG_JSON"
             exit 1
           fi
+          # Every image starts the control protocol and names no legacy relayer
+          # (docs/ff1-control-v1.md sections 8.1 and 15.4).
+          if ! jq -e '.control.enabled == true and (has("relayer") | not)' "$controld_json" >/dev/null; then
+            echo "::error::controld.json: .control.enabled must be true and .relayer absent; fix FERAL_CONTROLD_CONFIG_JSON"
+            exit 1
+          fi
           # end feral-file#3551 control gate
           write_json "/build/archiso-ff1/airootfs/home/feralfile/.config/sys-monitord.json" "$FERAL_SYS_MONITORD_CONFIG_JSON" '.sentry.release = $version'
           write_json "/build/archiso-ff1/airootfs/home/feralfile/.config/watchdog.json" "$FERAL_WATCHDOG_CONFIG_JSON" '.sentry.release = $version | del(.cdp)'
