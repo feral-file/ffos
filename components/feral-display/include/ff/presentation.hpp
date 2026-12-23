@@ -5,6 +5,7 @@
 #include "ff/display.hpp"
 #include "ff/surface.hpp"
 #include "ff/frame_clock.hpp"
+#include "ff/frame_budget.hpp"
 #include "ff/presentation_feedback.hpp"
 #include "ff/frame_layout.hpp"
 #include <SDL.h>
@@ -81,6 +82,13 @@ class Presentation {
   SDL_GLContext context_ = nullptr;
   int width_ = 0, height_ = 0;
   bool diagnostic_cpu_;
+  StagePlan plan_;
+  DemandWindow demand_;
+  int budget_fd_=-1;
+  bool eligible_=false;
+  GLuint passthrough_=0;
+  GLint opacity_=-1;
+  uint64_t fast_=0;
   GLuint program_ = 0, ui_ = 0, pointer_texture_ = 0;
   std::string ui_key_;
   std::string drawing_occurrence_, card_cast_;
