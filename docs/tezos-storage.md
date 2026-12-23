@@ -277,10 +277,16 @@ onchfs.
 
 ## 7. Release rail
 
-`components/**` only, so a **package-rail** release (`feral-service-update.sh`),
-unlike the startup rework. Nothing under `users/**` changes: the scheme adds no
-unit, script or port (the materializer's loopback server is already there for
-the two existing schemes).
+`components/**` only, but everything on a device arrives in a full image built
+by this repository (`AGENTS.md`, "Release guardrail: one shipping path"): there
+is no package-only release, and the frozen package repo is never written to. So
+the feature ships by an image build that carries the matching `feral-controld`
+and `feral-display` packages together (the display needs the
+`.tezos-storage.invalid` suffix as much as controld needs the scheme). Nothing
+under `users/**` changes: the scheme adds no unit, script or port (the
+materializer's loopback server is already there for the two existing schemes).
+The image dispatch is the release operator's step, with its `RELEASES.md` entry
+written then.
 
 ## 8. Tests the implementation starts from
 
