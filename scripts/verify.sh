@@ -624,6 +624,10 @@ grep -q 'PROGRAM=="/usr/local/bin/ff1-is-gamepad %S%p", GROUP="gamepad"$' "$AIRO
   printf '71-ff1-gamepad.rules must check a node with ff1-is-gamepad before granting it\n' >&2
   exit 1
 }
+grep -qx 'SUBSYSTEM=="input", KERNEL=="js\*", MODE="0660"' "$AIROOTFS/etc/udev/rules.d/71-ff1-gamepad.rules" || {
+  printf '71-ff1-gamepad.rules must close js nodes, which udev lets everyone read\n' >&2
+  exit 1
+}
 for pkg in ddcutil i2c-tools; do
   grep -q "^$pkg$" archiso-ff1/packages.x86_64 || {
     printf 'packages.x86_64 must list %s (group i2c and the /dev/i2c-* udev rule come from i2c-tools)\n' "$pkg" >&2

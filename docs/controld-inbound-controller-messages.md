@@ -967,7 +967,7 @@ Read or change what artworks may use on this FF1 (feral-file/ffos#303). Send
 either in a signed `ff1Envelope` as an enrolled Owner. The player stores and
 enforces the grants for every artwork (`global-policy.json`); a playlist or an
 artwork cannot set them. Only `gamepad` is exposed: whether web works can read
-gamepads. It is off by default.
+gamepads. It is off by default. Nintendo Switch controllers are not supported.
 
 `getArtworkPermissions` takes `{}`:
 

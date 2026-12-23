@@ -74,6 +74,7 @@ recorded, so both must come from the same source tree.
     with `setArtworkPermissions {"gamepad": true}`; no app has the switch yet. A
     pad that connects or wakes up does not reload the work. The image has no way
     to pair a Bluetooth pad yet, so this is for USB pads and receivers.
+    Nintendo Switch controllers are not supported.
 - **Contents, underneath.** `feralfile` is no longer in group `input`: cage gets
   its devices from seatd, and nothing else may open the keyboard (#303). The
   device calls neither loopback nor the LAN for a

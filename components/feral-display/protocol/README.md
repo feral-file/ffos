@@ -585,7 +585,7 @@ command reaches the others.
 | geolocation | false | Controls browser permission to request a position. |
 | camera, microphone | false | Controls browser capture permission. A grant still requires an available capture device inside the sandbox. |
 | notifications | false | Controls browser notification permission. Delivery depends on platform support. |
-| gamepad | false | Web works read connected gamepads through the Gamepad API, and see pads that connect, sleep or wake while they run without reloading. The snapshot always reports it; the file names it only when it is `true`, because players before this grant discard a file with a field they do not know. |
+| gamepad | false | Web works read connected gamepads through the Gamepad API, and see pads that connect, sleep or wake while they run without reloading. The snapshot always reports it; the file names it only when it is `true`, because players before this grant discard a file with a field they do not know. Nintendo Switch Pro controllers and Joy-Cons do not appear: Chromium reads them through hidraw, which the sandbox does not have. |
 
 With `gamepad` on, the browser sandbox sees `/dev/input`, `/sys/class/input` and
 udev's records, and a relay outside it repeats udev's gamepad events into its
