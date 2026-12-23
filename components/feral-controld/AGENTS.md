@@ -50,13 +50,6 @@ It is responsible for:
 
 This component is the highest-risk Go daemon for accidental architectural sprawl. Keep responsibilities explicit and resist adding hidden cross-package coupling. Keep the setup domain (`softap`, `portal`, `provisioning`, `wifictl`, `otagate`, `setupui`) and the runtime domain (`relayer`, `commandrouter`, `devicectl`, `playercontrol`, `hub`) as legible sub-packages.
 
-## Language and style
-- Language: Go
-- Follow standard Go readability guidance, especially Effective Go and Go Code Review Comments.
-- Favor small interfaces owned by the consumer package.
-- Prefer explicit orchestration over reflection-heavy or generic abstractions.
-- Add comments when control flow or state mutation carries operational knowledge that future edits could break.
-
 ## Native host
 
 The ordinary kiosk is the native host (`feral-display`). Every request
@@ -174,25 +167,9 @@ original identity across hydration and refresh. See
 - `offlinecache`'s classify deadlines are **two nested bounds doing different jobs**, and collapsing them back into one re-introduces a shipped bug: `classifyItemTimeout` (per item) decides an individual item's fate, while `classifyPhaseCeiling` (per call) only guarantees the command answers before the hub's 30s write deadline. A single shared phase budget meant a merely LARGE healthy playlist blew it and silently dropped whichever items were still in flight — a real 163-item playlist queued 133 and lost 30, with no retry. `classifyConcurrency` (16) is the lever that keeps healthy playlists clear of the ceiling and was measured on-device (8 slots: 9.9s, 16: 3.8s, 32: 5.3s — past 16 the uplink is the limit); retuning it without re-measuring is the hazard.
 - `offlinecache`'s `Resource.contentType` is the origin's **declared** `Content-Type` and must never be re-populated from CDP's `response.mimeType`, which is Chromium's post-sniff verdict. Sniffing turns "the server declared nothing" into a concrete claim, and replay asserting that claim is strictly worse than asserting nothing: Chromium's standards-mode CSS loader tolerates an absent `Content-Type` but rejects a non-CSS one, so a headerless stylesheet replayed as the sniffed `text/plain` parses to zero rules — shipped as a `<model-viewer>` artwork collapsing to its intrinsic 300x150 box on a 4K screen, offline only. The sniffed value lives in the separate `sniffedContentType`, read through `Resource.ProbeContentType` (today by `nativeReplayRecordReady`'s media-type check; formerly by the deleted replayer's HEAD answer); widening that to any path carrying bytes re-opens the bug. See `Resource.ContentType` in `offlinecache/types.go`.
 - `offlinecache`'s admission gate (`resourceGate`) and headless resource cap (`headlessLimits`) are one coupled system, not two independent knobs, and `OptionsFromConfig`'s `finalizeOptions` is where that coupling is applied on every exit path: the software memory threshold is derived from `memoryMaxBytes` against this device's actual RAM (a static percentage is only safe at one RAM size — see `AdmissionPolicy.SoftwareReserveBytes`), `cpuQuotaPercent` is clamped to what `allowedCpus` can deliver (a quota above `100 x len(allowedCpus)` silently stops limiting anything), and the gate's temperature berth below `WatchdogCriticalCPUTempC` is sized to cover the heat a capture bounded by those limits can add. Widening the quota/cpuset or changing either default without revisiting the other side is the amendment hazard; `WatchdogCriticalCPUTempC`/`WatchdogCriticalMemoryPercent` also mirror `feral-watchdog` constants by hand across a module boundary and must be re-synced if that daemon retunes.
-- `downloadPlaylistItem`'s `displayed` selector (`commandrouter/offlinecache_displayed.go`, feral-file#3633) must stay **persistence-free on its own**: a URL cast is re-issued through `handleDownloadPlaylistItem` as `{playlistUrl, source}`, and an inline or dynamic cast queues the item with **no playlist record**. Do not "complete" it by saving a record built from player status or from `resolveDisplayedPlaylist`. The status list is already narrowed and filtered, and `resolveDisplayedPlaylist` expands series destructively with no segments, so either would replace a fuller record (or its series sidecar) with the same id, orphan members that `clearPlaylistCache` can then never reach, and undo the #455/#453 narrowing. A check-then-save also races `DownloadPlaylist` (plan review, 2026-11-24).
+- `downloadPlaylistItem`'s `displayed` selector (`commandrouter/offlinecache_displayed.go`, feral-file#3633) must stay **persistence-free on its own**: a URL cast is re-issued through `handleDownloadPlaylistItem` as `{playlistUrl, source}`, and an inline or dynamic cast queues the item with **no playlist record**. Do not "complete" it by saving a record built from player status or from `resolveDisplayedPlaylist`. The status list is already narrowed and filtered, and `resolveDisplayedPlaylist` expands series destructively with no segments, so either would replace a fuller record (or its series sidecar) with the same id, orphan members that `clearPlaylistCache` can then never reach, and undo the #455/#453 narrowing. A check-then-save also races `DownloadPlaylist`.
 
 ## Verification for touched work
 - Format changed Go files with `gofmt -s -w <changed-go-files>`.
-- Run `go test ./...` in `components/feral-controld`.
-- Run `go vet ./...` in `components/feral-controld`.
-- Run changed-diff linting with `golangci-lint run --new-from-rev=HEAD~1 ./...` in `components/feral-controld`.
+- Run `go test ./...`, `go vet ./...`, and `golangci-lint run --new-from-rev=HEAD~1 ./...` in `components/feral-controld`.
 - For portal template/copy/stylesheet changes, eyeball the rendered pages via `go run ./cmd/portal-demo` (stubbed seams, every page reachable; see the command's doc comment) — from a phone on the same LAN if the change affects mobile layout.
-
-## Definition of done
-A task in this component is done only when:
-1. touched command, mediator, state, or integration paths still have clear ownership
-2. tests and vet pass for this module, or blockers are documented
-3. comments capture any non-obvious invariants, retries, state transitions, or trade-offs
-4. startup and shutdown behavior remain coherent
-5. any affected agent docs stay accurate
-
-## Review flow
-1. Prepare a short handoff covering the user-visible or system-visible behavior change, files changed, and checks run.
-2. Call out any orchestration trade-offs, especially around connectivity, relayer, D-Bus, or persistence.
-3. Run one fresh-context completion review using `prompts/code-review.md`.
-4. The verdict is observability, not a gate (repository `AGENTS.md`, "Shared review contract"): the human change owner decides what to do with each material finding.
