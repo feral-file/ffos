@@ -1,4 +1,5 @@
 #include <sys/stat.h>
+#include <unistd.h>
 
 #include <algorithm>
 #include <csignal>
@@ -88,6 +89,9 @@ extern "C" int ff_host(int argc, char** argv) {
     // Presentation guards the record. The socket is only served by this loop
     // and SwapControl, both of which end before presentation is destroyed.
     protocol.set_presentation_layout([&presentation] { return presentation.layout(); });
+    ff::ArtworkMemoryMonitor memory_monitor(getpid(),
+        std::filesystem::path(resources).parent_path() / "artwork-memory.json",
+        std::filesystem::path(state_path) / "artwork-memory.json");
     std::map<std::string, std::unique_ptr<ff::PublicBrowser>> clients;
     // Works that WebGL showed cannot read hardware-decoded video on this GPU.
     ff::SoftwareVideoWorks software_video(state_path + "/software-video-decode.json");
@@ -342,6 +346,7 @@ extern "C" int ff_host(int argc, char** argv) {
                     cache_mode->empty() ? nullptr : resolution.capture,
                     software_video.contains(rendering.item.value("source", "")),
                     &work_files_committer));
+            clients.at(desired->id)->monitor_memory(memory_monitor);
           }
         } catch (const std::exception& e) {
           playback.failed(desired->id, e.what());

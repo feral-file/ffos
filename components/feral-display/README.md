@@ -39,6 +39,66 @@ ctest --test-dir build-core --output-on-failure
 The core executable has no display backend. It exists for protocol/state tests.
 It must never be installed as the production presentation service.
 
+### Tune artwork memory limits on FF1
+
+The native player reads [artwork-memory.json](config/artwork-memory.json) when
+each CEF artwork starts. To tune one device, copy the installed JSON to the
+player state directory, change the numbers there and refresh the artwork.
+The next browser reads the new values without a rebuild or service restart.
+A browser already playing keeps its policy. This file is separate from
+`global-policy.json`, which controls artwork permissions and the cache.
+
+Run as `feralfile` on a device with the updated player. This example creates
+a local copy only if none exists.
+
+```sh
+policy="$HOME/.state/player/artwork-memory.json"
+test -e "$policy" || cp /usr/share/feral-display/artwork-memory.json "$policy"
+```
+
+| Field | Initial value | Meaning |
+| --- | ---: | --- |
+| `maxPssMiB` | 4096 | Proportional resident RAM of the artwork process tree |
+| `maxResidentGttMiB` | 3072 | GPU shared memory reported by its AMDGPU clients |
+| `sampleIntervalMs` | 500 | Wait between samples, off the frame loop |
+| `consecutiveSamples` | 2 | Consecutive valid samples at or above the same limit |
+
+Use a complete JSON object and positive integers. The limits accept 1–65536
+MiB, the interval 100–10000 ms and the count 1–20. A missing or invalid override
+uses the packaged file. Remove the override to return to packaged settings.
+An unreadable package with no valid override disables the check and logs why.
+
+The monitor samples the latest CEF artwork, excluding decorative pages,
+standalone media and the player itself. It discards incomplete samples and
+resets both counts. After a confirmed breach the host stops that browser,
+shows a memory notice and skips the normal retry sequence. A playlist advances
+after five seconds when playback is active. A single work holds the notice.
+These sampled thresholds cannot prevent a GPU allocation failing between reads.
+The system protections in #296 still apply.
+
+**Calibration on 2026-12-23.** On a 7163 MiB FF1 running the 3.2.6 playback
+branch with #296 applied, a 2160 × 3840 portrait run produced the following
+per-browser peaks, in MiB. The five comparison works are from
+[Living Code](tests/living-code.json). Each had an 18-second slot. A second
+Cargo run contributed another 56 seconds of measurements.
+
+| Artwork | PSS | Resident GTT |
+| --- | ---: | ---: |
+| Pre-Process | 555 | 426 |
+| Network C | 599 | 668 |
+| Cargo | 3338 | 479 |
+| Cytographia | 699 | 366 |
+| Gazers | 844 | 847 |
+| Orchids #336 | 819 | 3783 |
+
+Cargo rendered above 3 GiB of PSS. The initial 4 GiB limit leaves about
+758 MiB above its observed peak. Orchids repeatedly showed 3456 MiB of GTT
+during GPU errors. The 3 GiB threshold is about 86% of this device's 3582 MiB
+pool. Client sums can exceed the pool when buffers are shared. Replaying these
+samples through the policy flagged only Orchids. One read timed out during
+its launch, so this run does not establish detection latency or a hard bound.
+Recheck these values on other hardware and longer playlists before rollout.
+
 ### Measure one browser on FF1
 
 The core build includes a read-only diagnostic that is excluded from the installed

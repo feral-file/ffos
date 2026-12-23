@@ -35,7 +35,7 @@ install(DIRECTORY assets/fonts/ DESTINATION share/feral-display/fonts)
 install(DIRECTORY renderers/ DESTINATION share/feral-display/renderers)
 install(FILES "${CMAKE_CURRENT_SOURCE_DIR}/vendor/model-viewer-LICENSE" DESTINATION share/licenses/feral-display RENAME model-viewer.txt)
 install(FILES "${CMAKE_CURRENT_SOURCE_DIR}/vendor/draco-LICENSE" "${CMAKE_CURRENT_SOURCE_DIR}/vendor/basis-LICENSE" DESTINATION share/licenses/feral-display)
-install(FILES dependencies.json DESTINATION share/feral-display)
+install(FILES dependencies.json config/artwork-memory.json DESTINATION share/feral-display)
 install(FILES third_party/color-name/LICENSE DESTINATION share/licenses/feral-display RENAME color-name.txt)
 install(FILES protocol/schema.json protocol/README.md DESTINATION share/feral-display/protocol)
 

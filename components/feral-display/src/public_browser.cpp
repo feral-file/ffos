@@ -247,10 +247,10 @@ void PublicBrowser::send(const std::string& method, Json params, const std::stri
   replies_.emplace(sequence_,
                    Reply{method, session, reply ? std::move(reply) : [](const Json&) {}});
 }
-void PublicBrowser::fail(const std::string& error, SourceFault fault) {
+void PublicBrowser::fail(const std::string& error, SourceFault fault, Playback::Failure failure) {
   if (failed_) return;
   failed_ = true;
-  if (!decoration_) playback_.failed(id, error, std::move(fault));
+  if (!decoration_) playback_.failed(id, error, std::move(fault), failure);
   if (pid_ > 0) kill(-pid_, SIGKILL);
 }
 void PublicBrowser::check_sketch_startup() {
@@ -916,6 +916,10 @@ void PublicBrowser::answer_work_request() {
 }
 void PublicBrowser::poll() {
   if (failed_) return;
+  if (memory_exceeded_ && memory_exceeded_->load()) {
+    fail("It requires more memory than this FF1 has available.", {}, Playback::Failure::memory_limit);
+    return;
+  }
   try {
     for (int count = 0; count < 64 && !writes_.empty(); ++count) {
       auto& pending = writes_.front();

@@ -1,0 +1,6 @@
+{
+  "maxPssMiB": 4096,
+  "maxResidentGttMiB": 3072,
+  "sampleIntervalMs": 500,
+  "consecutiveSamples": 2
+}

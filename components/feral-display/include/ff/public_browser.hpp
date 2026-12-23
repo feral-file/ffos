@@ -1,6 +1,7 @@
 #pragma once
 #include <optional>
 #include "ff/cef_health_probe.hpp"
+#include "ff/artwork_memory_policy.hpp"
 #include <sys/types.h>
 
 #include <deque>
@@ -25,6 +26,7 @@ class PublicBrowser {
                 std::shared_ptr<const CaptureSnapshot> capture = {}, bool software_video = false,
                 WorkFilesCommitter* work_files_committer = nullptr);
   ~PublicBrowser();
+  void monitor_memory(ArtworkMemoryMonitor& monitor) { memory_exceeded_ = monitor.watch(pid_); }
   void poll();
   void input(const Json&);
   void update();
@@ -67,6 +69,7 @@ class PublicBrowser {
   ff_browser_server* server_ = nullptr;
   ff_browser_view* view_ = nullptr;
   pid_t pid_ = -1;
+  std::shared_ptr<const std::atomic_bool> memory_exceeded_;
   Json streams_;
   std::shared_ptr<const CaptureSnapshot> capture_;
   std::chrono::steady_clock::time_point loaded_at_;
@@ -163,7 +166,7 @@ class PublicBrowser {
   bool continue_mixed_request(const std::string& session, const std::string& request);
   void continue_live(const std::string& request, const std::string& session, const Json& network);
   void message(const Json&);
-  void fail(const std::string&, SourceFault fault = {});
+  void fail(const std::string&, SourceFault fault = {}, Playback::Failure failure = Playback::Failure::transient);
 };
 void reap_public_browsers();
 }  // namespace ff
