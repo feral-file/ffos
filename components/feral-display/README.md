@@ -39,6 +39,30 @@ ctest --test-dir build-core --output-on-failure
 The core executable has no display backend. It exists for protocol/state tests.
 It must never be installed as the production presentation service.
 
+### Measure one browser on FF1
+
+The core build includes a read-only diagnostic that is excluded from the installed
+player. Run the Linux binary as the player user, passing the native host PID and
+the selected artwork's `browserPid` from its CEF media status.
+
+```sh
+build-core/artwork-memory "$host_pid" "$browser_pid"
+```
+
+Each invocation emits one JSON sample. Keep the occurrence ID, `browserPid` and
+`startTicks` together when comparing samples across retries or transitions. The
+sampler follows the launcher's children across sandbox sessions. It rejects a
+mismatched parent or an unreadable process. Discard a failed sample and fetch
+the current browser PID again. Reads are sequential, so a short-lived child may
+be missed. A third argument selects a captured procfs tree for offline replay.
+
+`pssBytes` is proportional resident RAM. `residentGttBytes` and
+`residentVramBytes` sum AMDGPU counters once per PCI device and DRM client ID.
+A zero client count means no GPU clients were observed. Buffers may be shared
+between clients or mapped into RAM. Keep the counters separate and compare
+them with device-wide usage before choosing any limit. Collection reads
+`smaps_rollup` and file descriptors and belongs off the frame loop.
+
 ## Build the standalone Chromium comparison runtime
 
 The tested native environment is recorded in `docs/evidence/homelab-packages.txt`:
