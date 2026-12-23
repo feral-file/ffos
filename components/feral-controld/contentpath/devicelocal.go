@@ -62,13 +62,20 @@ const (
 	// SchemeIPFS is content the device's own IPFS node found and checked
 	// against its address. Its items keep their own source (ipfs.go).
 	SchemeIPFS DeviceLocalScheme = "ipfs"
+	// SchemeArweave is an Arweave layer-1 transaction, content-addressed:
+	// the bytes are verified against the transaction id (docs/arweave.md).
+	SchemeArweave DeviceLocalScheme = "arweave"
+	// SchemeTezosStorage is TZIP-16, a work that is one value of a contract's
+	// %metadata big map. Like web3 it has no content address, so the trust is
+	// the node's (docs/tezos-storage.md).
+	SchemeTezosStorage DeviceLocalScheme = "tezos-storage"
 )
 
 // deviceLocalSchemes is every scheme DeviceLocalSourceScheme can return
 // other than SchemeNone. A test pins the two against each other, so a scheme
 // added to the switch below and not here fails there rather than at a caller
 // that asks IsDeviceLocalScheme.
-var deviceLocalSchemes = []DeviceLocalScheme{SchemeOnchfs, SchemeWeb3, SchemeIPFS}
+var deviceLocalSchemes = []DeviceLocalScheme{SchemeOnchfs, SchemeWeb3, SchemeIPFS, SchemeArweave, SchemeTezosStorage}
 
 // IsDeviceLocalScheme reports whether s names a scheme the device resolves
 // itself. offlinecache derives its device-local media classes from this, so
@@ -92,6 +99,10 @@ func DeviceLocalSourceScheme(raw string) DeviceLocalScheme {
 		return SchemeWeb3
 	case IsIPFSSourceURL(raw):
 		return SchemeIPFS
+	case IsArweaveSourceURL(raw):
+		return SchemeArweave
+	case IsTezosStorageSourceURL(raw):
+		return SchemeTezosStorage
 	}
 	return SchemeNone
 }

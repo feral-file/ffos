@@ -67,6 +67,9 @@ recorded, so both must come from the same source tree.
   - An update that cannot start returns to the version before it by itself, and
     from this version on, one cut off while it installs no longer makes the next
     update fail (#299, #300).
+  - `ar://` works play: controld reads them from Arweave and checks them against
+    their id, up to 16 MiB; `arweave.disabled` turns it off (`docs/arweave.md`,
+    feral-file#3661, #279).
 - **Contents, underneath.** The device calls neither loopback nor the LAN for a
   playlist: `playlistUrl`, `dynamicQuery` and catalog fetches go through the
   source guard, so a playlist hosted on a LAN address is refused, and

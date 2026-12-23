@@ -39,6 +39,121 @@ ctest --test-dir build-core --output-on-failure
 The core executable has no display backend. It exists for protocol/state tests.
 It must never be installed as the production presentation service.
 
+### Tune artwork memory limits on FF1
+
+The native player reads [artwork-memory.json](config/artwork-memory.json) when
+each CEF artwork starts. To tune one device, copy the installed JSON to the
+player state directory, change the numbers there and refresh the artwork.
+The next browser reads the new values without a rebuild or service restart.
+A browser already playing keeps its policy. This file is separate from
+`global-policy.json`, which controls artwork permissions and the cache.
+
+Run as `feralfile` on a device with the updated player. This example creates
+a local copy only if none exists.
+
+```sh
+policy="$HOME/.state/player/artwork-memory.json"
+test -e "$policy" || cp /usr/share/feral-display/artwork-memory.json "$policy"
+```
+
+| Field | Initial value | Meaning |
+| --- | ---: | --- |
+| `maxPssMiB` | 4096 | Proportional resident RAM of the artwork process tree |
+| `maxResidentGttMiB` | 3072 | GPU shared memory reported by its AMDGPU clients |
+| `sampleIntervalMs` | 500 | Wait between samples, off the frame loop |
+| `consecutiveSamples` | 2 | Consecutive valid samples at or above the same limit |
+
+Use a complete JSON object and positive integers. The limits accept 1–65536
+MiB, the interval 100–10000 ms and the count 1–20. A missing or invalid override
+uses the packaged file. Remove the override to return to packaged settings.
+An unreadable package with no valid override disables the check and logs why.
+
+### How the artwork watchdog recovers a browser
+
+Each non-decorative CEF browser has a separate `feral-display --artwork-watchdog`
+child of the host. During a transition the outgoing and incoming browsers have
+independent budgets. The helper loads no CEF or graphics engine. Standalone
+media and the host are outside this policy. The helper inherits the host's
+normal priority and OOM score. The browser launcher increases its nice value
+by five before starting the sandbox, so its descendants yield CPU time to
+the host and watchdog under contention. This gives relative scheduling
+priority without real-time scheduling or elevated privileges.
+
+The helper resets the counters on an incomplete sample. After a confirmed
+breach it queues the reason on a private socket, then signals that launcher's
+process group through a pidfd (Linux 6.9+). This works even while the host is
+stuck in a frame. The sandbox's parent-death handling covers the nested
+session. The host checks the reason again on pipe errors and exit, reaps the
+children, and releases its own frames, compositor and profile through the
+normal browser teardown path. If the helper disappears unexpectedly, ordinary
+bounded recovery applies. The helper exits with its parent.
+
+A confirmed memory failure skips retries. The host displays a notice for
+five seconds before advancing an active playlist. A single work holds the
+notice. If an incoming browser fails before its first frame, the last good
+artwork remains behind the notice. These thresholds cannot prevent a GPU
+allocation failure between reads. The system protections in #296 still apply.
+
+Keep renderer responsiveness separate from memory use. A static work can
+produce no new frames indefinitely. The host already sends a layout probe
+to CEF and measures time while it services the response pipe. A missed reply
+uses the ordinary renderer retry budget. This follows Chromium's distinction
+between [waiting for a renderer response](https://chromium.googlesource.com/chromium/src/+/HEAD/components/input/render_input_router.cc)
+and [suspending or discarding a page](https://developer.chrome.com/docs/web-platform/page-lifecycle-api).
+
+Keep device recovery independent. [feral-watchdog](../feral-watchdog/README.md)
+continues to probe the host, gate kiosk restarts and handle hardware failures.
+A stopped host can neither show the notice nor reap children until it runs
+again. Before transferring another check, compare both decisions on-device
+and verify the host still recovers with the artwork watchdog absent.
+
+**Calibration on 2026-12-23.** On a 7163 MiB FF1 running the 3.2.6 playback
+branch with #296 applied, a 2160 × 3840 portrait run produced the following
+per-browser peaks, in MiB. The five comparison works are from
+[Living Code](tests/living-code.json). Each had an 18-second slot. A second
+Cargo run contributed another 56 seconds of measurements.
+
+| Artwork | PSS | Resident GTT |
+| --- | ---: | ---: |
+| Pre-Process | 555 | 426 |
+| Network C | 599 | 668 |
+| Cargo | 3338 | 479 |
+| Cytographia | 699 | 366 |
+| Gazers | 844 | 847 |
+| Orchids #336 | 819 | 3783 |
+
+Cargo rendered above 3 GiB of PSS. The initial 4 GiB limit leaves about
+758 MiB above its observed peak. Orchids repeatedly showed 3456 MiB of GTT
+during GPU errors. The 3 GiB threshold is about 86% of this device's 3582 MiB
+pool. Client sums can exceed the pool when buffers are shared. Replaying these
+samples through the policy flagged only Orchids. One read timed out during
+its launch, so this run does not establish detection latency or a hard bound.
+Recheck these values on other hardware and longer playlists before rollout.
+
+### Measure one browser on FF1
+
+The core build includes a read-only diagnostic that is excluded from the installed
+player. Run the Linux binary as the player user, passing the native host PID and
+the selected artwork's `browserPid` from its CEF media status.
+
+```sh
+build-core/artwork-memory "$host_pid" "$browser_pid"
+```
+
+Each invocation emits one JSON sample. Keep the occurrence ID, `browserPid` and
+`startTicks` together when comparing samples across retries or transitions. The
+sampler follows the launcher's children across sandbox sessions. It rejects a
+mismatched parent or an unreadable process. Discard a failed sample and fetch
+the current browser PID again. Reads are sequential, so a short-lived child may
+be missed. A third argument selects a captured procfs tree for offline replay.
+
+`pssBytes` is proportional resident RAM. `residentGttBytes` and
+`residentVramBytes` sum AMDGPU counters once per PCI device and DRM client ID.
+A zero client count means no GPU clients were observed. Buffers may be shared
+between clients or mapped into RAM. Keep the counters separate and compare
+them with device-wide usage before choosing any limit. Collection reads
+`smaps_rollup` and file descriptors and belongs off the frame loop.
+
 ## Build the standalone Chromium comparison runtime
 
 The tested native environment is recorded in `docs/evidence/homelab-packages.txt`:

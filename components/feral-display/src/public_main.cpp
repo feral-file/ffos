@@ -1,4 +1,5 @@
 #include <sys/stat.h>
+#include <unistd.h>
 
 #include <algorithm>
 #include <csignal>
@@ -268,7 +269,7 @@ extern "C" int ff_host(int argc, char** argv) {
                     playback, presentation, decoration, launcher,
                     state_path + "/browser/" + ff::uuid(),
                     bundle_root,
-                    resources, true));
+                    resources, state_path, true));
           } catch (const std::exception& e) {
             backdrop_id.clear();
             std::cerr << "Setup backdrop unavailable: " << e.what() << '\n';
@@ -336,7 +337,7 @@ extern "C" int ff_host(int argc, char** argv) {
                     playback, presentation, rendering, launcher,
                     state_path + "/browser/" + ff::uuid(),
                     bundle_root,
-                    resources, false, options.contains("--diagnostic-engine-debugger"),
+                    resources, state_path, false, options.contains("--diagnostic-engine-debugger"),
                     *cache_mode, options.contains("--diagnostic-browser-render-ahead"),
                     cache_mode->empty() ? ff::Json::object() : resolution.streams,
                     cache_mode->empty() ? nullptr : resolution.capture,

@@ -103,7 +103,10 @@ class Playback {
                 const Json* transition_stage = nullptr);
   // `fault` is set only where the failure is known to be the artwork's own
   // (see SourceFault). Left out, the failure never counts against the work.
-  void failed(const std::string& occurrence, std::string reason, SourceFault fault = {});
+  enum class Failure { transient, memory_limit };
+  void failed(const std::string& occurrence, std::string reason, SourceFault fault = {},
+              Failure failure = Failure::transient);
+  bool memory_limited() const { return memory_notice_until_.has_value(); }
   void ended(const std::string& occurrence);
   const std::optional<Occurrence>& desired() const { return selected_; }
   const std::optional<Occurrence>& visible() const { return presented_; }
@@ -259,6 +262,8 @@ class Playback {
   // source so the set holds for whatever list is selected next. Never saved:
   // a restarted player passes over nothing until controld sends it again.
   std::unordered_set<std::string> broken_sources_;
+  std::optional<int64_t> memory_notice_until_;
+  bool retries_exhausted() const { return memory_limited() || recovery_attempt_ >= 3; }
   unsigned recovery_attempt_ = 0;
   // Set when any failure since clear_recovery() was not the artwork's own.
   bool recovery_device_fault_ = false;

@@ -20,6 +20,7 @@ import (
 	"github.com/gorilla/websocket"
 	"go.uber.org/zap"
 
+	"github.com/feral-file/ffos-user/components/feral-controld/arweave"
 	"github.com/feral-file/ffos-user/components/feral-controld/autoupdate"
 	"github.com/feral-file/ffos-user/components/feral-controld/commandrouter"
 	"github.com/feral-file/ffos-user/components/feral-controld/commands"
@@ -60,6 +61,7 @@ import (
 	"github.com/feral-file/ffos-user/components/feral-controld/softap"
 	"github.com/feral-file/ffos-user/components/feral-controld/state"
 	"github.com/feral-file/ffos-user/components/feral-controld/status"
+	"github.com/feral-file/ffos-user/components/feral-controld/tezosstorage"
 	"github.com/feral-file/ffos-user/components/feral-controld/uarewrite"
 	"github.com/feral-file/ffos-user/components/feral-controld/watchdog"
 	"github.com/feral-file/ffos-user/components/feral-controld/web3"
@@ -1033,6 +1035,8 @@ func initializeApp(
 	var setLiveSoftwareObserver func(offlinecache.LiveSoftwareObserver)
 	onchfsConfig := config.Get().OnchfsTuning(logger)
 	web3Config := config.Get().Web3Tuning(logger)
+	arweaveConfig := config.Get().ArweaveTuning(logger)
+	tezosStorageConfig := config.Get().TezosStorageTuning(logger)
 	if offlineCacheConfig != nil && offlineCacheConfig.Enabled {
 		ocOpts := offlinecache.OptionsFromConfig(offlineCacheConfig)
 		ocRuntime := offlinecache.Bootstrap(
@@ -1062,7 +1066,7 @@ func initializeApp(
 	}
 
 	// Device-local works: onchfs trees (ffos-user#427), ERC-4804 web3 calls
-	// and IPFS works (feral-file#3599). The first two have no host to load —
+	// IPFS and tezos-storage works (feral-file#3599). The onchfs and web3 ones have no host to load —
 	// fxhash's onchfs gateway is gone, and a work that is a contract call's
 	// return value never had one — so the device resolves them itself into
 	// the offline cache's store, which the native host opens. With the
@@ -1084,6 +1088,12 @@ func initializeApp(
 	}
 	if web3Config.Disabled {
 		logger.Info("web3 reader disabled by config; web3 works stay unplayable")
+	}
+	if arweaveConfig.Disabled {
+		logger.Info("arweave reader disabled by config; ar:// works stay unplayable")
+	}
+	if tezosStorageConfig.Disabled {
+		logger.Info("tezos-storage reader disabled by config; tezos-storage works stay unplayable")
 	}
 	{
 		if offlineCacheStore == nil {
@@ -1123,6 +1133,29 @@ func initializeApp(
 			web3Resolver = web3.NewResolver(web3.MergeEndpoints(overrides, logger), web3.NewHTTPClient(timeout), logger)
 			logger.Info("web3 reader ready", zap.Uint64s("chains", web3Resolver.Chains()))
 		}
+		var arweaveResolver *arweave.Resolver
+		if !arweaveConfig.Disabled {
+			timeout := arweave.DefaultRequestTimeout
+			if arweaveConfig.RequestTimeoutSeconds > 0 {
+				timeout = time.Duration(arweaveConfig.RequestTimeoutSeconds) * time.Second
+			}
+			endpoints := arweave.MergeEndpoints(arweaveConfig.Nodes, logger)
+			arweaveResolver = arweave.NewResolver(endpoints, arweave.NewHTTPClient(timeout), logger)
+			logger.Info("arweave reader ready", zap.Strings("nodes", endpoints))
+		}
+		var tezosStorageResolver *tezosstorage.Resolver
+		if !tezosStorageConfig.Disabled {
+			overrides := map[string][]string{}
+			for network, c := range tezosStorageConfig.Chains {
+				overrides[network] = c.RPC
+			}
+			timeout := tezosstorage.DefaultRequestTimeout
+			if tezosStorageConfig.RequestTimeoutSeconds > 0 {
+				timeout = time.Duration(tezosStorageConfig.RequestTimeoutSeconds) * time.Second
+			}
+			tezosStorageResolver = tezosstorage.NewResolver(tezosstorage.MergeEndpoints(overrides, logger), tezosstorage.NewHTTPClient(timeout), logger)
+			logger.Info("tezos-storage reader ready", zap.Strings("networks", tezosStorageResolver.Networks()))
+		}
 		cfg := offlinecache.DeviceLocalMaterializerConfig{
 			Store: offlineCacheStore, Logger: logger, Base: context,
 			Standalone: offlineCache == nil,
@@ -1156,6 +1189,12 @@ func initializeApp(
 		// Beside the store, so it is on the same volume and not in its count.
 		cfg.StagingDir = offlinecache.OptionsFromConfig(offlineCacheConfig).RootDir + "-incoming"
 		status.RegisterMetrics(offlinecache.IPFSMetrics()...)
+		if arweaveResolver != nil {
+			cfg.Arweave = arweaveResolver
+		}
+		if tezosStorageResolver != nil {
+			cfg.TezosStorage = tezosStorageResolver
+		}
 		deviceLocalMaterializer = offlinecache.NewDeviceLocalMaterializer(cfg)
 		nativeCommands.LocalSource = deviceLocalMaterializer.LocalSource
 		playbackObservers = append(playbackObservers, func(st *status.PlayerStatus) {
@@ -1167,6 +1206,7 @@ func initializeApp(
 		})
 		logger.Info("device-local materializer ready",
 			zap.Bool("onchfs", onchfsResolver != nil), zap.Bool("web3", web3Resolver != nil), zap.Bool("ipfs", true),
+			zap.Bool("arweave", arweaveResolver != nil), zap.Bool("tezosStorage", tezosStorageResolver != nil),
 			zap.Bool("offline_cache_feature", offlineCache != nil))
 	}
 

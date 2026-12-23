@@ -480,6 +480,8 @@ std::optional<FrameSubmission> Presentation::draw(const Surface* artwork, const 
     }
   } else if (playback.thermal_hold()) ui("Cooling down\nPlayback will resume when the device cools.","",true);
   else if(playback.service_failure()) ui("Service failed\nReconnecting device controls.","",true);
+  else if (playback.memory_limited() && playback.desired() && playback.desired()->stage == "failed")
+    ui("This artwork can't be displayed\n"+playback.desired()->error,"",true);
   else if (playback.offline_playback_degraded())
     ui("No internet connection\nSome artwork may be unavailable.", "", !artwork);
   else if (playback.display_rejected()) ui("Artwork could not be displayed\nThe requested artwork source could not be reached.","",false);
