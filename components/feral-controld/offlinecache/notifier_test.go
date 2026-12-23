@@ -281,8 +281,8 @@ func TestNotifier_OnItemStateChanged_MaxSizePlaylistWithWedgedTransportLosesNoIt
 	ctrl := gomock.NewController(t)
 	defer ctrl.Finish()
 
-	// The DP-1 per-playlist cap: the largest single DownloadPlaylist the
-	// daemon accepts, and therefore the largest burst it must not lose.
+	// notifyQueueCapacity (commandBurstItems): the largest burst of distinct
+	// items the queue holds without dropping.
 	const items = 1024
 
 	mockRelayer := mocks.NewMockRelayer(ctrl)
