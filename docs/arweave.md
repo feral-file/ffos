@@ -1,6 +1,6 @@
 # `ar://` — prototype (feral-file#3599)
 
-Status: **a draft PR (ffos#279) for feral-file#3661; not run on a device.**
+Status: **implemented for feral-file#3661 (ffos#279); not run on a device.**
 Prototyped 2026-12-16 ("try implementing a client for ar://"). It is the third device-local scheme
 after onchfs (ffos-user#427) and web3 (ffos-user#481), and follows the same
 seam (`contentpath/devicelocal.go`, five places).
