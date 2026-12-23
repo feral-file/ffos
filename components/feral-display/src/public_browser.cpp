@@ -45,7 +45,7 @@ void reap_public_browsers() {
   for (auto it = retiring.begin(); it != retiring.end();) {
     auto r = waitpid(it->pid, nullptr, WNOHANG);
     if (r == it->pid || (r < 0 && errno == ECHILD)) {
-      retire_browser_profile(it->profile);
+      if (!it->profile.empty()) retire_browser_profile(it->profile);
       it = retiring.erase(it);
     } else
       ++it;
@@ -54,7 +54,7 @@ void reap_public_browsers() {
 PublicBrowser::PublicBrowser(Playback& p, Presentation& ui, Occurrence o,
                              const std::string& launcher, const std::string& profile,
                              const std::string& bundle_root, const std::string& resources,
-                             bool decoration, bool debugger, const std::string& cache_mode,
+                             const std::string& state_path, bool decoration, bool debugger, const std::string& cache_mode,
                              bool render_ahead, Json streams, std::shared_ptr<const CaptureSnapshot> capture,
                              bool software_video, WorkFilesCommitter* work_files_committer)
     : id(o.id),
@@ -203,6 +203,11 @@ PublicBrowser::PublicBrowser(Playback& p, Presentation& ui, Occurrence o,
            send("Target.setAutoAttach",
                 {{"autoAttach", true}, {"waitForDebuggerOnStart", true}, {"flatten", true}});
          });
+    if (!decoration_) {
+      const auto packaged = std::filesystem::path(resources).parent_path() / "artwork-memory.json";
+      const auto local = std::filesystem::path(state_path) / "artwork-memory.json";
+      watchdog_ = ArtworkWatchdog::start(pid_, packaged, local);
+    }
   } catch (...) {
     if (pid_ > 0) {
       kill(-pid_, SIGKILL);
@@ -217,6 +222,10 @@ PublicBrowser::PublicBrowser(Playback& p, Presentation& ui, Occurrence o,
 }
 PublicBrowser::~PublicBrowser() {
   cache_->active = false;
+  if (watchdog_.pid > 0) {
+    retiring.push_back({watchdog_.pid, {}});
+    watchdog_.stop();
+  }
   if (pid_ > 0) {
     kill(-pid_, SIGKILL);
     retiring.push_back({pid_, profile_});
@@ -247,10 +256,16 @@ void PublicBrowser::send(const std::string& method, Json params, const std::stri
   replies_.emplace(sequence_,
                    Reply{method, session, reply ? std::move(reply) : [](const Json&) {}});
 }
-void PublicBrowser::fail(const std::string& error, SourceFault fault, Playback::Failure failure) {
+void PublicBrowser::fail(const std::string& error, SourceFault fault) {
   if (failed_) return;
   failed_ = true;
-  if (!decoration_) playback_.failed(id, error, std::move(fault), failure);
+  // Recheck even after a read error or waitpid. The watchdog can kill
+  // the group anywhere between the start and end of a frame.
+  if (watchdog_.state() == ArtworkWatchdog::State::exceeded)
+    playback_.failed(id, "It requires more memory than this FF1 has available.", {},
+                     Playback::Failure::memory_limit);
+  else if (!decoration_)
+    playback_.failed(id, error, std::move(fault));
   if (pid_ > 0) kill(-pid_, SIGKILL);
 }
 void PublicBrowser::check_sketch_startup() {
@@ -916,8 +931,8 @@ void PublicBrowser::answer_work_request() {
 }
 void PublicBrowser::poll() {
   if (failed_) return;
-  if (memory_exceeded_ && memory_exceeded_->load()) {
-    fail("It requires more memory than this FF1 has available.", {}, Playback::Failure::memory_limit);
+  if (watchdog_.state() != ArtworkWatchdog::State::watching) {
+    fail("Artwork watchdog exited unexpectedly");
     return;
   }
   try {

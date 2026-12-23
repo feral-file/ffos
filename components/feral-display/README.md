@@ -68,13 +68,44 @@ MiB, the interval 100–10000 ms and the count 1–20. A missing or invalid over
 uses the packaged file. Remove the override to return to packaged settings.
 An unreadable package with no valid override disables the check and logs why.
 
-The monitor samples the latest CEF artwork, excluding decorative pages,
-standalone media and the player itself. It discards incomplete samples and
-resets both counts. After a confirmed breach the host stops that browser,
-shows a memory notice and skips the normal retry sequence. A playlist advances
-after five seconds when playback is active. A single work holds the notice.
-These sampled thresholds cannot prevent a GPU allocation failing between reads.
-The system protections in #296 still apply.
+### How the artwork watchdog recovers a browser
+
+Each non-decorative CEF browser has a separate `feral-display --artwork-watchdog`
+child of the host. During a transition the outgoing and incoming browsers have
+independent budgets. The helper loads no CEF or graphics engine. Standalone
+media and the host are outside this policy. The helper inherits the host's
+normal priority and OOM score. The browser launcher increases its nice value
+by five before starting the sandbox, so its descendants yield CPU time to
+the host and watchdog under contention. This gives relative scheduling
+priority without real-time scheduling or elevated privileges.
+
+The helper resets the counters on an incomplete sample. After a confirmed
+breach it queues the reason on a private socket, then signals that launcher's
+process group through a pidfd (Linux 6.9+). This works even while the host is
+stuck in a frame. The sandbox's parent-death handling covers the nested
+session. The host checks the reason again on pipe errors and exit, reaps the
+children, and releases its own frames, compositor and profile through the
+normal browser teardown path. If the helper disappears unexpectedly, ordinary
+bounded recovery applies. The helper exits with its parent.
+
+A confirmed memory failure skips retries. The host displays a notice for
+five seconds before advancing an active playlist. A single work holds the
+notice. If an incoming browser fails before its first frame, the last good
+artwork remains behind the notice. These thresholds cannot prevent a GPU
+allocation failure between reads. The system protections in #296 still apply.
+
+Keep renderer responsiveness separate from memory use. A static work can
+produce no new frames indefinitely. The host already sends a layout probe
+to CEF and measures time while it services the response pipe. A missed reply
+uses the ordinary renderer retry budget. This follows Chromium's distinction
+between [waiting for a renderer response](https://chromium.googlesource.com/chromium/src/+/HEAD/components/input/render_input_router.cc)
+and [suspending or discarding a page](https://developer.chrome.com/docs/web-platform/page-lifecycle-api).
+
+Keep device recovery independent. [feral-watchdog](../feral-watchdog/README.md)
+continues to probe the host, gate kiosk restarts and handle hardware failures.
+A stopped host can neither show the notice nor reap children until it runs
+again. Before transferring another check, compare both decisions on-device
+and verify the host still recovers with the artwork watchdog absent.
 
 **Calibration on 2026-12-23.** On a 7163 MiB FF1 running the 3.2.6 playback
 branch with #296 applied, a 2160 × 3840 portrait run produced the following
