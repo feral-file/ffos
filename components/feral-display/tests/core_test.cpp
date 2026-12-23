@@ -17,7 +17,7 @@ ff::Json playlist() { return {{"id", "test"}, {"title", "Two occurrences"}, {"it
 int main(int argc, char** argv) {
   try {
     check(argc == 2, "Fixture path required"); std::ifstream f(argv[1]); auto fixtures = ff::Json::parse(f);
-    for (const auto* host : {"abc.onchfs", "c0.1.web3", "bafy.ipfs"}) {
+    for (const auto* host : {"abc.onchfs", "c0.1.web3", "bafy.ipfs", "mfrq.arweave"}) {
       const auto source = "https://" + std::string(host) + ".invalid/work.png?v=1";
       check(ff::virtual_cache_source(source), "Every scheme controld reads is served from the store");
       check(ff::isolated_source(source) == (source.find("onchfs") != source.npos), "Only a chain tree runs without a network");
