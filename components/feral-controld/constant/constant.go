@@ -13,6 +13,9 @@ const (
 	DISPLAY_AT_PLAYLIST_FILE = "/home/feralfile/.state/display-at-playlist.json"
 	CONTENT_POLICY_FILE      = "/home/feralfile/.state/content-policy.json"
 	SERIES_PLAYBACK_FILE     = "/home/feralfile/.state/series-playback.json"
+	// SIGNATURE_BASELINE_FILE records what the player held when signature
+	// verification was first enforced (commandrouter.SignatureBaseline).
+	SIGNATURE_BASELINE_FILE = "/home/feralfile/.state/signature-baseline.json"
 	// AUTO_UPDATE_FILE stores the owner's automatic-updates preference
 	// ("true\n" or "false\n"; absent means true) read by ffos's
 	// feral-updater.sh --auto and feral-recovery-update.sh (feral-file#3657).

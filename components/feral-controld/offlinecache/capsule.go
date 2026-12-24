@@ -60,17 +60,28 @@ func capsuleDigest(body []byte) string {
 	return hex.EncodeToString(sum[:])
 }
 
+// CapsuleSignerKey decodes the Ed25519 did:key an owner names as a capsule's
+// signer. It is also the capsule root DP-1 §7.1.2 lets a legacy playlist
+// signature verify against.
+func CapsuleSignerKey(signer string) (ed25519.PublicKey, error) {
+	key, ok := strings.CutPrefix(signer, "did:key:z")
+	if !ok || len(signer) > 128 {
+		return nil, errors.New("capsule requires an Ed25519 did:key signer")
+	}
+	public, err := base58.Decode(key)
+	if err != nil || len(public) != ed25519.PublicKeySize+2 || public[0] != 0xed || public[1] != 1 {
+		return nil, errors.New("invalid capsule signer")
+	}
+	return public[2:], nil
+}
+
 func verifyCapsuleSignature(id string, sidecar json.RawMessage, signer string) error {
 	if len(sidecar) > MaxCapsuleSignatureBytes || len(signer) > 128 {
 		return errors.New("capsule signature exceeds its size limit")
 	}
-	key, ok := strings.CutPrefix(signer, "did:key:z")
-	if !ok {
-		return errors.New("capsule requires an Ed25519 did:key signer")
-	}
-	public, err := base58.Decode(key)
-	if err != nil || len(public) != ed25519.PublicKeySize+2 || public[0] != 0xed || public[1] != 1 {
-		return errors.New("invalid capsule signer")
+	public, err := CapsuleSignerKey(signer)
+	if err != nil {
+		return err
 	}
 	var doc struct {
 		CapsuleID  string `json:"capsuleId"`
@@ -90,7 +101,7 @@ func verifyCapsuleSignature(id string, sidecar json.RawMessage, signer string) e
 			continue
 		}
 		value, err := base64.RawURLEncoding.DecodeString(signature.Signature)
-		if err == nil && ed25519.Verify(public[2:], []byte(payload), value) {
+		if err == nil && ed25519.Verify(public, []byte(payload), value) {
 			return nil
 		}
 	}
@@ -446,7 +457,7 @@ type ImportedCapsule struct {
 
 // ImportCapsule admits an owner's signed capsule into the ordinary offline
 // cache. The archive retains the publisher's engine identity and reference frame.
-func (s *service) ImportCapsule(ctx context.Context, archive []byte, sidecar json.RawMessage, signer string) (*ImportedCapsule, error) {
+func (s *service) ImportCapsule(ctx context.Context, archive []byte, sidecar json.RawMessage, signer string, admit func(playlist []byte) error) (*ImportedCapsule, error) {
 	if !s.started.Load() {
 		return nil, ErrServiceNotStarted
 	}
@@ -465,6 +476,13 @@ func (s *service) ImportCapsule(ctx context.Context, archive []byte, sidecar jso
 	raw, record, blobs, err := capsuleReplay(id, files)
 	if err != nil {
 		return nil, err
+	}
+	// Before anything is stored: the capsule signer above vouches for the
+	// archive, not for the playlist signatures inside it.
+	if admit != nil {
+		if err := admit(files["playlist.json"]); err != nil {
+			return nil, err
+		}
 	}
 	record.Capsule.Signature = sidecar
 	blobs[id] = archive

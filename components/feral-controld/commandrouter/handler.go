@@ -142,6 +142,8 @@ type handler struct {
 	// verification is on.
 	verifySignatures bool
 	activeVerdict    *sigverify.Active
+	// signatureBaseline is nil with verification off.
+	signatureBaseline *SignatureBaseline
 }
 
 func SetContentPolicy(h Handler, policy *contentpolicy.Store, logger *zap.Logger) {
@@ -330,6 +332,9 @@ type SignatureVerificationOptions struct {
 	// actually reaches the player, for the status poller's player_status
 	// annotation (see sigverify.Active). Optional.
 	Active *sigverify.Active
+	// Baseline, when non-nil, refuses replay of history from before
+	// verification was enforced (see SignatureBaseline).
+	Baseline *SignatureBaseline
 }
 
 // SetSignatureVerification turns on DP-1 signature verification of every
@@ -353,6 +358,7 @@ func SetSignatureVerification(h Handler, opts SignatureVerificationOptions, logg
 func (h *handler) setSignatureVerification(opts SignatureVerificationOptions) {
 	h.verifySignatures = true
 	h.activeVerdict = opts.Active
+	h.signatureBaseline = opts.Baseline
 }
 
 func New(
@@ -601,6 +607,9 @@ func (h *handler) Process(ctx context.Context, command commands.Command) (interf
 		if failure != nil {
 			return failure, nil
 		}
+		if h.verifySignatures && !h.signatureBaseline.Allows(recordID) {
+			return nil, &sigverify.RefusedError{Reason: "played before signatures were checked"}
+		}
 		item := record.Item
 		title, _ := item["title"].(string)
 		if title == "" {
@@ -629,7 +638,7 @@ func (h *handler) Process(ctx context.Context, command commands.Command) (interf
 		// re-admitted as "curated" and filtered out — History would offer a
 		// work it can never put back. An unrecognized stored value falls back
 		// to the strict curated default rather than failing the replay.
-		replayArgs := map[string]interface{}{"dp1_call": dp1Call}
+		replayArgs := map[string]interface{}{"dp1_call": dp1Call, derivedDocumentHint: derivedDocument{}}
 		if recorded := record.Context; recorded != "" {
 			if normalized, ctxErr := contentpolicy.NormalizeContext(recorded); ctxErr == nil {
 				replayArgs["contentContext"] = string(normalized)
@@ -787,6 +796,9 @@ func (h *handler) Process(ctx context.Context, command commands.Command) (interf
 			// in-process call can.
 			recastSource, isRecast := command.Arguments[recastSchedulerSourceHint].(playlistschedule.Source)
 			delete(command.Arguments, recastSchedulerSourceHint)
+			_, derived := command.Arguments[derivedDocumentHint].(derivedDocument)
+			derived = derived || isRecast
+			delete(command.Arguments, derivedDocumentHint)
 			// The content-policy lock is taken further down, immediately before
 			// the filter, NOT here: URL and dynamic resolution between here and
 			// there are network-bound (the shared 30s HTTP timeout on a
@@ -866,6 +878,11 @@ func (h *handler) Process(ctx context.Context, command commands.Command) (interf
 				}
 
 				playlist, seriesCastPlan, err = h.dp1.ProcessPlaylistURLForCast(ctx, url, deviceSeriesMode)
+				// A refused signature is the publisher's current answer, not a
+				// network fault: no older cached copy stands in for it.
+				if sigverify.IsRefused(err) {
+					return nil, err
+				}
 				if err != nil {
 					// Live DP-1 resolution failed — most commonly, the
 					// device has no network right now. Fall back to the
@@ -941,6 +958,12 @@ func (h *handler) Process(ctx context.Context, command commands.Command) (interf
 					return nil, fmt.Errorf("failed to unmarshal playlist: %w", checks.decodeErr)
 				}
 				playlist = checks.playlist
+				// Before the dynamic hydration below, so a refused document's
+				// query is never run.
+				if err = checks.verdict.Refusal(); err != nil && !derived {
+					h.logSignatureVerdict(checks.verdict, playlist.ID, "")
+					return nil, err
+				}
 				if original == nil {
 					original = playlistBytes
 				}
@@ -990,6 +1013,7 @@ func (h *handler) Process(ctx context.Context, command commands.Command) (interf
 						schedulerSource = playlistschedule.Source{
 							StaticDocument: playlistBytes,
 							Verdict:        playlist.Verification,
+							Derived:        derived,
 						}
 					}
 					playlist = &narrowed

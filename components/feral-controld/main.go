@@ -753,6 +753,26 @@ func replayScopeResyncReconciler(refresher playlist_refresher.Refresher) func(co
 	}
 }
 
+// signatureBaselineReconciler takes the signature baseline, retrying like the
+// content-policy sync; a failure leaves replay refused and is taken again on the
+// next player instance.
+func signatureBaselineReconciler(baseline *commandrouter.SignatureBaseline, player *playerlink.Client, logger *zap.Logger) func(context.Context) {
+	return func(ctx context.Context) {
+		var err error
+		for attempt := 1; attempt <= contentPolicySyncAttempts; attempt++ {
+			if err = baseline.Record(ctx, player); err == nil {
+				return
+			}
+			select {
+			case <-ctx.Done():
+				return
+			case <-time.After(contentPolicySyncRetryDelay):
+			}
+		}
+		logger.Warn("Signature baseline not recorded; saved casts from before verification remain", zap.Error(err))
+	}
+}
+
 // contentPolicySyncAttempts bounds the reconnect sync retry. Reconcilers run
 // SEQUENTIALLY in registration order and this one is registered before
 // playlist-recompute, so retrying here is what keeps a transient failure from
@@ -1412,12 +1432,16 @@ func initializeApp(
 	// and the status poller (reads on every poll). Wired against the raw
 	// handler for the same reason as SetMediaHealth above.
 	activeVerdict := &sigverify.Active{}
+	var signatureBaseline *commandrouter.SignatureBaseline
 	if sigVerifyEnabled {
-		commandrouter.SetSignatureVerification(rawCmdHandler, commandrouter.SignatureVerificationOptions{Active: activeVerdict}, logger)
+		signatureBaseline = commandrouter.NewSignatureBaseline(constants.SIGNATURE_BASELINE_FILE)
+		commandrouter.SetSignatureVerification(rawCmdHandler, commandrouter.SignatureVerificationOptions{Active: activeVerdict, Baseline: signatureBaseline}, logger)
 		poller.SetVerificationLookup(func(instance string, generation uint64, id, url string) (string, bool) {
 			st, ok := activeVerdict.Lookup(sigverify.Fence{Instance: instance, Generation: generation}, id, url)
 			return string(st), ok
 		})
+	} else if err := commandrouter.ForgetSignatureBaseline(constants.SIGNATURE_BASELINE_FILE); err != nil {
+		logger.Warn("Could not drop the signature baseline", zap.Error(err))
 	}
 	// player_status carries whatever overlay is currently on screen (issue
 	// #381) — wired further below, once setupNarrator exists too (see
@@ -1625,6 +1649,11 @@ func initializeApp(
 	// health cursor, status force-refresh, pairing, idle default, offline-cache
 	// replay-scope resync.
 	session.RegisterReconciler("sleep-invalidate", sleepInvalidateReconciler(executor, logger))
+	// Before content-policy and idle-default: the casts saved from before
+	// verification go first, and the default then fills the stopped screen.
+	if signatureBaseline != nil {
+		session.RegisterReconciler("signature-baseline", signatureBaselineReconciler(signatureBaseline, nativePlayer, logger))
+	}
 	// Content policy MUST reconcile before playlist-recompute. A freshly
 	// initialized player starts on default policy, so a recompute that
 	// force-pushes a scheduled cohort first would have its mature items

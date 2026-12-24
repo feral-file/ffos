@@ -44,7 +44,7 @@ func setup(t *testing.T) *testSetup {
 	mockJSON := mocks.NewMockJSON(ctrl)
 	mockIO := mocks.NewMockIO(ctrl)
 
-	client := dp1.New(mockHTTPClient, mockJSON, mockIO, logger, false, true)
+	client := dp1.New(mockHTTPClient, mockJSON, mockIO, logger, false, false)
 
 	// Catalog editions are decoded one at a time through the JSON wrapper;
 	// decode those for real. Matched on the target type, so it never takes a

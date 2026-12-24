@@ -17,6 +17,7 @@ import (
 	"github.com/feral-file/ffos-user/components/feral-controld/commands"
 	"github.com/feral-file/ffos-user/components/feral-controld/mintpairing"
 	"github.com/feral-file/ffos-user/components/feral-controld/playercontrol"
+	"github.com/feral-file/ffos-user/components/feral-controld/sigverify"
 )
 
 // nativeDefaultPlaylistURL is the playlist an FF1 shows when nothing else is
@@ -168,7 +169,7 @@ func nativeIdleDefaultReconciler(def func(context.Context, bool) (interface{}, e
 // idleDefaultRefused reports the router's deterministic refusals: the same
 // document would get the same answer on every retry.
 func idleDefaultRefused(err error) bool {
-	return commandrouter.IsContentBlocked(err) || commandrouter.IsSourceUnreachable(err) || commandrouter.IsPlaylistInvalid(err)
+	return commandrouter.IsContentBlocked(err) || commandrouter.IsSourceUnreachable(err) || commandrouter.IsPlaylistInvalid(err) || sigverify.IsRefused(err)
 }
 
 func nativePairingReconciler(pairing mintpairing.Service) func(context.Context) {

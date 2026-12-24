@@ -29,6 +29,14 @@ import (
 // (feralfile-bot F1 on PR #454, 2026-11-10).
 const recastSchedulerSourceHint = "recastSchedulerSource"
 
+// derivedDocument marks, under derivedDocumentHint, a display call controld
+// built itself out of a document it had already admitted (a recently played
+// work). Such a document carries no signature to check. A decoded wire command
+// cannot produce this type, and a recast is recognized by its source hint.
+type derivedDocument struct{}
+
+const derivedDocumentHint = "derivedDocument"
+
 // SetSeriesPlayback wires the device-level series-playback override store, if
 // h supports it (the concrete *handler built by New, not the gate wrapper) —
 // same pattern as SetContentPolicy.

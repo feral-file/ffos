@@ -207,6 +207,17 @@ func (p *Playlist) BindOriginal(raw []byte, verdict *sigverify.Verdict) {
 	p.Original = originalDocument(p.ID, raw, verdict)
 }
 
+// CheckCached refuses a stored copy DP-1 §7.1 cannot be established for. A
+// dynamic download is stored hydrated, so its bytes no longer match what was
+// signed; it was judged when it was downloaded and is not judged again.
+func (p *Playlist) CheckCached(raw []byte) error {
+	if p.HasDynamicContent() {
+		return nil
+	}
+	verdict := sigverify.Verify(raw)
+	return verdict.Refusal()
+}
+
 // BindCachedOriginal recovers native provenance only if the stored document
 // still verifies. Static downloads can preserve publisher bytes, but older
 // records and dynamic downloads can be rewritten and cannot be distinguished
@@ -748,7 +759,17 @@ func (d *dp1) fetchPlaylist(url string) (Playlist, json.RawMessage, error) {
 	var verdict *sigverify.Verdict
 	if d.verify {
 		v := sigverify.Verify(bytes)
+		if v.LegacyPresent && v.Status == sigverify.StatusUnsigned {
+			v.VerifyLegacy(bytes, d.feedKeys(resp.Request.URL)...)
+		}
 		verdict = &v
+	}
+	// Refused here, before any caller can run the dynamicQuery the document
+	// names.
+	if err := verdict.Refusal(); err != nil {
+		d.logger.Warn("Refusing playlist: its signature is not established",
+			zap.String("url", url), zap.Error(err))
+		return Playlist{}, nil, err
 	}
 	playlist.BindOriginal(bytes, verdict)
 
