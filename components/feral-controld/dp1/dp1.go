@@ -707,14 +707,16 @@ func (d *dp1) processDynamicPlaylistSpec(ctx context.Context, playlist Playlist,
 		})
 		if bad := slices.IndexFunc(batch, func(item dp1playlist.PlaylistItem) bool {
 			return badOverrideMargin(item.Override)
-		}); bad >= 0 && !hasDiscarded {
+		}); bad >= 0 {
 			// batch omits what the SDK discarded; count those back in.
 			for _, at := range invalidAt {
 				if at <= bad {
 					bad++
 				}
 			}
-			firstPointers, firstDiscardedIndex, hasDiscarded = []string{"/items/override/display/margin"}, offset+bad, true
+			if !hasDiscarded || offset+bad < firstDiscardedIndex {
+				firstPointers, firstDiscardedIndex, hasDiscarded = []string{"/items/override/display/margin"}, offset+bad, true
+			}
 		}
 		discarded += len(batch) - len(kept)
 		discarded += discardedInPage

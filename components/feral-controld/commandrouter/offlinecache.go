@@ -793,8 +793,8 @@ func (h *handler) resolveOfflineCachePlaylist(ctx context.Context, args map[stri
 		return nil, fmt.Errorf("request must include playlistUrl or dp1_call")
 	}
 
-	// A dynamic item has no document bytes of its own to read a
-	// seriesPlayback from.
+	// An item a query answered has no document bytes of its own to read a
+	// seriesPlayback from; the playlist's own items beside a query do.
 	rawForModes := raw
 	if playlist.HasDynamicContent() {
 		hydrated, err := h.dp1.HydrateDynamicPlaylist(ctx, *playlist)
@@ -806,6 +806,10 @@ func (h *handler) resolveOfflineCachePlaylist(ctx context.Context, args map[stri
 			return nil, fmt.Errorf("failed to encode resolved playlist: %w", err)
 		}
 		playlist, raw, rawForModes = hydrated, encoded, nil
+		if hydrated.QueryAppended() {
+			// Its own items come first, so they line up by index.
+			rawForModes = encoded
+		}
 	}
 
 	plan, order := h.dp1.ResolveSeriesDownloadPlan(ctx, *playlist, rawForModes, includePast)

@@ -1728,3 +1728,51 @@ func TestCommandHandler_Process_GetMintPairingSessionDuringReset(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, "disabled", result.(map[string]any)["error"].(map[string]any)["code"])
 }
+
+// The items a playlist has beside its dynamicQuery are sent at once; the
+// refresh that appends the query's results is asked for only when the player
+// took them.
+func TestCommandHandler_Process_DisplayPlaylist_StaticItemsAskForTheQueryRefresh(t *testing.T) {
+	for name, tc := range map[string]struct {
+		accepted bool
+		forced   int
+	}{
+		"player accepted": {accepted: true, forced: 1},
+		"player rejected": {accepted: false, forced: 0},
+	} {
+		t.Run(name, func(t *testing.T) {
+			ctrl := gomock.NewController(t)
+			defer ctrl.Finish()
+			player := mocks.NewMockPlayer(ctrl)
+			poller := mocks.NewMockStatusPoller(ctrl)
+			poller.EXPECT().ForceRefresh().AnyTimes()
+			resolver := newPassthroughMockDP1(ctrl)
+			resolver.EXPECT().ProcessDynamicPlaylistForCast(gomock.Any(), gomock.Any(), gomock.Any()).
+				DoAndReturn(func(_ context.Context, p dp1.Playlist, _ *dp1.SeriesPlaybackMode) (*dp1.Playlist, dp1.CastPlan, error) {
+					return &p, dp1.CastPlan{}, nil
+				}).Times(1)
+			handler := commandrouter.New(newRoutableExecutor(ctrl), mocks.CommandSender{Player: player},
+				resolver, poller, nil, nil, nil, nil, wrapper.NewJSON(), zaptest.NewLogger(t))
+			refresher := &fakePolicyRefresher{}
+			commandrouter.SetPolicyRefresher(handler, refresher, zaptest.NewLogger(t))
+			player.EXPECT().Send(gomock.Any()).Return(map[string]interface{}{
+				"message": map[string]interface{}{"ok": tc.accepted},
+			}, nil).Times(1)
+
+			_, _ = handler.Process(context.Background(), commands.Command{
+				Type: commands.CMD_DISPLAY_PLAYLIST,
+				Arguments: map[string]interface{}{"dp1_call": map[string]interface{}{
+					"dpVersion": "1.1.0", "title": "t",
+					"items": []interface{}{map[string]interface{}{"source": "https://example.com/a"}},
+					"dynamicQuery": map[string]interface{}{
+						"profile": "graphql-v1", "endpoint": "https://example.com/graphql",
+						"query":           "query { items { source } }",
+						"responseMapping": map[string]interface{}{"itemsPath": "data.items", "itemSchema": "dp1/1.0"},
+					},
+				}},
+			})
+
+			assert.Equal(t, tc.forced, refresher.forced)
+		})
+	}
+}
