@@ -14,6 +14,7 @@ import (
 	"github.com/feral-file/ffos-user/components/feral-controld/commands"
 	"github.com/feral-file/ffos-user/components/feral-controld/dp1"
 	"github.com/feral-file/ffos-user/components/feral-controld/offlinecache"
+	"github.com/feral-file/ffos-user/components/feral-controld/sigverify"
 	"github.com/feral-file/ffos-user/components/feral-controld/status"
 )
 
@@ -775,6 +776,14 @@ func (h *handler) resolveOfflineCachePlaylist(ctx context.Context, args map[stri
 		if err := dp1.CheckInlineCast(h.logger, "dp1_call", playlistBytes); err != nil {
 			return nil, err
 		}
+		// Judged here because the stored copy cannot be: what is saved may be
+		// re-serialized, so it no longer matches what the signer covered.
+		if h.verifySignatures {
+			verdict := sigverify.Verify(playlistBytes)
+			if err := verdict.Refusal(); err != nil {
+				return nil, err
+			}
+		}
 		if err := h.json.Unmarshal(playlistBytes, &playlist); err != nil {
 			return nil, fmt.Errorf("failed to unmarshal playlist: %w", err)
 		}
@@ -876,6 +885,9 @@ func (h *handler) loadCachedPlaylistForURL(ctx context.Context, url string) (*dp
 		return nil, dp1.CastPlan{}, fmt.Errorf("offline cache: parse cached playlist for %s: %w", url, err)
 	}
 	if h.verifySignatures {
+		if err := playlist.CheckCached(raw); err != nil {
+			return nil, dp1.CastPlan{}, fmt.Errorf("offline cache: cached playlist for %s: %w", url, err)
+		}
 		playlist.BindCachedOriginal(raw)
 	}
 	mode := h.currentSeriesPlaybackMode()

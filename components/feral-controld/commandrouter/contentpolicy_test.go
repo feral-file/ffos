@@ -27,6 +27,7 @@ import (
 	"github.com/feral-file/ffos-user/components/feral-controld/mocks"
 	"github.com/feral-file/ffos-user/components/feral-controld/playerlink"
 	"github.com/feral-file/ffos-user/components/feral-controld/playlistschedule"
+	"github.com/feral-file/ffos-user/components/feral-controld/sigverify"
 	"github.com/feral-file/ffos-user/components/feral-controld/wrapper"
 )
 
@@ -1405,4 +1406,21 @@ func TestValidationPointersCapsASenderChosenMemberName(t *testing.T) {
 
 	short := "/items/3/source"
 	require.Equal(t, []string{short}, dp1.ValidationPointers(errors.New("x\n- at '"+short+"': bad")))
+}
+
+// A replayed work is a document controld built from one it already admitted, so
+// it carries no signature and plays with verification on.
+func TestPlayRecentlyPlayedPlaysWithSignatureVerificationOn(t *testing.T) {
+	h, player, poller := newPolicyHandlerWithPoller(t)
+	commandrouter.SetSignatureVerification(h, commandrouter.SignatureVerificationOptions{Active: &sigverify.Active{}}, zaptest.NewLogger(t))
+	poller.EXPECT().ForceRefresh().Times(1)
+	setHistoryRecord(t, h, "rp-10", map[string]any{"id": "retained", "source": "https://example.test/retained"}, "curated")
+	player.EXPECT().Send(gomock.Any()).Return(map[string]interface{}{"message": map[string]interface{}{"ok": true}}, nil).Times(1)
+
+	result, err := h.Process(context.Background(), commands.Command{
+		Type: commands.CMD_PLAY_RECENTLY_PLAYED, Arguments: map[string]any{"recordId": "rp-10"},
+	})
+
+	require.NoError(t, err)
+	require.Equal(t, "rp-10", result.(map[string]interface{})["recordId"])
 }

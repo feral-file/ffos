@@ -112,6 +112,18 @@ func TestCommandHandler_Process_DisplayPlaylist_URL_ReportsVerdictFromResolver(t
 // inlineCast returns the command plus the mock JSON expectations the
 // dp1_call branch drives: Marshal of the map yields rawBytes (what the
 // handler verifies), Unmarshal of those bytes yields typed.
+// signedDoc returns doc carrying one feed signature over it, so it is admitted.
+func signedDoc(t *testing.T, doc string) []byte {
+	t.Helper()
+	_, priv, err := ed25519.GenerateKey(rand.Reader)
+	require.NoError(t, err)
+	entry, err := sign.SignMultiEd25519([]byte(doc), priv, dp1playlist.RoleFeed, "2026-09-12T00:00:00Z")
+	require.NoError(t, err)
+	entryJSON, err := json.Marshal(entry)
+	require.NoError(t, err)
+	return []byte(strings.TrimSuffix(doc, "}") + `,"signatures":[` + string(entryJSON) + `]}`)
+}
+
 func inlineCast(ts *testSetup, rawBytes []byte, typed *dp1.Playlist) commands.Command {
 	playlistMap := map[string]any{"marker": "inline"}
 	ts.mockJSON.EXPECT().Marshal(playlistMap).Return(rawBytes, nil).Times(1)
@@ -143,29 +155,20 @@ func inlineTyped(id string) *dp1.Playlist {
 	}}
 }
 
-// TestCommandHandler_Process_DisplayPlaylist_Inline_UnsignedStillPlays is
-// today's ordinary app display request: no signatures at all. It plays, the reply says
-// so, and the slot records it.
-func TestCommandHandler_Process_DisplayPlaylist_Inline_UnsignedStillPlays(t *testing.T) {
+// An unsigned document is not played (DP-1 §7.1.3): nothing reaches the
+// player and the sender is told why.
+func TestCommandHandler_Process_DisplayPlaylist_Inline_UnsignedRefused(t *testing.T) {
 	ts := setup(t)
 	defer ts.teardown()
-	active := wireVerification(ts)
+	wireVerification(ts)
 
 	raw := []byte(`{"dpVersion":"1.1.0","id":"app-1","title":"t","items":[{"id":"i","source":"https://example.com/a","duration":10,"license":"open"}]}`)
-	command := inlineCast(ts, raw, inlineTyped("app-1"))
-	ts.mockPlayer.EXPECT().Send(gomock.Any()).Return(playerOkResponse(), nil).Times(1)
-	ts.mockStatusPoller.EXPECT().ForceRefresh().Times(1)
 
-	result, err := ts.handler.Process(ts.ctx, command)
+	result, err := ts.handler.Process(ts.ctx, inlineCast(ts, raw, inlineTyped("app-1")))
 
-	require.NoError(t, err)
-	msg := replyMessage(t, result)
-	assert.Equal(t, true, msg["ok"])
-	assert.Equal(t, "unsigned", msg["signatureStatus"])
-	assert.NotContains(t, msg, "signers")
-	st, found := active.Lookup(castAt, "app-1", "")
-	assert.True(t, found)
-	assert.Equal(t, sigverify.StatusUnsigned, st)
+	require.Nil(t, result)
+	require.True(t, sigverify.IsRefused(err), "got %v", err)
+	assert.Equal(t, "sigInvalid: unsigned", err.Error())
 }
 
 // TestCommandHandler_Process_DisplayPlaylist_Inline_VerifiesMarshaledBytes
@@ -250,13 +253,12 @@ func TestCommandHandler_Process_DisplayPlaylist_Inline_VerifiesWireTokenNotRemar
 	assert.Equal(t, sigverify.StatusValid, st)
 }
 
-// TestCommandHandler_Process_DisplayPlaylist_Inline_InvalidStillPlaysAndReports:
-// phase 1 is observation only — a tampered document plays, but the reply
-// names the failed signer and the sanitized reason.
-func TestCommandHandler_Process_DisplayPlaylist_Inline_InvalidStillPlaysAndReports(t *testing.T) {
+// A signature that was checked and does not match stops the cast: nothing
+// reaches the player and the sender is told why.
+func TestCommandHandler_Process_DisplayPlaylist_Inline_WrongSignatureRefused(t *testing.T) {
 	ts := setup(t)
 	defer ts.teardown()
-	active := wireVerification(ts)
+	wireVerification(ts)
 
 	var doc map[string]any
 	require.NoError(t, json.Unmarshal(signedFixture(t), &doc))
@@ -265,23 +267,29 @@ func TestCommandHandler_Process_DisplayPlaylist_Inline_InvalidStillPlaysAndRepor
 	require.NoError(t, err)
 
 	command := inlineCast(ts, tampered, inlineTyped("pl-tampered"))
-	ts.mockPlayer.EXPECT().Send(gomock.Any()).Return(playerOkResponse(), nil).Times(1)
-	ts.mockStatusPoller.EXPECT().ForceRefresh().Times(1)
 
 	result, err := ts.handler.Process(ts.ctx, command)
 
-	require.NoError(t, err, "phase 1 never rejects")
-	msg := replyMessage(t, result)
-	assert.Equal(t, true, msg["ok"])
-	assert.Equal(t, "invalid", msg["signatureStatus"])
-	signers := msg["signers"].([]any)
-	require.Len(t, signers, 1)
-	signer := signers[0].(map[string]any)
-	assert.Equal(t, false, signer["ok"])
-	assert.Equal(t, sigverify.ReasonPayloadHashMismatch, signer["reason"])
-	st, found := active.Lookup(castAt, "pl-tampered", "")
-	assert.True(t, found)
-	assert.Equal(t, sigverify.StatusInvalid, st)
+	require.Nil(t, result)
+	require.True(t, sigverify.IsRefused(err), "got %v", err)
+	assert.Equal(t, "sigInvalid: feed signature invalid: payload_hash mismatch", err.Error())
+}
+
+// A URL the publisher now serves with a wrong signature is refused; the copy
+// downloaded earlier does not stand in for it.
+func TestCommandHandler_Process_DisplayPlaylist_WrongSignatureSkipsCache(t *testing.T) {
+	ts := setup(t)
+	defer ts.teardown()
+	ts.handler = commandrouter.New(ts.mockExecutor, &recordingPlaylistPlayer{}, ts.mockDP1, ts.mockStatusPoller, nil, mocks.NewMockOfflineCacheService(ts.ctrl), nil, nil, ts.mockJSON, ts.logger)
+	wireVerification(ts)
+
+	url := "https://feed.example/p.json"
+	refused := &sigverify.RefusedError{Reason: "feed signature invalid: signature invalid"}
+	ts.mockDP1.EXPECT().ProcessPlaylistURLForCast(ts.ctx, url, gomock.Any()).Return(nil, dp1.CastPlan{}, refused)
+
+	_, err := ts.handler.Process(ts.ctx, displayPlaylistURLCommand(url))
+
+	require.True(t, sigverify.IsRefused(err), "got %v", err)
 }
 
 // TestCommandHandler_Process_DisplayPlaylist_LogsBoundedPlaylistID pins the
@@ -295,7 +303,7 @@ func TestCommandHandler_Process_DisplayPlaylist_LogsBoundedPlaylistID(t *testing
 	wireVerification(ts)
 
 	hugeID := strings.Repeat("x", 1<<20)
-	raw := []byte(`{"dpVersion":"1.1.0","id":"` + hugeID + `","title":"t","items":[{"source":"https://example.com/a"}]}`)
+	raw := signedDoc(t, `{"dpVersion":"1.1.0","id":"`+hugeID+`","title":"t","items":[{"source":"https://example.com/a"}]}`)
 	command := inlineCast(ts, raw, inlineTyped(hugeID))
 	ts.mockPlayer.EXPECT().Send(gomock.Any()).Return(playerOkResponse(), nil).Times(1)
 	ts.mockStatusPoller.EXPECT().ForceRefresh().Times(1)
@@ -472,8 +480,6 @@ func TestCommandHandler_Process_DisplayPlaylist_PublishesInsidePushLock(t *testi
 func TestNativeCommandBindsVerdictToOriginalDocument(t *testing.T) {
 	for _, tc := range []struct{ status, doc string }{
 		{"valid", strings.TrimSpace(string(signedFixture(t)))},
-		{"unsigned", `{"dpVersion":"1.1.0", "id":"p","title":"A & B","items":[{"source":"https://example.org/work","license":"open"}]}`},
-		{"invalid", `{"dpVersion":"1.1.0", "id":"p","title":"A & B","items":[{"source":"https://example.org/work","license":"open"}],"signatures":[{}]}`},
 	} {
 		t.Run(tc.status, func(t *testing.T) {
 			ts := setup(t)
@@ -506,7 +512,7 @@ func TestCommandHandler_Process_DisplayPlaylist_BindsVerdictToTheHostCast(t *tes
 	defer ts.teardown()
 	active := wireVerification(ts)
 
-	raw := []byte(`{"dpVersion":"1.1.0","id":"app-1","title":"t","items":[{"id":"i","source":"https://example.com/a"}]}`)
+	raw := signedDoc(t, `{"dpVersion":"1.1.0","id":"app-1","title":"t","items":[{"id":"i","source":"https://example.com/a"}]}`)
 	command := inlineCast(ts, raw, inlineTyped("app-1"))
 	ts.mockPlayer.EXPECT().Send(gomock.Any()).Return(playerOkResponse(), nil).Times(1)
 	ts.mockStatusPoller.EXPECT().ForceRefresh().Times(1)
@@ -530,7 +536,7 @@ func TestCommandHandler_Process_DisplayPlaylist_ReplyWithoutRuntimeAttestsNothin
 	defer ts.teardown()
 	active := wireVerification(ts)
 
-	raw := []byte(`{"dpVersion":"1.1.0","id":"app-1","title":"t","items":[{"id":"i","source":"https://example.com/a"}]}`)
+	raw := signedDoc(t, `{"dpVersion":"1.1.0","id":"app-1","title":"t","items":[{"id":"i","source":"https://example.com/a"}]}`)
 	command := inlineCast(ts, raw, inlineTyped("app-1"))
 	ts.mockPlayer.EXPECT().Send(gomock.Any()).
 		Return(map[string]any{"message": map[string]any{"ok": true}}, nil).Times(1)
@@ -551,7 +557,7 @@ func TestCommandHandler_Process_SchedulePlay_AttestsNothing(t *testing.T) {
 	defer ts.teardown()
 	active := wireVerification(ts)
 
-	raw := []byte(`{"dpVersion":"1.1.0","id":"later-1","title":"t","items":[{"id":"i","source":"https://example.com/a"}]}`)
+	raw := signedDoc(t, `{"dpVersion":"1.1.0","id":"later-1","title":"t","items":[{"id":"i","source":"https://example.com/a"}]}`)
 	command := inlineCast(ts, raw, inlineTyped("later-1"))
 	command.Arguments["intent"] = map[string]any{"action": "schedule_play", "schedule_time": "2026-09-13T00:00:00Z"}
 	ts.mockPlayer.EXPECT().Send(gomock.Any()).Return(playerOkResponse(), nil).Times(1)
@@ -599,7 +605,7 @@ func TestCommandHandler_Process_FutureOnlyCast_AttestsNothing(t *testing.T) {
 	defer ts.teardown()
 	active := wireVerification(ts)
 
-	raw := []byte(`{"dpVersion":"1.1.0","id":"later-1","title":"t","items":[{"id":"i","source":"https://example.com/a","displayAt":"2999-01-01T00:00:00Z"}]}`)
+	raw := signedDoc(t, `{"dpVersion":"1.1.0","id":"later-1","title":"t","items":[{"id":"i","source":"https://example.com/a","displayAt":"2999-01-01T00:00:00Z"}]}`)
 	typed := inlineTyped("later-1")
 	future := "2999-01-01T00:00:00Z"
 	typed.Items[0].DisplayAt = &future
@@ -625,7 +631,7 @@ func TestCommandHandler_Process_ControllerSoftRefresh_AttestsNothing(t *testing.
 	defer ts.teardown()
 	active := wireVerification(ts)
 
-	raw := []byte(`{"dpVersion":"1.1.0","id":"pl-x","title":"t","items":[{"id":"i","source":"https://example.com/a"}]}`)
+	raw := signedDoc(t, `{"dpVersion":"1.1.0","id":"pl-x","title":"t","items":[{"id":"i","source":"https://example.com/a"}]}`)
 	command := inlineCast(ts, raw, inlineTyped("pl-x"))
 	command.Arguments["refresh"] = true
 	ts.mockPlayer.EXPECT().Send(gomock.Any()).Return(playerOkResponse(), nil).AnyTimes()
@@ -638,4 +644,24 @@ func TestCommandHandler_Process_ControllerSoftRefresh_AttestsNothing(t *testing.
 		_, found := active.Lookup(sigverify.Fence{Instance: castAt.Instance, Generation: gen}, "pl-x", "")
 		assert.False(t, found, "generation %d", gen)
 	}
+}
+
+// An inline download is judged when it is saved, since the stored copy cannot
+// be judged later.
+func TestCommandHandler_DownloadPlaylist_WrongSignatureRefused(t *testing.T) {
+	ts := setup(t)
+	defer ts.teardown()
+	cache := mocks.NewMockOfflineCacheService(ts.ctrl)
+	cache.EXPECT().ClearBarrier().Return(uint64(0)).AnyTimes()
+	h := commandrouter.New(ts.mockExecutor, &recordingPlaylistPlayer{}, ts.mockDP1, ts.mockStatusPoller, nil, cache, nil, nil, wrapper.NewJSON(), ts.logger)
+	commandrouter.SetSignatureVerification(h, commandrouter.SignatureVerificationOptions{Active: &sigverify.Active{}}, ts.logger)
+
+	var cmd commands.Command
+	require.NoError(t, json.Unmarshal([]byte(`{"command":"downloadPlaylist","request":{"dp1_call":{"dpVersion":"1.1.0","title":"t","items":[{"source":"https://example.org/w"}],"signatures":[{}]}}}`), &cmd))
+	result, err := h.Process(t.Context(), cmd)
+
+	require.NoError(t, err)
+	reply := result.(map[string]any)
+	assert.Equal(t, false, reply["ok"])
+	assert.Contains(t, fmt.Sprint(reply), "sigInvalid")
 }

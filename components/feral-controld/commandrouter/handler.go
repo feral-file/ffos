@@ -629,7 +629,7 @@ func (h *handler) Process(ctx context.Context, command commands.Command) (interf
 		// re-admitted as "curated" and filtered out — History would offer a
 		// work it can never put back. An unrecognized stored value falls back
 		// to the strict curated default rather than failing the replay.
-		replayArgs := map[string]interface{}{"dp1_call": dp1Call}
+		replayArgs := map[string]interface{}{"dp1_call": dp1Call, derivedDocumentHint: derivedDocument{}}
 		if recorded := record.Context; recorded != "" {
 			if normalized, ctxErr := contentpolicy.NormalizeContext(recorded); ctxErr == nil {
 				replayArgs["contentContext"] = string(normalized)
@@ -787,6 +787,9 @@ func (h *handler) Process(ctx context.Context, command commands.Command) (interf
 			// in-process call can.
 			recastSource, isRecast := command.Arguments[recastSchedulerSourceHint].(playlistschedule.Source)
 			delete(command.Arguments, recastSchedulerSourceHint)
+			_, derived := command.Arguments[derivedDocumentHint].(derivedDocument)
+			derived = derived || isRecast
+			delete(command.Arguments, derivedDocumentHint)
 			// The content-policy lock is taken further down, immediately before
 			// the filter, NOT here: URL and dynamic resolution between here and
 			// there are network-bound (the shared 30s HTTP timeout on a
@@ -866,6 +869,11 @@ func (h *handler) Process(ctx context.Context, command commands.Command) (interf
 				}
 
 				playlist, seriesCastPlan, err = h.dp1.ProcessPlaylistURLForCast(ctx, url, deviceSeriesMode)
+				// A refused signature is the publisher's current answer, not a
+				// network fault: no older cached copy stands in for it.
+				if sigverify.IsRefused(err) {
+					return nil, err
+				}
 				if err != nil {
 					// Live DP-1 resolution failed — most commonly, the
 					// device has no network right now. Fall back to the
@@ -941,6 +949,12 @@ func (h *handler) Process(ctx context.Context, command commands.Command) (interf
 					return nil, fmt.Errorf("failed to unmarshal playlist: %w", checks.decodeErr)
 				}
 				playlist = checks.playlist
+				// Before the dynamic hydration below, so a refused document's
+				// query is never run.
+				if err = checks.verdict.Refusal(); err != nil && !derived {
+					h.logSignatureVerdict(checks.verdict, playlist.ID, "")
+					return nil, err
+				}
 				if original == nil {
 					original = playlistBytes
 				}
@@ -990,6 +1004,7 @@ func (h *handler) Process(ctx context.Context, command commands.Command) (interf
 						schedulerSource = playlistschedule.Source{
 							StaticDocument: playlistBytes,
 							Verdict:        playlist.Verification,
+							Derived:        derived,
 						}
 					}
 					playlist = &narrowed

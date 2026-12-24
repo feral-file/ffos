@@ -15,8 +15,11 @@ type Source struct {
 	// schedules series: the unexpanded document a later cutover is resolved
 	// from (feral-file/ffos-user#558). Verdict is its signature verdict, not
 	// persisted — after a restart the refresh reports "not verified".
-	StaticDocument []byte             `json:"staticDocument,omitempty"`
-	Verdict        *sigverify.Verdict `json:"-"`
+	StaticDocument []byte `json:"staticDocument,omitempty"`
+	// Derived marks a StaticDocument controld built from an already admitted
+	// one, which has no signature of its own to check again.
+	Derived bool               `json:"derived,omitempty"`
+	Verdict *sigverify.Verdict `json:"-"`
 }
 
 func (s Source) IsZero() bool {
@@ -29,6 +32,7 @@ func snapshotSource(source Source) Source {
 		DynamicPlaylist: cloneSourcePlaylist(source.DynamicPlaylist),
 		ContentContext:  source.ContentContext,
 		StaticDocument:  bytes.Clone(source.StaticDocument),
+		Derived:         source.Derived,
 		Verdict:         source.Verdict,
 	}
 }

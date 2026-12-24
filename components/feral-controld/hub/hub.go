@@ -20,6 +20,7 @@ import (
 	fflogger "github.com/feral-file/ffos-user/components/feral-controld/logger"
 	"github.com/feral-file/ffos-user/components/feral-controld/netmetrics"
 	"github.com/feral-file/ffos-user/components/feral-controld/screenshot"
+	"github.com/feral-file/ffos-user/components/feral-controld/sigverify"
 	"github.com/feral-file/ffos-user/components/feral-controld/status"
 	"github.com/feral-file/ffos-user/components/feral-controld/wrapper"
 	"github.com/feral-file/ffos-user/components/feral-controld/ws"
@@ -293,6 +294,11 @@ func (h *hub) handleCast(w http.ResponseWriter, r *http.Request) {
 		// nothing about its own payload.
 		if commandrouter.IsPlaylistInvalid(err) {
 			h.logger.Warn("Command rejected: playlist is invalid", zap.Error(err))
+			http.Error(w, err.Error(), http.StatusUnprocessableEntity)
+			return
+		}
+		if sigverify.IsRefused(err) {
+			h.logger.Warn("Command rejected: playlist signature is wrong", zap.Error(err))
 			http.Error(w, err.Error(), http.StatusUnprocessableEntity)
 			return
 		}

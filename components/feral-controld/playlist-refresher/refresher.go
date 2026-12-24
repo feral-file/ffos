@@ -470,6 +470,11 @@ func (r *refresher) background(done <-chan struct{}) {
 	for {
 		if err := r.processPlayingPlaylist(esc.forceCast); err != nil {
 			r.logProcessFailure(err)
+			// A wrong signature does not heal by retrying in seconds: leave
+			// the next look to the ticker.
+			if sigverify.IsRefused(err) {
+				break
+			}
 			esc.record(err)
 			if err := r.clock.SleepContext(runCtx, PLAYER_STATUS_POLLING_INTERVAL); err != nil {
 				r.logger.Info("Refresher background goroutine stopped before initial success")
@@ -761,7 +766,11 @@ func (r *refresher) processPlayingPlaylist(forceCast bool) (err error) {
 			// Offline fallback: serve the last successfully cached body for
 			// this URL rather than failing the pass outright, mirroring
 			// resolveDisplayedPlaylist's own URL branch. Only a cache miss
-			// leaves the live error standing.
+			// leaves the live error standing, and so does a wrong signature,
+			// which no older copy stands in for.
+			if sigverify.IsRefused(err) {
+				break
+			}
 			if cached, cacheErr := r.loadCachedPlaylistForURL(schedulerSource.PlaylistURL, currentlyDisplayed, displayFilter); cacheErr == nil {
 				playlist, err = cached, nil
 			}
@@ -779,9 +788,15 @@ func (r *refresher) processPlayingPlaylist(forceCast bool) (err error) {
 			// in-memory verdict. Recover native provenance without changing
 			// what a restored refresh publishes to the public status slot.
 			verdict := schedulerSource.Verdict
-			if verdict == nil && r.activeVerdict != nil {
+			// A saved source may predate this check, so it is judged again.
+			if r.activeVerdict != nil && !schedulerSource.Derived {
 				checked := sigverify.Verify(schedulerSource.StaticDocument)
-				verdict = &checked
+				if err = checked.Refusal(); err != nil {
+					break
+				}
+				if verdict == nil {
+					verdict = &checked
+				}
 			}
 			decoded.BindOriginal(schedulerSource.StaticDocument, verdict)
 			decoded.Verification = schedulerSource.Verdict
@@ -2084,6 +2099,9 @@ func (r *refresher) loadCachedPlaylistForURL(url string, currentlyDisplayed func
 		return nil, fmt.Errorf("offline cache: parse cached playlist for %s: %w", url, err)
 	}
 	if r.activeVerdict != nil {
+		if err := playlist.CheckCached(raw); err != nil {
+			return nil, fmt.Errorf("offline cache: cached playlist for %s: %w", url, err)
+		}
 		playlist.BindCachedOriginal(raw)
 	}
 	return r.resolveSeries(playlist, raw, currentlyDisplayed, displayFilter), nil

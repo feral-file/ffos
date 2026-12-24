@@ -624,7 +624,7 @@ fallback and does not clear controld's displayAt cache; with
 `onlyIfNoPlaylist`, a successful response may mean the player no-opped because
 content was already playing.
 
-**Signature verification (feral-file/ffos-user#307, verify-and-report).**
+**Signature verification (DP-1 §7.1).**
 Every `displayPlaylist` document is verified with dp1-go's DP-1 §7.1 verifier
 at accept time, before dynamic hydration: the URL path verifies the fetched
 bytes and the inline path verifies the caller's own `dp1_call` token exactly
@@ -649,9 +649,11 @@ least one fails: tampered content, placeholder or wrong-key signature,
 unsupported `alg`, a `role` outside the DP-1 §7.1 set
 (`curator`, `feed`, `agent`, `institution`, `licensor`) reported as `malformed signature`, malformed entry), or `unsigned` (no `signatures[]`; a
 legacy v1.0 `signature` string alone also counts as unsigned and is flagged).
-Verification is informational only: the display reply, `player_status`, and device
-logs retain diagnostic verdicts, but signatures never block playback or trigger
-alerts. The silent/notify/strict modes and their setter are retired, and existing
+With verification on (the default) a playlist that is not established under
+§7.1 is refused and not played: the reply is `sigInvalid: <reason>` (the hub
+answers 422; a sealed reply carries `error.code` `sigInvalid`). Unsigned
+documents are refused; the full rule is in `docs/api-design.md`, "DP-1
+signature verification contract notes". The old per-device mode and its
 `signature-verification.json` records are ignored. `device_status` omits the
 mode field, which also hides the setting in older apps. Release this daemon
 before or with the phone change that removes the setting, so older Strict
@@ -681,8 +683,7 @@ DP-1 playlist schema (core with the playlists and content-rating extensions):
 an inline `dp1_call`, a fetched `playlistUrl`, a replay or series re-display
 controld builds, an offline cached copy, and a persisted inline `displayAt`
 source. One that does not is refused as `playlistInvalid`, naming JSON
-pointers only. One allowance: signatures are not judged (a missing or
-malformed one never blocks; see signature verification above). `items` may be
+pointers only. One allowance: signatures are not judged by the schema gate (see signature verification above). `items` may be
 empty only beside `dynamicQuery`, never beside the legacy `dynamicQueries`
 (inline documents aside, below). A series edition that fails the schema
 is dropped on its own; if a series
