@@ -13,10 +13,13 @@ import (
 	"github.com/feral-file/ffos-user/components/feral-controld/playerlink"
 )
 
+// baselinePlayer presents the restored cast just before it is replaced, the
+// latest moment the player can still record it.
 type baselinePlayer struct {
 	calls    []string
 	replaced any
 	fail     string
+	late     bool
 }
 
 func (p *baselinePlayer) Call(_ context.Context, method string, params, result any, _ *playerlink.Preconditions) error {
@@ -26,9 +29,14 @@ func (p *baselinePlayer) Call(_ context.Context, method string, params, result a
 	}
 	if method == "playback.replace" {
 		p.replaced = params
+		p.late = true
 	}
 	if method == "history.list" {
-		return json.Unmarshal([]byte(`{"records":[{"recordId":"old"}]}`), result)
+		records := `{"records":[{"recordId":"old"}]}`
+		if p.late {
+			records = `{"records":[{"recordId":"late"},{"recordId":"old"}]}`
+		}
+		return json.Unmarshal([]byte(records), result)
 	}
 	return nil
 }
@@ -43,10 +51,11 @@ func TestSignatureBaseline(t *testing.T) {
 
 	player := &baselinePlayer{}
 	require.NoError(t, baseline.Record(context.Background(), player))
-	require.Equal(t, []string{"history.list", "playback.replace", "boot.set", "schedule.set"}, player.calls)
+	require.Equal(t, []string{"playback.replace", "boot.set", "schedule.set", "history.list"}, player.calls)
 	require.Equal(t, map[string]any{"playlist": map[string]any{"items": []any{}}}, player.replaced,
 		"a stopped cast could be selected again; an empty one cannot")
 	require.False(t, baseline.Allows("old"))
+	require.False(t, baseline.Allows("late"), "the restored cast can present until it is replaced")
 	require.True(t, baseline.Allows("new"))
 
 	reloaded := commandrouter.NewSignatureBaseline(path)

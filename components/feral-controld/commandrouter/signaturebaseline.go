@@ -68,24 +68,18 @@ type playerCaller interface {
 	Call(ctx context.Context, method string, params, result any, expected *playerlink.Preconditions) error
 }
 
-// Record takes the baseline once: it reads the history ids, clears the cast and
-// the saved boot and scheduled casts, then saves. The cast is replaced by an
-// empty list because a stopped one stays in the player, where playback.select
-// starts it again. Nothing is saved unless every step succeeded, so a failure is
-// taken again.
+// Record takes the baseline once: it clears the cast and the saved boot and
+// scheduled casts, reads the history ids, then saves. The history is read last
+// because the player records a work when it presents: until the old cast is
+// gone it can still add a record the list would miss. The cast is replaced by
+// an empty list because a stopped one stays in the player, where
+// playback.select starts it again. Nothing is saved unless every step
+// succeeded, so a failure is taken again.
 func (b *SignatureBaseline) Record(ctx context.Context, player playerCaller) error {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	if b.recorded {
 		return nil
-	}
-	var history struct {
-		Records []struct {
-			RecordID string `json:"recordId"`
-		} `json:"records"`
-	}
-	if err := player.Call(ctx, "history.list", map[string]any{}, &history, nil); err != nil {
-		return fmt.Errorf("list history: %w", err)
 	}
 	for _, call := range []struct {
 		method string
@@ -98,6 +92,14 @@ func (b *SignatureBaseline) Record(ctx context.Context, player playerCaller) err
 		if err := player.Call(ctx, call.method, call.params, nil, nil); err != nil {
 			return fmt.Errorf("%s: %w", call.method, err)
 		}
+	}
+	var history struct {
+		Records []struct {
+			RecordID string `json:"recordId"`
+		} `json:"records"`
+	}
+	if err := player.Call(ctx, "history.list", map[string]any{}, &history, nil); err != nil {
+		return fmt.Errorf("list history: %w", err)
 	}
 	excluded := make([]string, 0, len(history.Records))
 	for _, record := range history.Records {
