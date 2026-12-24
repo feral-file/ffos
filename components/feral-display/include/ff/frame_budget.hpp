@@ -11,13 +11,16 @@ struct StagePlan {
   Bounds target{};
   unsigned rgb=0;
   uint64_t hits=0;
+  bool valid=false;
   void update(const Json& next,int w,int h,bool cache=true) {
-    if(cache && width==w && height==h && display==next){++hits;return;}
+    if(cache && valid && width==w && height==h && display==next){++hits;return;}
     auto color=display_color(next.value("background","#000000"));
     auto bounds=display_bounds(next,w,h);
+    valid=false;
     if(cache) display=next;
     width=w;height=h;target=bounds;
     rgb=std::stoul(color.substr(1),nullptr,16);
+    valid=cache;
   }
 };
 
@@ -27,22 +30,26 @@ struct DemandWindow {
   std::array<uint64_t,12> history{};
   size_t index=0;
   uint64_t last=0;
-  bool active=false;
+
 
   bool observe(uint64_t timestamp,uint32_t refresh,bool eligible){
     if(!eligible || !timestamp || refresh<16666000 || refresh>16667500){
       *this={};
       return false;
     }
-    if(timestamp==last) return active;
-    if(timestamp<last || timestamp-last>10ULL*refresh) *this={};
+    // A duplicate is not evidence of another presentation. Reject bursts
+    // that average 12 FPS but still need the GPU for back-to-back frames.
+    if(last && (timestamp<=last || timestamp-last<4ULL*refresh-refresh/2 ||
+                timestamp-last>6ULL*refresh+refresh/2)){
+      *this={};
+      return false;
+    }
     const auto previous=history[index];
     history[index]=last=timestamp;
     index=(index+1)%history.size();
     // Allow two refreshes of jitter over twelve presentations.
     const auto elapsed=timestamp-previous;
-    active=previous && elapsed>=58ULL*refresh && elapsed<=62ULL*refresh;
-    return active;
+    return previous && elapsed>=58ULL*refresh && elapsed<=62ULL*refresh;
   }
 };
 }

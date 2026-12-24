@@ -85,7 +85,7 @@ class Presentation {
   StagePlan plan_;
   DemandWindow demand_;
   int budget_fd_=-1;
-  bool eligible_=false;
+  bool eligible_=false, previous_eligible_=false;
   GLuint passthrough_=0;
   GLint opacity_=-1;
   uint64_t fast_=0;

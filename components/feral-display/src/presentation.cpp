@@ -1,4 +1,5 @@
 #include <charconv>
+#include <time.h>
 #include <cstring>
 #include <fcntl.h>
 #include <sys/socket.h>
@@ -20,8 +21,11 @@
 namespace ff {
 namespace {
 GLuint shader(GLenum type, const char* source, bool optional=false) {
-  auto handle = glCreateShader(type); glShaderSource(handle, 1, &source, nullptr); glCompileShader(handle);
-  GLint ok; glGetShaderiv(handle, GL_COMPILE_STATUS, &ok);
+  auto handle = glCreateShader(type);
+  if (!handle && optional) return 0;
+  require(handle, "graphics_error", "Native composition shader allocation failed");
+  glShaderSource(handle, 1, &source, nullptr); glCompileShader(handle);
+  GLint ok=GL_FALSE; glGetShaderiv(handle, GL_COMPILE_STATUS, &ok);
   if(!ok && optional){glDeleteShader(handle);return 0;}
   require(ok, "graphics_error", "Native composition shader failed to compile"); return handle;
 }
@@ -57,18 +61,22 @@ Presentation::Presentation(bool diagnostic_cpu, bool timing_samples, const std::
   const char* vertex = "#version 300 es\nconst vec2 p[4]=vec2[4](vec2(-1,-1),vec2(1,-1),vec2(-1,1),vec2(1,1));out vec2 uv;void main(){gl_Position=vec4(p[gl_VertexID],0,1);uv=vec2((p[gl_VertexID].x+1.)/2.,(1.-p[gl_VertexID].y)/2.);}";
   const char* fragment = "#version 300 es\nprecision mediump float;in vec2 uv;uniform sampler2D tex;uniform float opacity;out vec4 color;void main(){color=texture(tex,uv)*opacity;}";
   auto vs = shader(GL_VERTEX_SHADER, vertex), fs = shader(GL_FRAGMENT_SHADER, fragment);
-  program_ = glCreateProgram(); glAttachShader(program_, vs); glAttachShader(program_, fs); glLinkProgram(program_);
+  program_ = glCreateProgram();
+  require(program_, "graphics_error", "Native composition program allocation failed");
+  glAttachShader(program_, vs); glAttachShader(program_, fs); glLinkProgram(program_);
   if (const char* value=std::getenv("FF_NATIVE_FRAME_BUDGET"); value && std::string(value)=="1") {
     auto pass=shader(GL_FRAGMENT_SHADER,"#version 300 es\nprecision mediump float;in vec2 uv;uniform sampler2D tex;out vec4 color;void main(){color=texture(tex,uv);}",true);
     if(pass){
       passthrough_=glCreateProgram();
-      glAttachShader(passthrough_,vs);
-      glAttachShader(passthrough_,pass);
-      glLinkProgram(passthrough_);
+      if(passthrough_){
+        glAttachShader(passthrough_,vs);
+        glAttachShader(passthrough_,pass);
+        glLinkProgram(passthrough_);
+        GLint linked=GL_FALSE;
+        glGetProgramiv(passthrough_,GL_LINK_STATUS,&linked);
+        if(!linked){glDeleteProgram(passthrough_);passthrough_=0;}
+      }
       glDeleteShader(pass);
-      GLint linked=0;
-      glGetProgramiv(passthrough_,GL_LINK_STATUS,&linked);
-      if(!linked){glDeleteProgram(passthrough_);passthrough_=0;}
     }
     if(const char* fd=std::getenv("FF_NATIVE_FRAME_FD")){
       int n=-1;
@@ -81,7 +89,7 @@ Presentation::Presentation(bool diagnostic_cpu, bool timing_samples, const std::
          fcntl(n,F_SETFD,FD_CLOEXEC)==0) budget_fd_=n;
     }
   }
-  glDeleteShader(vs); glDeleteShader(fs); GLint ok; glGetProgramiv(program_, GL_LINK_STATUS, &ok); require(ok, "graphics_error", "Composition shader link failed");
+  glDeleteShader(vs); glDeleteShader(fs); GLint ok=GL_FALSE; glGetProgramiv(program_, GL_LINK_STATUS, &ok); require(ok, "graphics_error", "Composition shader link failed");
   opacity_=glGetUniformLocation(program_,"opacity");
   std::cerr << "presentation driver=" << SDL_GetCurrentVideoDriver() << " renderer=" << glGetString(GL_RENDERER) << " size=" << width_ << 'x' << height_ << '\n';
 }
@@ -317,8 +325,18 @@ void Presentation::swap(const Surface* artwork) {
   const auto start = std::chrono::steady_clock::now();
   const bool changed = artwork && (artwork->texture != last_frame_texture_ || artwork->frames != last_frame_number_ || drawing_occurrence_ != last_frame_occurrence_);
   if(budget_fd_>=0){
-    const auto last=feedback_->latest();
-    const char demand=demand_.observe(last.timestamp_ns,last.refresh_ns,eligible_)?'1':'0';
+    // Only the preceding swap can renew demand. A pending or discarded
+    // swap has no timestamp, even when latest() still reports an old frame.
+    const auto last=feedback_->outcome(swaps_);
+    timespec now{};
+    const bool timed=last.clock==CLOCK_MONOTONIC && (last.flags & 1u) &&
+                     clock_gettime(CLOCK_MONOTONIC,&now)==0;
+    const auto ns=uint64_t(now.tv_sec)*1000000000ULL+now.tv_nsec;
+    const bool fresh=timed && ns>=last.timestamp_ns && ns-last.timestamp_ns<=7ULL*last.refresh_ns;
+    const bool eligible=changed && eligible_;
+    const char demand=demand_.observe(last.timestamp_ns,last.refresh_ns,
+                                      previous_eligible_ && eligible && fresh)?'1':'0';
+    previous_eligible_=eligible;
     (void)send(budget_fd_,&demand,1,MSG_NOSIGNAL|MSG_DONTWAIT);
   }
   if (changed) ++frame_serial_;
@@ -441,9 +459,7 @@ std::optional<FrameSubmission> Presentation::draw(const Surface* artwork, const 
   // can block the next capture. UI revisions, geometry, pointer motion/expiry
   // and timed label expiry all independently invalidate composition.
   if (draw_key_ == key || !draw_clock_.due(now)) return std::nullopt;
-  eligible_=budget_fd_>=0 && artwork && !overlay_panel && !card_visible_ && !show_loading &&
-      eased.phase==1 && !pointer_visible && !backdrop && !blend.outgoing && blend.opacity==1 &&
-      drawing_occurrence_==last_frame_occurrence_;
+  eligible_=false;
   draw_key_ = key;
   activate();
   pending_layout_ = FrameLayout{};
@@ -511,6 +527,10 @@ std::optional<FrameSubmission> Presentation::draw(const Surface* artwork, const 
   pending_layout_.clean = pending_layout_.artwork && !pending_covered_ && !outgoing_drawn &&
                           blend.opacity >= 1 && eased.phase >= 1 && occurrence && desired &&
                           desired->id == occurrence->id && desired->stage == "presented";
+  eligible_=budget_fd_>=0 && pending_layout_.clean && pending_layout_.masks.empty() &&
+            !overlay_panel && !card_visible_ && !show_loading && !pointer_visible &&
+            !backdrop && !blend.outgoing && blend.opacity==1 &&
+            drawing_occurrence_==last_frame_occurrence_;
   return FrameSubmission{blend.opacity > 0 ? artwork : nullptr};
 }
 void Presentation::submit(const FrameSubmission& frame) {
