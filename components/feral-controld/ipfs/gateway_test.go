@@ -133,3 +133,166 @@ func TestGatewayImportReportsAFullDisk(t *testing.T) {
 	assert.Positive(t, full.Need)
 	assert.Equal(t, 1, asked)
 }
+
+func TestSelectedWorkHedgesGatewayBeforePeerWait(t *testing.T) {
+	const car = "application/vnd.ipld.car; version=1"
+	ref, ok := contentpath.ParseIPFS("ipfs://" + root + "/art/clip.mp4")
+	require.True(t, ok)
+
+	t.Run("fast peer never touches a gateway", func(t *testing.T) {
+		n := &lonely{node: node{files: page}}
+		n.imported.Store(new(string))
+		r := testReader(t, n, Limits{
+			MaxFileBytes: 64, MaxTreeBytes: 64, MaxPaths: 9, MaxDepth: 9,
+			Stall: 5 * time.Second, PeerWait: 2 * time.Second, SelectedGatewayDelay: 100 * time.Millisecond,
+		})
+		var asked atomic.Int32
+		r.UseGateways(web(func(*http.Request) (int, string, string) {
+			asked.Add(1)
+			return 200, car, "blocks"
+		}), []string{"https://one.example"})
+		fg := make(chan struct{})
+		close(fg)
+		tree, err := r.Fetch(WithForeground(t.Context(), fg), ref, "https://own.example", t.TempDir())
+		require.NoError(t, err)
+		assert.Contains(t, tree.Files, "art/clip.mp4")
+		assert.Zero(t, asked.Load())
+	})
+
+	t.Run("silent peer finishes via hedged gateway well before PeerWait", func(t *testing.T) {
+		n := &lonely{node: node{files: page}}
+		r := testReader(t, n, Limits{
+			MaxFileBytes: 64, MaxTreeBytes: 64, MaxPaths: 9, MaxDepth: 9,
+			Stall: 5 * time.Second, PeerWait: 3 * time.Second, SelectedGatewayDelay: 40 * time.Millisecond,
+		})
+		var asked []string
+		r.UseGateways(web(func(q *http.Request) (int, string, string) {
+			asked = append(asked, q.URL.Host+"?"+q.URL.RawQuery)
+			return 200, car, "blocks"
+		}), []string{"https://one.example"})
+		fg := make(chan struct{})
+		close(fg)
+		started := time.Now()
+		tree, err := r.Fetch(WithForeground(t.Context(), fg), ref, "https://own.example", t.TempDir())
+		require.NoError(t, err)
+		assert.Contains(t, tree.Files, "art/clip.mp4")
+		assert.Less(t, time.Since(started), time.Second, "must not wait for 3s PeerWait")
+		assert.Equal(t, []string{"own.example?format=car&dag-scope=entity"}, asked)
+	})
+
+	t.Run("mid-flight promotion triggers hedge without waiting for PeerWait", func(t *testing.T) {
+		n := &lonely{node: node{files: page}}
+		r := testReader(t, n, Limits{
+			MaxFileBytes: 64, MaxTreeBytes: 64, MaxPaths: 9, MaxDepth: 9,
+			Stall: 5 * time.Second, PeerWait: 3 * time.Second, SelectedGatewayDelay: 30 * time.Millisecond,
+		})
+		r.UseGateways(web(func(*http.Request) (int, string, string) {
+			return 200, car, "blocks"
+		}), []string{"https://one.example"})
+		fg := make(chan struct{})
+		go func() {
+			time.Sleep(50 * time.Millisecond)
+			close(fg)
+		}()
+		started := time.Now()
+		tree, err := r.Fetch(WithForeground(t.Context(), fg), ref, "https://own.example", t.TempDir())
+		require.NoError(t, err)
+		assert.Contains(t, tree.Files, "art/clip.mp4")
+		assert.Less(t, time.Since(started), time.Second)
+	})
+
+	t.Run("partial entity hedge continues with dag-scope=all without repeating entity", func(t *testing.T) {
+		n := &lonely{node: node{files: page}}
+		r := testReader(t, n, Limits{
+			MaxFileBytes: 64, MaxTreeBytes: 64, MaxPaths: 9, MaxDepth: 9,
+			Stall: 5 * time.Second, PeerWait: 200 * time.Millisecond, SelectedGatewayDelay: 25 * time.Millisecond,
+		})
+		var asked []string
+		r.UseGateways(web(func(q *http.Request) (int, string, string) {
+			asked = append(asked, q.URL.Host+":"+q.URL.Query().Get("dag-scope"))
+			if q.URL.Query().Get("dag-scope") == "entity" {
+				return 200, car, "partial"
+			}
+			return 200, car, "blocks"
+		}), []string{"https://one.example"})
+		fg := make(chan struct{})
+		close(fg)
+		tree, err := r.Fetch(WithForeground(t.Context(), fg), ref, "https://own.example", t.TempDir())
+		require.NoError(t, err)
+		assert.Contains(t, tree.Files, "art/clip.mp4")
+		assert.Equal(t, []string{"own.example:entity", "own.example:all"}, asked)
+	})
+
+	t.Run("dead gateways leave slow peer uninterrupted", func(t *testing.T) {
+		// Peer delivers after gateways have failed, before PeerWait elapses.
+		n := &lonely{node: node{files: page}}
+		peerReady := make(chan struct{})
+		slowNode := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if strings.HasSuffix(r.URL.Path, "/dag/import") {
+				n.ServeHTTP(w, r)
+				return
+			}
+			select {
+			case <-peerReady:
+				n.node.ServeHTTP(w, r)
+			case <-r.Context().Done():
+			}
+		})
+		r := testReader(t, slowNode, Limits{
+			MaxFileBytes: 64, MaxTreeBytes: 64, MaxPaths: 9, MaxDepth: 9,
+			Stall: 5 * time.Second, PeerWait: 2 * time.Second, SelectedGatewayDelay: 20 * time.Millisecond,
+		})
+		var asked atomic.Int32
+		r.UseGateways(web(func(*http.Request) (int, string, string) {
+			if asked.Add(1) == 2 {
+				close(peerReady)
+			}
+			return 503, "text/plain", "down"
+		}), []string{"https://one.example"})
+		fg := make(chan struct{})
+		close(fg)
+		tree, err := r.Fetch(WithForeground(t.Context(), fg), ref, "https://own.example", t.TempDir())
+		require.NoError(t, err)
+		assert.Contains(t, tree.Files, "art/clip.mp4")
+		assert.Equal(t, int32(2), asked.Load())
+	})
+
+	t.Run("disk full during hedge stops immediately", func(t *testing.T) {
+		n := &lonely{node: node{files: page}}
+		r := testReader(t, n, Limits{
+			MaxFileBytes: 1 << 30, MaxTreeBytes: 1 << 30, MinFreeBytes: 100,
+			Stall: 5 * time.Second, PeerWait: 3 * time.Second, SelectedGatewayDelay: 20 * time.Millisecond,
+		})
+		r.free = func(string) (int64, error) { return 10, nil }
+		var asked atomic.Int32
+		r.UseGateways(web(func(*http.Request) (int, string, string) {
+			asked.Add(1)
+			return 200, car, strings.Repeat("x", spaceCheckBytes+1<<20)
+		}), []string{"https://one.example", "https://two.example"})
+		fg := make(chan struct{})
+		close(fg)
+		_, err := r.Fetch(WithForeground(t.Context(), fg), ref, "", t.TempDir())
+		var full *DiskFullError
+		require.ErrorAs(t, err, &full)
+		assert.Positive(t, full.Need)
+		assert.Equal(t, int32(1), asked.Load())
+	})
+
+	t.Run("PeerWait shorter than SelectedGatewayDelay falls back at PeerWait", func(t *testing.T) {
+		n := &lonely{node: node{files: page}}
+		r := testReader(t, n, Limits{
+			MaxFileBytes: 64, MaxTreeBytes: 64, MaxPaths: 9, MaxDepth: 9,
+			Stall: 5 * time.Second, PeerWait: 50 * time.Millisecond, SelectedGatewayDelay: 2 * time.Second,
+		})
+		r.UseGateways(web(func(*http.Request) (int, string, string) {
+			return 200, car, "blocks"
+		}), []string{"https://one.example"})
+		fg := make(chan struct{})
+		close(fg)
+		started := time.Now()
+		tree, err := r.Fetch(WithForeground(t.Context(), fg), ref, "https://own.example", t.TempDir())
+		require.NoError(t, err)
+		assert.Contains(t, tree.Files, "art/clip.mp4")
+		assert.Less(t, time.Since(started), 500*time.Millisecond, "selected work must never fall back slower than PeerWait")
+	})
+}

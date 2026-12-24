@@ -248,7 +248,11 @@ func (m *DeviceLocalMaterializer) Prioritize(items []dp1playlist.PlaylistItem, i
 			job.rank.Store(rank)
 		}
 		if contentpath.DeviceLocalSourceScheme(job.source) == contentpath.SchemeIPFS {
-			job.foreground.Store(job.source == selected)
+			isSelected := job.source == selected
+			job.foreground.Store(isSelected)
+			if isSelected {
+				job.markForeground()
+			}
 			m.displace(job)
 		}
 	}

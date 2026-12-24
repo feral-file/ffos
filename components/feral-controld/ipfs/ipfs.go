@@ -75,19 +75,24 @@ type Limits struct {
 	Stall time.Duration
 	// PeerWait is Stall while there is still a gateway to ask instead.
 	PeerWait time.Duration
+	// SelectedGatewayDelay is how long a selected (foreground) work lets peers
+	// run alone before hedging a hash-verified CAR gateway read in parallel.
+	// Zero disables hedging and falls back to PeerWait.
+	SelectedGatewayDelay time.Duration
 	// MinFreeBytes is what the staging volume keeps free.
 	MinFreeBytes int64
 }
 
 // DefaultLimits are the limits a device reads with.
 var DefaultLimits = Limits{
-	MaxFileBytes: 4 << 30,
-	MaxTreeBytes: 1 << 30,
-	MaxPaths:     8192,
-	MaxDepth:     16,
-	Stall:        60 * time.Second,
-	PeerWait:     20 * time.Second,
-	MinFreeBytes: 5 << 30,
+	MaxFileBytes:         4 << 30,
+	MaxTreeBytes:         1 << 30,
+	MaxPaths:             8192,
+	MaxDepth:             16,
+	Stall:                60 * time.Second,
+	PeerWait:             20 * time.Second,
+	SelectedGatewayDelay: 2 * time.Second,
+	MinFreeBytes:         5 << 30,
 }
 
 // DefaultSocketPath is where feral-ipfs.service serves its API.
@@ -252,6 +257,26 @@ func (r *Reader) ask(ctx context.Context, method string, v any) error {
 	return nil
 }
 
+type foregroundKey struct{}
+
+// WithForeground attaches a signal channel that is closed once the work is the
+// viewer's selected (foreground) work. A closed channel arms
+// Limits.SelectedGatewayDelay immediately; an open channel arms it if the work
+// is promoted to foreground while already running.
+func WithForeground(ctx context.Context, ready <-chan struct{}) context.Context {
+	if ready == nil {
+		return ctx
+	}
+	return context.WithValue(ctx, foregroundKey{}, ready)
+}
+
+// ForegroundSignal returns the foreground promotion channel attached by
+// WithForeground, or nil when none was attached.
+func ForegroundSignal(ctx context.Context) <-chan struct{} {
+	ch, _ := ctx.Value(foregroundKey{}).(<-chan struct{})
+	return ch
+}
+
 // Fetch reads the work ref names into dir, which must exist and be empty.
 //
 //   - A file that stands alone (an image, a video, a model) is read by
@@ -262,8 +287,11 @@ func (r *Reader) ask(ctx context.Context, method string, v any) error {
 //     thousands of them in one folder, so the folder is not fetched blindly.
 //   - A folder opens its index.html, as a gateway serves it.
 //
-// Peers are asked first. When they deliver nothing for Limits.PeerWait the
-// gateways are, beginning with the one the playlist named (gateway, "" for
+// Peers are asked first. For a selected work (WithForeground) with
+// Limits.SelectedGatewayDelay > 0, a hash-verified CAR gateway read hedges in
+// parallel after that delay so cold third-party works do not wait on slow DHT
+// peers. Otherwise gateways are asked once peers deliver nothing for
+// Limits.PeerWait, beginning with the one the playlist named (gateway, "" for
 // none), and then the peers once more with all of Limits.Stall.
 func (r *Reader) Fetch(ctx context.Context, ref contentpath.IPFSRef, gateway, dir string) (*Tree, error) {
 	var gateways []string
@@ -278,6 +306,9 @@ func (r *Reader) Fetch(ctx context.Context, ref contentpath.IPFSRef, gateway, di
 		}
 	}
 	if len(gateways) > 0 {
+		if sig := ForegroundSignal(ctx); sig != nil && r.limits.SelectedGatewayDelay > 0 {
+			return r.fetchHedged(ctx, sig, ref, gateways, dir)
+		}
 		tree, err := r.attempt(ctx, ref, dir, r.limits.PeerWait)
 		if errors.Is(err, ErrStalled) {
 			tree, err = r.fetchByGateway(ctx, ref, gateways, dir)

@@ -2,7 +2,8 @@
 
 The FF1 reads an IPFS work by its address alone (feral-file/feral-file#3599, #3661). The address is the hash of the
 content, so the device finds whoever holds it now, checks every block against the hash, keeps the result, and plays it
-from disk. Gateways are asked only when no peer delivers, and what they send is checked against the hash as well.
+from disk. Peers are asked first; for the selected work, a gateway CAR hedges after 2 s if peers have not finished (and
+background prefetches fall back to gateways after 20 s without a byte), with every block checked against its hash as well.
 
 Always on. There is no setting.
 
@@ -13,7 +14,7 @@ feral-controld ── adds ffLocalSource = https://<cid>.ipfs.invalid/…
       ├─► DeviceLocalMaterializer ── unix socket ──► feral-ipfs (Kubo)
       │        │ whole, checked work                  peer:  Feral File's node, always connected
       │        │                                      find:  DHT + public index, together
-      │        ▼                                      fetch: peers, block by block; if none delivers, a gateway
+      │        ▼                                      fetch: peers first; gateway CAR hedged at 2 s (selected) / 20 s stall
       │   offline store                               check: every block against its hash
       ▼        │
    feral-display ◄──┘  waits, or plays something else, until the work is there
@@ -53,8 +54,10 @@ and images are there and nothing lists them. An SVG brings its folder only when 
 is. The selected work goes first, in a fourth slot kept for it, so reads that stall cannot hold it back (feral-file#3673). When the selection moves on, a read still in that slot gives it up and queues again. A new playlist
 drops what was still queued for the old one.
 
-**When no peer delivers.** After 20 s without a byte, controld asks gateways over HTTPS: the one the playlist named, then
-`mediaHealth.ipfsGateways` (Filebase and Pinata by default). Some networks let out only ports 80 and 443, and some holders serve
+**When peers are slow or silent.** Peers are always asked first. For the selected (foreground) work, if peers have not finished
+after 2 s, controld hedges a gateway request over HTTPS in parallel (the one the playlist named, then `mediaHealth.ipfsGateways`,
+Filebase and Pinata by default) so cold third-party works do not wait on DHT discovery or a slow-dripping peer. Background
+prefetches wait 20 s without a byte before asking gateways. Some networks let out only ports 80 and 443, and some holders serve
 gateways but hand no blocks to other nodes. A gateway is trusted for nothing: it is asked for a CAR, the blocks themselves, and the
 node checks each against its hash and refuses the archive at the first that differs (`feral-controld/ipfs/gateway.go`). One that
 serves only web pages is passed over. If no gateway helps, the peers get one more try with the full 60 s. Requests to a gateway go
