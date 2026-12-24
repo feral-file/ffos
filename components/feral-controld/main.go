@@ -1484,6 +1484,11 @@ func initializeApp(
 	if recordPick, ok := playlist_refresher.AcceptedPickRecorder(playlistRefresher); ok {
 		commandrouter.SetAcceptedPickRecorder(rawCmdHandler, recordPick, logger)
 	}
+	// And what a refresh put on the player replaces the plan a series mode
+	// change re-displays from, so it keeps the query results appended since.
+	if recordPlan, ok := commandrouter.RefreshedPlanRecorder(rawCmdHandler); ok {
+		playlist_refresher.SetRefreshedPlanRecorder(playlistRefresher, recordPlan, logger)
+	}
 	if deviceLocalMaterializer != nil {
 		commandrouter.SetDeviceLocalMaterializer(rawCmdHandler, deviceLocalMaterializer, logger)
 		playlist_refresher.SetDeviceLocalMaterializer(playlistRefresher, deviceLocalMaterializer, logger)

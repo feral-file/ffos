@@ -149,7 +149,8 @@ type displayedSeriesCast struct {
 // dp1_call with series groups: plan is the zero value (no segments) for the
 // playlistUrl and dynamic branches, and for a static display request with none, which
 // correctly CLEARS any series this device was previously tracking — a stale
-// entry must not outlive what is actually on screen.
+// entry must not outlive what is actually on screen. Its context and source
+// are kept all the same: a refresh may bring the series (recordRefreshedPlan).
 //
 // Called eagerly, before this request's own preflight/player send, so the entry
 // starts unaccepted and Process settles it with settleSeriesCast once the
@@ -165,22 +166,52 @@ func (h *handler) rememberSeriesCast(playlist dp1.Playlist, plan dp1.CastPlan, c
 	defer h.lastSeriesCast.mu.Unlock()
 	h.lastSeriesCast.seq++
 	h.lastSeriesCast.accepted = false
-	if !plan.HasSeriesGroups() {
-		h.lastSeriesCast.valid = false
-		h.lastSeriesCast.shell = dp1.Playlist{}
-		h.lastSeriesCast.plan = dp1.CastPlan{}
-		h.lastSeriesCast.contentContext = ""
-		h.lastSeriesCast.source = playlistschedule.Source{}
-		return h.lastSeriesCast.seq
-	}
 	shell := playlist
 	shell.Items = nil // rebuilt from plan.Narrow on re-display; the shell carries only playlist-level metadata.
-	h.lastSeriesCast.valid = true
+	h.lastSeriesCast.valid = plan.HasSeriesGroups()
 	h.lastSeriesCast.shell = shell
 	h.lastSeriesCast.plan = plan
 	h.lastSeriesCast.contentContext = contentContext
 	h.lastSeriesCast.source = source
 	return h.lastSeriesCast.seq
+}
+
+// RefreshedPlanRecorder exposes h's recordRefreshedPlan for playlist-refresher
+// to call after a refresh the player accepted, wired in main.go like
+// SeriesPlaybackSource and under the same concrete-handler-only contract.
+func RefreshedPlanRecorder(h Handler) (fn func(dp1.Playlist, dp1.CastPlan), ok bool) {
+	target, ok := h.(*handler)
+	if !ok {
+		return nil, false
+	}
+	return target.recordRefreshedPlan, true
+}
+
+// recordRefreshedPlan replaces the displayed series' plan with the one a
+// refresh just put on the player, so a later re-narrow keeps what the refresh
+// brought: above all a dynamicQuery's results, which a static-first cast does
+// not have yet.
+//
+// The caller holds the player-push lock and has checked the authority token,
+// so playlist is what the accepted entry shows. An unaccepted entry is a newer
+// display request still in flight, or a rejected one, and is left alone. So is
+// the entry when the refresh resolved no series (the catalog may be
+// unreachable): the plan already held can still be re-narrowed.
+//
+// Does not advance seq, for the reason settleSeriesCast does not: a refresh
+// landing while recastForMode runs must not stop it from restoring the entry.
+//
+// Takes only lastSeriesCast.mu: the refresher calls this under its own locks.
+func (h *handler) recordRefreshedPlan(playlist dp1.Playlist, plan dp1.CastPlan) {
+	h.lastSeriesCast.mu.Lock()
+	defer h.lastSeriesCast.mu.Unlock()
+	if !h.lastSeriesCast.accepted || !plan.HasSeriesGroups() {
+		return
+	}
+	playlist.Items = nil
+	h.lastSeriesCast.valid = true
+	h.lastSeriesCast.shell = playlist
+	h.lastSeriesCast.plan = plan
 }
 
 // settleSeriesCast records the player's answer for the entry
@@ -485,12 +516,15 @@ func (h *handler) recastForMode(ctx context.Context, device *dp1.SeriesPlaybackM
 	// there to catch an ordinary one.
 	h.lastSeriesCast.mu.Lock()
 	if h.lastSeriesCast.seq == seqBefore+1 {
-		h.lastSeriesCast.valid = true
-		h.lastSeriesCast.accepted = true
-		h.lastSeriesCast.shell = shell
-		h.lastSeriesCast.plan = plan
-		h.lastSeriesCast.contentContext = contentContext
-		h.lastSeriesCast.source = source
+		// Already valid: a refresh of the re-display recorded a newer plan.
+		if !h.lastSeriesCast.valid {
+			h.lastSeriesCast.valid = true
+			h.lastSeriesCast.accepted = true
+			h.lastSeriesCast.shell = shell
+			h.lastSeriesCast.plan = plan
+			h.lastSeriesCast.contentContext = contentContext
+			h.lastSeriesCast.source = source
+		}
 		for i := range picks {
 			picks[i].Seq = seqBefore + 1
 		}

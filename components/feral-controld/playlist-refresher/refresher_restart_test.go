@@ -29,6 +29,7 @@ import (
 type fakeHost struct {
 	mu   sync.Mutex
 	doc  map[string]any
+	url  *string
 	sent chan struct{}
 }
 
@@ -47,7 +48,10 @@ func (h *fakeHost) Send(_ context.Context, cmd commands.Command) (interface{}, e
 	if refresh, _ := cmd.Arguments["refresh"].(bool); refresh {
 		h.doc["items"] = doc["items"]
 	} else {
-		h.doc = doc
+		h.doc, h.url = doc, nil
+		if url, ok := cmd.Arguments["playlistUrl"].(string); ok {
+			h.url = &url
+		}
 	}
 	h.mu.Unlock()
 	h.sent <- struct{}{}
@@ -57,6 +61,9 @@ func (h *fakeHost) Send(_ context.Context, cmd commands.Command) (interface{}, e
 func (h *fakeHost) status(context.Context) (*status.PlayerStatus, error) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
+	if h.doc == nil {
+		return &status.PlayerStatus{}, nil
+	}
 	encoded, err := json.Marshal(h.doc)
 	if err != nil {
 		return nil, err
@@ -66,7 +73,7 @@ func (h *fakeHost) status(context.Context) (*status.PlayerStatus, error) {
 		return nil, err
 	}
 	return &status.PlayerStatus{
-		Command: string(commands.CMD_DISPLAY_PLAYLIST), Playlist: &playlist, ContentContext: "curated",
+		Command: string(commands.CMD_DISPLAY_PLAYLIST), Playlist: &playlist, PlaylistURL: h.url, ContentContext: "curated",
 	}, nil
 }
 

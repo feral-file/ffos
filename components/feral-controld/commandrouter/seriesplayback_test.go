@@ -1737,3 +1737,59 @@ func TestCommandHandler_DisplayPlaylist_PushesTheAcceptedPickEvenWhenTheGroupIsD
 	assert.Equal(t, key, recorded[0].Key)
 	assert.Equal(t, futureEdition.Source, recorded[0].Source)
 }
+
+// A refresh can take the push lock as soon as the cast releases it, before
+// Process returns. The plan it records then must hold: the poller's
+// ForceRefresh, which Process calls in that gap, stands in for it.
+func TestCommandHandler_SetSeriesPlayback_KeepsAPlanRecordedBeforeTheCastReturns(t *testing.T) {
+	ctrl := gomock.NewController(t)
+	defer ctrl.Finish()
+
+	player := &recordingPlaylistPlayer{}
+	poller := mocks.NewMockStatusPoller(ctrl)
+	resolver := newPassthroughMockDP1(ctrl)
+	logger := zaptest.NewLogger(t)
+	scheduler := playlistschedule.New(func() *time.Location { return time.UTC }, logger)
+	handler := commandrouter.New(newRoutableExecutor(ctrl), player, resolver, poller, nil, nil, nil, scheduler, wrapper.NewJSON(), logger)
+	commandrouter.SetSeriesPlayback(handler, newSeriesPlaybackStore(t), logger)
+	record, ok := commandrouter.RefreshedPlanRecorder(handler)
+	require.True(t, ok)
+
+	query := seriesEditionItem("query")
+	refreshed := dp1.CastPlan{Segments: []dp1.CastSegment{
+		{Group: &dp1.ResolvedSeriesGroup{
+			Representative: seriesEditionItem("item-series"),
+			Editions:       []dp1playlist.PlaylistItem{seriesEditionItem("a"), seriesEditionItem("b")},
+			Resolved:       true,
+		}},
+		{Item: &query},
+	}}
+	recorded := false
+	poller.EXPECT().ForceRefresh().Do(func() {
+		if !recorded {
+			recorded = true
+			var playlist dp1.Playlist
+			playlist.DPVersion, playlist.Title = "1.1.0", "t"
+			record(playlist, refreshed)
+		}
+	}).AnyTimes()
+
+	_, err := handler.Process(context.Background(), commands.Command{
+		Type: commands.CMD_DISPLAY_PLAYLIST,
+		Arguments: map[string]interface{}{"dp1_call": map[string]interface{}{
+			"dpVersion": "1.1.0", "title": "t",
+			"items": []interface{}{map[string]interface{}{"source": "https://example.com/plain"}},
+		}},
+	})
+	require.NoError(t, err)
+	_, err = handler.Process(context.Background(), commands.Command{
+		Type: commands.CMD_SET_SERIES_PLAYBACK, Arguments: map[string]interface{}{"seriesPlayback": "first"},
+	})
+	require.NoError(t, err)
+
+	require.Len(t, player.sent, 2)
+	items := player.sent[1].Arguments["dp1_call"].(*dp1.Playlist).Items
+	require.Len(t, items, 2)
+	assert.Equal(t, []string{"https://example.com/item-series.mp4", "https://example.com/query.mp4"},
+		[]string{items[0].Source, items[1].Source})
+}
