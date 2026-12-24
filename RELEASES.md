@@ -75,6 +75,9 @@ recorded, so both must come from the same source tree.
     pad that connects or wakes up does not reload the work. The image has no way
     to pair a Bluetooth pad yet, so this is for USB pads and receivers.
     Nintendo Switch controllers are not supported.
+  - A playlist with a work at an address the FF1 cannot play (another scheme,
+    or a malformed one) plays the other works and passes that one over, instead
+    of showing nothing. It is refused only when no work in it can be played.
 - **Contents, underneath.** `feralfile` is no longer in group `input`: cage gets
   its devices from seatd, and nothing else may open the keyboard (#303). The
   device calls neither loopback nor the LAN for a

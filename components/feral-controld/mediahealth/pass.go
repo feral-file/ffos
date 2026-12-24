@@ -179,6 +179,14 @@ func (p *Prober) Preflight(ctx context.Context, sources []string) []ProbeResult 
 	keyOf := make([]string, len(sources))
 	uniqueIndices := make([]int, 0, min(len(sources), maxAttempts))
 	for i, source := range sources {
+		if unsupportedSource(source) {
+			// Nothing to dial and nothing to store: the verdict is about
+			// this build, not the source, and a record would outlive the
+			// build that reaches it.
+			results[i] = unsupportedResult(source)
+			settled[i] = true
+			continue
+		}
 		if IsDataURI(source) {
 			results[i] = probeDataURI(source)
 			settled[i] = true
