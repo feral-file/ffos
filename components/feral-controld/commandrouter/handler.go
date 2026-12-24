@@ -142,6 +142,8 @@ type handler struct {
 	// verification is on.
 	verifySignatures bool
 	activeVerdict    *sigverify.Active
+	// signatureBaseline is nil with verification off.
+	signatureBaseline *SignatureBaseline
 }
 
 func SetContentPolicy(h Handler, policy *contentpolicy.Store, logger *zap.Logger) {
@@ -330,6 +332,9 @@ type SignatureVerificationOptions struct {
 	// actually reaches the player, for the status poller's player_status
 	// annotation (see sigverify.Active). Optional.
 	Active *sigverify.Active
+	// Baseline, when non-nil, refuses replay of history from before
+	// verification was enforced (see SignatureBaseline).
+	Baseline *SignatureBaseline
 }
 
 // SetSignatureVerification turns on DP-1 signature verification of every
@@ -353,6 +358,7 @@ func SetSignatureVerification(h Handler, opts SignatureVerificationOptions, logg
 func (h *handler) setSignatureVerification(opts SignatureVerificationOptions) {
 	h.verifySignatures = true
 	h.activeVerdict = opts.Active
+	h.signatureBaseline = opts.Baseline
 }
 
 func New(
@@ -600,6 +606,9 @@ func (h *handler) Process(ctx context.Context, command commands.Command) (interf
 		record, failure := h.resolveNativeHistory(ctx, recordID)
 		if failure != nil {
 			return failure, nil
+		}
+		if h.verifySignatures && !h.signatureBaseline.Allows(recordID) {
+			return nil, &sigverify.RefusedError{Reason: "played before signatures were checked"}
 		}
 		item := record.Item
 		title, _ := item["title"].(string)

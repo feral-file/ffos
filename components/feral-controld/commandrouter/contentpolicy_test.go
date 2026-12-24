@@ -1424,3 +1424,19 @@ func TestPlayRecentlyPlayedPlaysWithSignatureVerificationOn(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, "rp-10", result.(map[string]interface{})["recordId"])
 }
+
+// A record from before verification was enforced holds no signature to check.
+func TestPlayRecentlyPlayedRefusesRecordsFromBeforeVerification(t *testing.T) {
+	h, _, _ := newPolicyHandlerWithPoller(t)
+	commandrouter.SetSignatureVerification(h, commandrouter.SignatureVerificationOptions{
+		Active:   &sigverify.Active{},
+		Baseline: commandrouter.NewSignatureBaseline(filepath.Join(t.TempDir(), "absent.json")),
+	}, zaptest.NewLogger(t))
+	setHistoryRecord(t, h, "rp-10", map[string]any{"id": "retained", "source": "https://example.test/retained"}, "curated")
+
+	_, err := h.Process(context.Background(), commands.Command{
+		Type: commands.CMD_PLAY_RECENTLY_PLAYED, Arguments: map[string]any{"recordId": "rp-10"},
+	})
+
+	require.True(t, sigverify.IsRefused(err), "got %v", err)
+}
