@@ -42,6 +42,10 @@ func cloneSourcePlaylist(p *dp1.Playlist) *dp1.Playlist {
 		return nil
 	}
 	clone := clonePlaylist(p)
-	clone.Items = nil
+	// A dynamic source's items are resolved again from its query. Items the
+	// document carries beside the query are its own, and nothing else has them.
+	if !p.HasStaticBesideQuery() {
+		clone.Items = nil
+	}
 	return clone
 }

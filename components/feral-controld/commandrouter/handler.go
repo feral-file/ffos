@@ -1579,6 +1579,12 @@ func (h *handler) Process(ctx context.Context, command commands.Command) (interf
 		if h.statusPoller != nil {
 			h.statusPoller.ForceRefresh()
 		}
+		// A static-first cast has not run its dynamicQuery yet: the refresh
+		// pass appends the results without interrupting the current work.
+		if commandType == commands.CMD_DISPLAY_PLAYLIST && playlist.HasStaticBesideQuery() &&
+			h.policyRefresher != nil && playerresponse.OK(result) {
+			h.policyRefresher.ForceRefresh()
+		}
 
 		return result, nil
 	}

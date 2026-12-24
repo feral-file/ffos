@@ -688,7 +688,12 @@ func (r *refresher) processPlayingPlaylist(forceCast bool) (err error) {
 		// thing the unknown-origin handling below exists to prevent. The
 		// verdict is primary and unweakened; the context rides alongside.
 		if r.scheduler != nil {
-			if retained := r.scheduler.InlineDynamicSource(); retained != nil && retained.ID == playerStatus.Playlist.ID {
+			retained := r.scheduler.InlineDynamicSource()
+			if retained == nil || retained.ID != playerStatus.Playlist.ID {
+				// Persisted across a restart when it has items of its own.
+				retained = r.scheduler.RefreshSource(playerStatus.Playlist.ID).DynamicPlaylist
+			}
+			if retained != nil && retained.ID == playerStatus.Playlist.ID {
 				schedulerSource = playlistschedule.Source{
 					DynamicPlaylist: retained,
 					ContentContext:  playerStatus.ContentContext,
@@ -778,7 +783,13 @@ func (r *refresher) processPlayingPlaylist(forceCast bool) (err error) {
 	case schedulerSource.DynamicPlaylist != nil:
 		var hydrated *dp1.Playlist
 		if hydrated, err = r.dp1.HydrateDynamicPlaylist(r.context, *schedulerSource.DynamicPlaylist); err == nil {
-			playlist = r.resolveSeries(hydrated, nil, r.currentlyDisplayedItems(playerStatus),
+			var raw json.RawMessage
+			if _, appended := hydrated.Extra["ffQueryAppended"]; appended {
+				// The playlist's own items come first and keep their
+				// seriesPlayback through a re-encode.
+				raw, err = r.json.Marshal(hydrated)
+			}
+			playlist = r.resolveSeries(hydrated, raw, r.currentlyDisplayedItems(playerStatus),
 				r.contentDisplayFilter(schedulerSource.ContentContext, contextUnknown))
 		}
 	case len(schedulerSource.StaticDocument) > 0:
@@ -1544,7 +1555,11 @@ func (r *refresher) narrowedPlaylistFromURL(url string, currentlyDisplayed func(
 		if playlist, err = r.dp1.HydrateDynamicPlaylist(r.context, *playlist); err != nil {
 			return nil, err
 		}
-		rawPlaylist = nil
+		// The fetched bytes describe the items before the query ran; the
+		// playlist's own come first, so their positions still match.
+		if _, appended := playlist.Extra["ffQueryAppended"]; !appended {
+			rawPlaylist = nil
+		}
 	}
 	return r.resolveSeries(playlist, rawPlaylist, currentlyDisplayed, displayFilter), nil
 }
