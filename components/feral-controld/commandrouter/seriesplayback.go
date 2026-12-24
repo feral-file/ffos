@@ -128,10 +128,13 @@ func (h *handler) currentSeriesPlaybackMode() *dp1.SeriesPlaybackMode {
 // CMD_DISPLAY_PLAYLIST display request request (of any kind — see rememberSeriesCast) always
 // replaces this wholesale, never merges into it.
 type displayedSeriesCast struct {
-	mu             sync.Mutex
-	seq            uint64
-	valid          bool
-	accepted       bool
+	mu       sync.Mutex
+	seq      uint64
+	valid    bool
+	accepted bool
+	// refreshed: the entry's plan came from a refresh (recordRefreshedPlan),
+	// so recastForMode must not restore an older one over it.
+	refreshed      bool
 	shell          dp1.Playlist
 	plan           dp1.CastPlan
 	contentContext contentpolicy.Context
@@ -166,6 +169,7 @@ func (h *handler) rememberSeriesCast(playlist dp1.Playlist, plan dp1.CastPlan, c
 	defer h.lastSeriesCast.mu.Unlock()
 	h.lastSeriesCast.seq++
 	h.lastSeriesCast.accepted = false
+	h.lastSeriesCast.refreshed = false
 	shell := playlist
 	shell.Items = nil // rebuilt from plan.Narrow on re-display; the shell carries only playlist-level metadata.
 	h.lastSeriesCast.valid = plan.HasSeriesGroups()
@@ -190,13 +194,14 @@ func RefreshedPlanRecorder(h Handler) (fn func(dp1.Playlist, dp1.CastPlan), ok b
 // recordRefreshedPlan replaces the displayed series' plan with the one a
 // refresh just put on the player, so a later re-narrow keeps what the refresh
 // brought: above all a dynamicQuery's results, which a static-first cast does
-// not have yet.
+// not have yet. A refresh whose list has no series any more leaves nothing to
+// re-narrow, as a cast without one does.
 //
 // The caller holds the player-push lock and has checked the authority token,
 // so playlist is what the accepted entry shows. An unaccepted entry is a newer
 // display request still in flight, or a rejected one, and is left alone. So is
-// the entry when the refresh resolved no series (the catalog may be
-// unreachable): the plan already held can still be re-narrowed.
+// the entry when the refresh has series but the catalog answered for none of
+// them (it may be unreachable): the plan already held can still be re-narrowed.
 //
 // Does not advance seq, for the reason settleSeriesCast does not: a refresh
 // landing while recastForMode runs must not stop it from restoring the entry.
@@ -205,11 +210,12 @@ func RefreshedPlanRecorder(h Handler) (fn func(dp1.Playlist, dp1.CastPlan), ok b
 func (h *handler) recordRefreshedPlan(playlist dp1.Playlist, plan dp1.CastPlan) {
 	h.lastSeriesCast.mu.Lock()
 	defer h.lastSeriesCast.mu.Unlock()
-	if !h.lastSeriesCast.accepted || !plan.HasSeriesGroups() {
+	if !h.lastSeriesCast.accepted || plan.SeriesUnresolved() {
 		return
 	}
 	playlist.Items = nil
-	h.lastSeriesCast.valid = true
+	h.lastSeriesCast.valid = plan.HasSeriesGroups()
+	h.lastSeriesCast.refreshed = true
 	h.lastSeriesCast.shell = playlist
 	h.lastSeriesCast.plan = plan
 }
@@ -516,8 +522,8 @@ func (h *handler) recastForMode(ctx context.Context, device *dp1.SeriesPlaybackM
 	// there to catch an ordinary one.
 	h.lastSeriesCast.mu.Lock()
 	if h.lastSeriesCast.seq == seqBefore+1 {
-		// Already valid: a refresh of the re-display recorded a newer plan.
-		if !h.lastSeriesCast.valid {
+		// A refresh of the re-display may have recorded a newer plan already.
+		if !h.lastSeriesCast.refreshed {
 			h.lastSeriesCast.valid = true
 			h.lastSeriesCast.accepted = true
 			h.lastSeriesCast.shell = shell

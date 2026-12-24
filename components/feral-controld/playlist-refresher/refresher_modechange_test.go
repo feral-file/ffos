@@ -50,11 +50,15 @@ func TestRefresher_SeriesModeChangeKeepsTheQueryResults(t *testing.T) {
 	for name, tc := range map[string]struct {
 		own, results string
 		byURL        bool
-		early        bool // the mode changes while the query is still running
-		failLater    bool // the query answers once, then never again
+		early        bool   // the mode changes while the query is still running
+		failLater    bool   // the query answers once, then never again
+		second       string // what the query answers from its second run on
+		catalogDown  bool   // the catalog stops answering before that second run
+		replaced     []string
 		cast         []string
 		refreshed    []string
-		changed      []string
+		changed      []string // nil: the mode change re-displays nothing
+		mode         string   // the mode set, "first" by default
 	}{
 		"series of its own": {own: series, results: queryQ, failLater: true,
 			cast: media("e1", "e2"), refreshed: media("e1", "e2", "query"), changed: media("series", "query")},
@@ -62,6 +66,10 @@ func TestRefresher_SeriesModeChangeKeepsTheQueryResults(t *testing.T) {
 			cast: media("e1", "e2"), refreshed: media("e1", "e2", "query"), changed: media("series", "query")},
 		"series in the results only": {own: plain, results: series, failLater: true,
 			cast: media("plain"), refreshed: media("plain", "e1", "e2"), changed: media("plain", "series")},
+		"series gone from the results": {own: plain, results: series, second: queryQ, replaced: media("plain", "query"),
+			cast: media("plain"), refreshed: media("plain", "e1", "e2")},
+		"catalog lost after the results": {own: plain, results: series, second: series, catalogDown: true, replaced: media("plain", "series"),
+			cast: media("plain"), refreshed: media("plain", "e1", "e2"), changed: media("plain", "e1", "e2"), mode: "full"},
 		"changed before the results": {own: series, results: queryQ, early: true,
 			cast: media("e1", "e2"), refreshed: media("series"), changed: media("series", "query")},
 	} {
@@ -84,12 +92,19 @@ func TestRefresher_SeriesModeChangeKeepsTheQueryResults(t *testing.T) {
 				n := queries.Add(1)
 				queryStarted <- struct{}{}
 				<-answer
-				if tc.failLater && n > 1 {
+				if (tc.failLater && n > 1) || n > 2 {
 					return nil, io.ErrUnexpectedEOF
 				}
-				return respond(`{"data":{"items":[` + tc.results + `]}}`), nil
+				results := tc.results
+				if tc.second != "" && n > 1 {
+					results = tc.second
+				}
+				return respond(`{"data":{"items":[` + results + `]}}`), nil
 			}).AnyTimes()
 			httpClient.EXPECT().GetContext(gomock.Any(), gomock.Any()).DoAndReturn(func(context.Context, string) (*http.Response, error) {
+				if tc.catalogDown && queries.Load() > 1 {
+					return nil, io.ErrUnexpectedEOF
+				}
 				return respond(editions), nil
 			}).AnyTimes()
 			httpClient.EXPECT().Get(gomock.Any()).DoAndReturn(func(string) (*http.Response, error) {
@@ -120,9 +135,9 @@ func TestRefresher_SeriesModeChangeKeepsTheQueryResults(t *testing.T) {
 			commandrouter.SetSeriesPlayback(handler, modes, zap.NewNop())
 			r := refresher.New(ctx, resolver, poller, host, nil, nil, wrapper.NewJSON(), scheduler, clock, zap.NewNop())
 			commandrouter.SetPolicyRefresher(handler, r, zap.NewNop())
-			mode, ok := commandrouter.SeriesPlaybackSource(handler)
+			currentMode, ok := commandrouter.SeriesPlaybackSource(handler)
 			require.True(t, ok)
-			refresher.SetSeriesPlaybackSource(r, mode, zap.NewNop())
+			refresher.SetSeriesPlaybackSource(r, currentMode, zap.NewNop())
 			record, ok := commandrouter.RefreshedPlanRecorder(handler)
 			require.True(t, ok)
 			refresher.SetRefreshedPlanRecorder(r, record, zap.NewNop())
@@ -151,14 +166,18 @@ func TestRefresher_SeriesModeChangeKeepsTheQueryResults(t *testing.T) {
 			assert.Equal(t, tc.cast, host.sources())
 
 			wait("the query", queryStarted)
-			setFirst := func() {
+			mode := "first"
+			if tc.mode != "" {
+				mode = tc.mode
+			}
+			setMode := func() {
 				_, err := handler.Process(ctx, commands.Command{
-					Type: commands.CMD_SET_SERIES_PLAYBACK, Arguments: map[string]any{"seriesPlayback": "first"},
+					Type: commands.CMD_SET_SERIES_PLAYBACK, Arguments: map[string]any{"seriesPlayback": mode},
 				})
 				require.NoError(t, err)
 			}
 			if tc.early {
-				setFirst()
+				setMode()
 				wait("the re-display", host.sent)
 				assert.Equal(t, tc.refreshed, host.sources())
 				close(answer)
@@ -174,7 +193,21 @@ func TestRefresher_SeriesModeChangeKeepsTheQueryResults(t *testing.T) {
 				}
 				r.ForceRefresh()
 				wait("the next pass", polled)
-				setFirst()
+				if tc.second != "" {
+					wait("the second results", host.sent)
+					require.Equal(t, tc.replaced, host.sources())
+					for len(polled) > 0 {
+						<-polled
+					}
+					r.ForceRefresh()
+					wait("the pass after them", polled)
+				}
+				setMode()
+				if tc.changed == nil {
+					// Process returns after any re-display it makes.
+					assert.Equal(t, tc.replaced, host.sources())
+					return
+				}
 				wait("the re-display", host.sent)
 			}
 			assert.Equal(t, tc.changed, host.sources())

@@ -1793,3 +1793,55 @@ func TestCommandHandler_SetSeriesPlayback_KeepsAPlanRecordedBeforeTheCastReturns
 	assert.Equal(t, []string{"https://example.com/item-series.mp4", "https://example.com/query.mp4"},
 		[]string{items[0].Source, items[1].Source})
 }
+
+// The same gap at the end of a re-display: a refresh that takes the series off
+// the player there must not be undone when the re-display restores its plan.
+func TestCommandHandler_SetSeriesPlayback_KeepsASeriesRemovedDuringTheRecastRemoved(t *testing.T) {
+	ctrl := gomock.NewController(t)
+	defer ctrl.Finish()
+
+	player := &recordingPlaylistPlayer{}
+	poller := mocks.NewMockStatusPoller(ctrl)
+	resolver := newPassthroughMockDP1(ctrl)
+	logger := zaptest.NewLogger(t)
+	scheduler := playlistschedule.New(func() *time.Location { return time.UTC }, logger)
+	handler := commandrouter.New(newRoutableExecutor(ctrl), player, resolver, poller, nil, nil, nil, scheduler, wrapper.NewJSON(), logger)
+	commandrouter.SetSeriesPlayback(handler, newSeriesPlaybackStore(t), logger)
+	record, ok := commandrouter.RefreshedPlanRecorder(handler)
+	require.True(t, ok)
+
+	query := seriesEditionItem("query")
+	plans := []dp1.CastPlan{
+		{Segments: []dp1.CastSegment{{Group: &dp1.ResolvedSeriesGroup{
+			Representative: seriesEditionItem("item-series"),
+			Editions:       []dp1playlist.PlaylistItem{seriesEditionItem("a"), seriesEditionItem("b")},
+			Resolved:       true,
+		}}}},
+		{Segments: []dp1.CastSegment{{Item: &query}}},
+	}
+	poller.EXPECT().ForceRefresh().Do(func() {
+		if len(plans) > 0 {
+			var playlist dp1.Playlist
+			playlist.DPVersion, playlist.Title = "1.1.0", "t"
+			record(playlist, plans[0])
+			plans = plans[1:]
+		}
+	}).AnyTimes()
+
+	_, err := handler.Process(context.Background(), commands.Command{
+		Type: commands.CMD_DISPLAY_PLAYLIST,
+		Arguments: map[string]interface{}{"dp1_call": map[string]interface{}{
+			"dpVersion": "1.1.0", "title": "t",
+			"items": []interface{}{map[string]interface{}{"source": "https://example.com/plain"}},
+		}},
+	})
+	require.NoError(t, err)
+	for _, mode := range []string{"first", "full"} {
+		_, err = handler.Process(context.Background(), commands.Command{
+			Type: commands.CMD_SET_SERIES_PLAYBACK, Arguments: map[string]interface{}{"seriesPlayback": mode},
+		})
+		require.NoError(t, err)
+	}
+
+	require.Len(t, player.sent, 2, "the second mode change has no series left to re-display")
+}
