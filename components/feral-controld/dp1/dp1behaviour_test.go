@@ -100,3 +100,32 @@ func TestAnUnknownMarginUnitIsRefused(t *testing.T) {
 	}
 	assert.NoError(t, dp1.CheckPlayable(zap.NewNop(), "test", doc(`"override":{"display":{"margin":"2vw"}}`)))
 }
+
+func TestItemsSharingAnIDAndSourceKeepTheirOwnMembers(t *testing.T) {
+	const doc = `{"items":[
+	  {"source":"https://example.com/a","title":"one","customField":"first"},
+	  {"source":"https://example.com/a","title":"two"},
+	  {"source":"https://example.com/a","title":"three","customField":"third"},
+	  {"source":"https://example.com/a","title":"one","customField":"fourth"}]}`
+	var playlist dp1.Playlist
+	require.NoError(t, json.Unmarshal([]byte(doc), &playlist))
+
+	members := func(p dp1.Playlist) []any {
+		encoded, err := json.Marshal(p)
+		require.NoError(t, err)
+		var out struct {
+			Items []map[string]any `json:"items"`
+		}
+		require.NoError(t, json.Unmarshal(encoded, &out))
+		got := []any{}
+		for _, item := range out.Items {
+			got = append(got, item["customField"])
+		}
+		return got
+	}
+	assert.Equal(t, []any{"first", nil, "third", "fourth"}, members(playlist))
+
+	narrowed := playlist
+	narrowed.Items = playlist.Items[1:]
+	assert.Equal(t, []any{nil, "third"}, members(narrowed)[:2], "filtering keeps the pairing")
+}

@@ -199,7 +199,7 @@ type Playlist struct {
 	Extra map[string]json.RawMessage `json:"-"`
 	// ItemExtra holds items' unknown members, keyed by itemExtraKey (see
 	// itemextra.go). Never edited in place: copies of a Playlist share it.
-	ItemExtra map[string]map[string]json.RawMessage `json:"-"`
+	ItemExtra map[string][]ItemMembers `json:"-"`
 }
 
 // BindOriginal records the exact input to signature verification before
@@ -592,7 +592,7 @@ func (d *dp1) processDynamicPlaylist(ctx context.Context, playlist Playlist, min
 
 func (d *dp1) resolveDynamicPlaylist(ctx context.Context, playlist Playlist, minimal bool, maxItems int) (*Playlist, error) {
 	// Already static items plus results: appending again would double them.
-	if _, done := playlist.Extra[queryAppendedKey]; done {
+	if playlist.QueryAppended() {
 		return &playlist, nil
 	}
 	if playlist.DynamicQuery != nil {
@@ -673,10 +673,11 @@ func (d *dp1) processDynamicPlaylistSpec(ctx context.Context, playlist Playlist,
 	var accumulated []dp1playlist.PlaylistItem
 	offset := 0
 	discarded := 0
-	var firstDiscarded error
-	firstDiscardedIndex := 0
+	var firstPointers []string
+	firstDiscardedIndex, hasDiscarded := 0, false
 	for {
 		discardedInPage := 0
+		var invalidAt []int
 		params := dp1playlist.HydrationParams{
 			hydrationKeyLimit:  strconv.Itoa(limit),
 			hydrationKeyOffset: strconv.Itoa(offset),
@@ -690,9 +691,10 @@ func (d *dp1) processDynamicPlaylistSpec(ctx context.Context, playlist Playlist,
 			&dp1playlist.DynamicQueryFetchOptions{
 				AllowInsecureHTTP: d.debug,
 				OnInvalidItem: func(index int, itemErr error) {
-					if firstDiscarded == nil {
-						firstDiscarded, firstDiscardedIndex = itemErr, offset+index
+					if !hasDiscarded {
+						firstPointers, firstDiscardedIndex, hasDiscarded = ValidationPointers(itemErr), offset+index, true
 					}
+					invalidAt = append(invalidAt, index)
 					discardedInPage++
 				},
 			})
@@ -703,8 +705,16 @@ func (d *dp1) processDynamicPlaylistSpec(ctx context.Context, playlist Playlist,
 		kept := slices.DeleteFunc(slices.Clone(batch), func(item dp1playlist.PlaylistItem) bool {
 			return badOverrideMargin(item.Override)
 		})
-		if dropped := len(batch) - len(kept); dropped > 0 && firstDiscarded == nil {
-			firstDiscarded = &SchemaError{Locations: []string{"/items/override/display/margin"}}
+		if bad := slices.IndexFunc(batch, func(item dp1playlist.PlaylistItem) bool {
+			return badOverrideMargin(item.Override)
+		}); bad >= 0 && !hasDiscarded {
+			// batch omits what the SDK discarded; count those back in.
+			for _, at := range invalidAt {
+				if at <= bad {
+					bad++
+				}
+			}
+			firstPointers, firstDiscardedIndex, hasDiscarded = []string{"/items/override/display/margin"}, offset+bad, true
 		}
 		discarded += len(batch) - len(kept)
 		discarded += discardedInPage
@@ -724,15 +734,14 @@ func (d *dp1) processDynamicPlaylistSpec(ctx context.Context, playlist Playlist,
 	}
 
 	if discarded > 0 {
-		pointers := ValidationPointers(firstDiscarded)
 		d.logger.Warn("Discarded invalid dynamicQuery items",
 			zap.String("playlist_id", playlist.ID),
 			zap.Int("discarded", discarded),
 			zap.Int("valid", len(accumulated)),
 			zap.Int("first_index", firstDiscardedIndex),
-			zap.Strings("first_pointers", pointers))
+			zap.Strings("first_pointers", firstPointers))
 		if len(accumulated) == 0 {
-			return nil, fmt.Errorf("%w: dynamic item at %s", ErrPlaylistInvalid, strings.Join(pointers, ", "))
+			return nil, fmt.Errorf("%w: dynamic item at %s", ErrPlaylistInvalid, strings.Join(firstPointers, ", "))
 		}
 	}
 
@@ -756,6 +765,13 @@ func (d *dp1) processDynamicPlaylistSpec(ctx context.Context, playlist Playlist,
 // queryAppendedKey marks a document whose items are already its own followed
 // by a dynamicQuery's results, which the player then holds and reports back.
 const queryAppendedKey = "ffQueryAppended"
+
+// QueryAppended reports a playlist whose items are already its own followed by
+// its query's results.
+func (p *Playlist) QueryAppended() bool {
+	_, done := p.Extra[queryAppendedKey]
+	return done
+}
 
 // HasStaticBesideQuery reports a playlist whose own items play at once while
 // its dynamicQuery is still to be run.

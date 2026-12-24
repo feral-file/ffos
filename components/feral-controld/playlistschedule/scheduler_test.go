@@ -140,5 +140,7 @@ func TestRefreshSource_DynamicDocumentWithItsOwnItemsSurvivesARestart(t *testing
 	got := restored.RefreshSource(playlist.ID).DynamicPlaylist
 	require.NotNil(t, got)
 	assert.True(t, got.HasStaticBesideQuery())
-	assert.Contains(t, got.ItemExtra[got.Items[0].ID+"\x00"+got.Items[0].Source], "futureField")
+	kept, err := json.Marshal(got)
+	require.NoError(t, err)
+	assert.Contains(t, string(kept), "futureField")
 }

@@ -34,44 +34,92 @@ func knownItemKey(k string) bool {
 	return false
 }
 
-// itemExtraKey identifies an item across the pipeline's copying, filtering
-// and reordering. Items have no required id, so the source is part of it.
+// itemExtraKey groups items across the pipeline's copying, filtering and
+// reordering. Items have no required id, so the source is part of it.
 func itemExtraKey(item dp1playlist.PlaylistItem) string {
 	return item.ID + "\x00" + item.Source
 }
 
+// ItemMembers is one item's unknown members, with the item's typed encoding to
+// tell it from another item of the same id and source.
+type ItemMembers struct {
+	typed   string
+	members map[string]json.RawMessage
+}
+
 // unknownItemMembers pairs raw's items with the typed items decoded from the
-// same bytes, position by position.
-func unknownItemMembers(raw json.RawMessage, items []dp1playlist.PlaylistItem) map[string]map[string]json.RawMessage {
+// same bytes, position by position. A key is kept when any of its items has
+// unknown members, with an entry for every one of its items.
+func unknownItemMembers(raw json.RawMessage, items []dp1playlist.PlaylistItem) map[string][]ItemMembers {
 	var members []map[string]json.RawMessage
 	if len(items) == 0 || json.Unmarshal(raw, &members) != nil || len(members) != len(items) {
 		return nil
 	}
-	var extras map[string]map[string]json.RawMessage
+	found := map[string]bool{}
 	for i, item := range members {
 		maps.DeleteFunc(item, func(k string, _ json.RawMessage) bool {
 			return privateItemKey(k) || knownItemKey(k)
 		})
-		if len(item) == 0 {
+		if len(item) > 0 {
+			found[itemExtraKey(items[i])] = true
+		}
+	}
+	if len(found) == 0 {
+		return nil
+	}
+	extras := map[string][]ItemMembers{}
+	for i, item := range members {
+		key := itemExtraKey(items[i])
+		if !found[key] {
 			continue
 		}
-		if extras == nil {
-			extras = map[string]map[string]json.RawMessage{}
+		typed, err := marshalNoEscape(items[i])
+		if err != nil {
+			return nil
 		}
-		extras[itemExtraKey(items[i])] = item
+		extras[key] = append(extras[key], ItemMembers{typed: string(typed), members: item})
 	}
 	return extras
 }
 
+// takeItemMembers picks the entry for one encoded item: the unused one with the
+// same typed encoding, else (the pipeline changed a field) the first unused one.
+func takeItemMembers(entries []ItemMembers, used []bool, typed string) map[string]json.RawMessage {
+	pick := -1
+	for i := range entries {
+		if used[i] {
+			continue
+		}
+		if entries[i].typed == typed {
+			pick = i
+			break
+		}
+		if pick < 0 {
+			pick = i
+		}
+	}
+	if pick < 0 {
+		return nil
+	}
+	used[pick] = true
+	return entries[pick].members
+}
+
 // spliceItemMembers returns items encoded with their preserved members.
-func spliceItemMembers(items []dp1playlist.PlaylistItem, extras map[string]map[string]json.RawMessage) (json.RawMessage, error) {
+func spliceItemMembers(items []dp1playlist.PlaylistItem, extras map[string][]ItemMembers) (json.RawMessage, error) {
 	out := make([]json.RawMessage, len(items))
+	used := map[string][]bool{}
 	for i, item := range items {
 		typed, err := marshalNoEscape(item)
 		if err != nil {
 			return nil, err
 		}
-		if extra := extras[itemExtraKey(item)]; extra != nil {
+		key := itemExtraKey(item)
+		if entries := extras[key]; entries != nil {
+			if used[key] == nil {
+				used[key] = make([]bool, len(entries))
+			}
+			extra := takeItemMembers(entries, used[key], string(typed))
 			var members map[string]json.RawMessage
 			if err := json.Unmarshal(typed, &members); err != nil {
 				return nil, err

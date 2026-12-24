@@ -784,7 +784,7 @@ func (r *refresher) processPlayingPlaylist(forceCast bool) (err error) {
 		var hydrated *dp1.Playlist
 		if hydrated, err = r.dp1.HydrateDynamicPlaylist(r.context, *schedulerSource.DynamicPlaylist); err == nil {
 			var raw json.RawMessage
-			if _, appended := hydrated.Extra["ffQueryAppended"]; appended {
+			if hydrated.QueryAppended() {
 				// The playlist's own items come first and keep their
 				// seriesPlayback through a re-encode.
 				raw, err = r.json.Marshal(hydrated)
@@ -1557,7 +1557,7 @@ func (r *refresher) narrowedPlaylistFromURL(url string, currentlyDisplayed func(
 		}
 		// The fetched bytes describe the items before the query ran; the
 		// playlist's own come first, so their positions still match.
-		if _, appended := playlist.Extra["ffQueryAppended"]; !appended {
+		if !playlist.QueryAppended() {
 			rawPlaylist = nil
 		}
 	}
