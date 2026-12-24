@@ -275,7 +275,7 @@ func (l *Lookahead) nextOnWall(now time.Time) string {
 			// synchronously with no network (ProbeOne decodes it), and its
 			// record then keeps it off the walk until its recheck.
 			src := walkSource(sources, index, pos)
-			if src == "" || CarriesWork(src) {
+			if src == "" || CarriesWork(src) || unsupportedSource(src) {
 				continue
 			}
 			candidates = append(candidates, src)

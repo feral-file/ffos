@@ -1,3 +1,4 @@
+#include "ff/media_kind.hpp"
 #include "ff/playback.hpp"
 #include <algorithm>
 #include <numeric>
@@ -36,12 +37,14 @@ const Json& refreshed_slot(const Json& old, int index, const Json& items) {
 bool Playback::held_slot_blocked(const Json& playlist, int index, const Json& state) const {
   if (!waiting_for_refresh_activation()) return false;
   const auto& plan = state["cohortPlan"];
-  return !allowed(refreshed_slot(playlist["items"], index, doc(plan["playlist"])["items"]),
-                  {{"policy", state["policy"]}, {"context", plan["context"]}});
+  return !permitted(refreshed_slot(playlist["items"], index, doc(plan["playlist"])["items"]),
+                    {{"policy", state["policy"]}, {"context", plan["context"]}});
 }
 
+// Both ask what fresh labels say about a work that is already held, so both are
+// content rules only: a new address this player cannot load blocks nothing.
 bool Playback::refresh_blocks(const Occurrence& occurrence, const Json& items, const Json& policy) const {
-  return !allowed(refreshed_slot(occurrence.playlist()["items"], occurrence.index, items), policy);
+  return !permitted(refreshed_slot(occurrence.playlist()["items"], occurrence.index, items), policy);
 }
 
 // `old_slot` and `refreshed_slot_value` are slot values: a reference or a
@@ -128,7 +131,13 @@ Json Playback::update_playlist(const Json& p,const Json& plan) {
   bool any=items.empty();for(const auto& item:items)any|=allowed(item,next);
   // When fresh labels block the current work, retirement must not be undone
   // by an all-blocked replacement. Retain that intent for future policy relax.
-  require(any||retire,"content_blocked","No refreshed item is allowed; current playback retained");
+  // Retirement comes from content rules alone, so a list with nothing loadable
+  // is refused and what is on screen stays.
+  if(!any&&!retire){
+    require(std::any_of(items.begin(),items.end(),loadable_source),"unsupported_source",
+            "No item has a source this device can play; current playback retained");
+    require(false,"content_blocked","No refreshed item is allowed; current playback retained");
+  }
   int index=match_slot(old_items,state_["index"].get<int>(),items);
   const bool keep=index>=0&&selected_&&!retire&&state_["context"]==context;
   const bool can_finish = plan.is_null() || (presented_ && selected_ && presented_->id == selected_->id);
@@ -200,6 +209,7 @@ bool Playback::apply_pending_update(std::optional<int> requested_slot){
     const auto eligible = [&](const Json& time) { return time.is_null() || time == plan["activeAt"]; };
     require(full_index >= 0 && eligible(times[full_index]), "invalid_params", "Selected work is outside the eligible cohort");
     index = static_cast<int>(std::count_if(times.begin(), times.begin() + full_index, eligible));
+    require(loadable_source(items[index]), "invalid_params", "Selected work cannot be played on this device");
     require(allowed(items[index], next), "content_blocked", "Selected work is blocked");
     any = true;
   } else {

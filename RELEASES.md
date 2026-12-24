@@ -70,6 +70,9 @@ recorded, so both must come from the same source tree.
   - `ar://` works play: controld reads them from Arweave and checks them against
     their id, up to 16 MiB; `arweave.disabled` turns it off (`docs/arweave.md`,
     feral-file#3661, #279).
+  - A playlist with a work at an address the FF1 cannot play (another scheme,
+    or a malformed one) plays the other works and passes that one over, instead
+    of showing nothing. It is refused only when no work in it can be played.
 - **Contents, underneath.** The device calls neither loopback nor the LAN for a
   playlist: `playlistUrl`, `dynamicQuery` and catalog fetches go through the
   source guard, so a playlist hosted on a LAN address is refused, and
