@@ -1162,7 +1162,7 @@ func (h *handler) Process(ctx context.Context, command commands.Command) (interf
 			if h.onchfs != nil {
 				items, wait := deviceLocalOpening(playlist.Items, command.Arguments["startItem"])
 				h.onchfs.ForgetFailures()
-				h.onchfs.Ensure(ctx, items, wait)
+				h.onchfs.Ensure(offlinecache.WithOpening(ctx), items, wait)
 			}
 			command.Arguments["contentContext"] = string(contentContext)
 			schedulerSource.ContentContext = string(contentContext)

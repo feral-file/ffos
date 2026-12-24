@@ -36,13 +36,19 @@ type fakeIPFS struct {
 	gate  chan struct{}
 	// full, when set, is asked before each read and may refuse it.
 	full func() error
+	// onFetch, when set, observes each fetch's context and ref query.
+	onFetch func(ctx context.Context, query string)
 }
 
 func (f *fakeIPFS) Fetch(ctx context.Context, ref contentpath.IPFSRef, _, dir string) (*ipfs.Tree, error) {
 	f.mu.Lock()
 	f.order = append(f.order, ref.Query)
 	err := f.err
+	onFetch := f.onFetch
 	f.mu.Unlock()
+	if onFetch != nil {
+		onFetch(ctx, ref.Query)
+	}
 	if f.gate != nil {
 		select {
 		case <-f.gate:
@@ -748,4 +754,96 @@ func TestIPFSSelectedWorkIsReadWithoutADisplayRequest(t *testing.T) {
 		}
 		assert.LessOrEqual(t, len(reader.fetched()), 2, "at most the read and the one retry selecting it brings forward")
 	})
+}
+
+func TestIPFSForegroundSignalFollowsSelection(t *testing.T) {
+	store, _ := newTestStore(t)
+	var mu sync.Mutex
+	signals := map[string]<-chan struct{}{}
+	gate := make(chan struct{})
+	reader := &fakeIPFS{
+		files: map[string]string{"index.html": "x"},
+		gate:  gate,
+		onFetch: func(ctx context.Context, query string) {
+			mu.Lock()
+			signals[query] = ipfs.ForegroundSignal(ctx)
+			mu.Unlock()
+		},
+	}
+	m := newTestMaterializer(t, store, nil, offlinecache.DeviceLocalMaterializerConfig{IPFS: reader, StagingDir: t.TempDir()})
+	list := ipfsList("a", "b")
+	// Live display request passes WithOpening with wait == 0 for IPFS (as
+	// commandrouter.deviceLocalOpening does): Ensure returns immediately without
+	// blocking yet foregrounds items[0] right away while leaving items[1]
+	// backgrounded until Prioritize selects it.
+	assert.Zero(t, m.Ensure(offlinecache.WithOpening(t.Context()), list, 0))
+	require.Eventually(t, func() bool {
+		mu.Lock()
+		defer mu.Unlock()
+		return signals["a"] != nil && signals["b"] != nil
+	}, 5*time.Second, time.Millisecond)
+
+	mu.Lock()
+	sigA := signals["a"]
+	sigB := signals["b"]
+	mu.Unlock()
+
+	// Opening work "a" is foregrounded immediately; background "b" is not.
+	select {
+	case <-sigA:
+	default:
+		t.Fatal("opening work should start foregrounded")
+	}
+	select {
+	case <-sigB:
+		t.Fatal("background work should not start foregrounded")
+	default:
+	}
+
+	// Selecting "b" mid-flight closes its foreground signal so hedging starts.
+	m.Prioritize(list, 1, list[1].Source)
+	select {
+	case <-sigB:
+	case <-time.After(time.Second):
+		t.Fatal("promoting background work should close its foreground signal")
+	}
+
+	close(gate)
+	m.DrainForTest()
+
+	// When item 0 is an ordinary HTTP work and item 1 is IPFS, WithOpening must
+	// not foreground the non-opening IPFS work at rank 1.
+	gate2 := make(chan struct{})
+	var sigLater <-chan struct{}
+	var sigMu sync.Mutex
+	reader2 := &fakeIPFS{
+		files: map[string]string{"index.html": "x"},
+		gate:  gate2,
+		onFetch: func(ctx context.Context, _ string) {
+			sigMu.Lock()
+			sigLater = ipfs.ForegroundSignal(ctx)
+			sigMu.Unlock()
+		},
+	}
+	m2 := newTestMaterializer(t, store, nil, offlinecache.DeviceLocalMaterializerConfig{IPFS: reader2, StagingDir: t.TempDir()})
+	mixed := []dp1playlist.PlaylistItem{
+		{ID: "http-0", Source: "https://example.org/work.png"},
+		ipfsList("later")[0],
+	}
+	assert.Zero(t, m2.Ensure(offlinecache.WithOpening(t.Context()), mixed, 0))
+	require.Eventually(t, func() bool {
+		sigMu.Lock()
+		defer sigMu.Unlock()
+		return sigLater != nil
+	}, 5*time.Second, time.Millisecond)
+	sigMu.Lock()
+	s := sigLater
+	sigMu.Unlock()
+	select {
+	case <-s:
+		t.Fatal("IPFS work at rank 1 must not start foregrounded when item 0 is HTTP")
+	default:
+	}
+	close(gate2)
+	m2.DrainForTest()
 }
