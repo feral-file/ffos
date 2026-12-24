@@ -199,7 +199,7 @@ type Playlist struct {
 	Extra map[string]json.RawMessage `json:"-"`
 	// ItemExtra holds items' unknown members, keyed by itemExtraKey (see
 	// itemextra.go). Never edited in place: copies of a Playlist share it.
-	ItemExtra map[string][]ItemMembers `json:"-"`
+	ItemExtra map[string][]itemMembers `json:"-"`
 }
 
 // BindOriginal records the exact input to signature verification before

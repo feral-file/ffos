@@ -12,6 +12,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"go.uber.org/zap"
 
+	"github.com/feral-file/ffos-user/components/feral-controld/contentpolicy"
 	"github.com/feral-file/ffos-user/components/feral-controld/dp1"
 )
 
@@ -109,31 +110,64 @@ func TestAnUnknownMarginUnitIsRefused(t *testing.T) {
 	assert.NoError(t, dp1.CheckPlayable(zap.NewNop(), "test", doc(`"override":{"display":{"margin":"2vw"}}`)))
 }
 
+func customFields(t *testing.T, p dp1.Playlist) []any {
+	t.Helper()
+	got := []any{}
+	for _, item := range encodedItems(t, p) {
+		got = append(got, item["customField"])
+	}
+	return got
+}
+
 func TestItemsSharingAnIDAndSourceKeepTheirOwnMembers(t *testing.T) {
-	const doc = `{"items":[
+	playlist := decodePlaylist(t, `{"items":[
 	  {"source":"https://example.com/a","title":"one","customField":"first"},
 	  {"source":"https://example.com/a","title":"two"},
 	  {"source":"https://example.com/a","title":"three","customField":"third"},
-	  {"source":"https://example.com/a","title":"one","customField":"fourth"}]}`
-	var playlist dp1.Playlist
-	require.NoError(t, json.Unmarshal([]byte(doc), &playlist))
+	  {"source":"https://example.com/a","title":"one","customField":"fourth"},
+	  {"source":"https://example.com/a","title":"same","customField":"same"},
+	  {"source":"https://example.com/a","title":"same","customField":"same"}]}`)
+	assert.Equal(t, []any{"first", nil, "third", "fourth", "same", "same"}, customFields(t, playlist))
 
-	members := func(p dp1.Playlist) []any {
-		encoded, err := json.Marshal(p)
-		require.NoError(t, err)
-		var out struct {
-			Items []map[string]any `json:"items"`
-		}
-		require.NoError(t, json.Unmarshal(encoded, &out))
-		got := []any{}
-		for _, item := range out.Items {
-			got = append(got, item["customField"])
-		}
-		return got
+	// Which "one" is left cannot be told, so it gets neither's members.
+	filtered := playlist
+	filtered.Items = playlist.Items[1:5]
+	assert.Equal(t, []any{nil, "third", nil, "same"}, customFields(t, filtered))
+}
+
+// Narrowing clears an item's series marker, on the resolved and the unresolved
+// path alike, and the content policy then removes items around it.
+func TestItemMembersFollowTheirItemThroughNarrowingAndFiltering(t *testing.T) {
+	item := func(title, rating, series string) string {
+		return `{"id":"` + itemSeriesID + `","source":"https://example.com/a","title":"` + title +
+			`","contentRating":"` + rating + `","customField":"` + title + `","seriesPlayback":"first",
+			"provenance":{"type":"seriesRegistry","contract":{"chain":"evm","address":"0xabc","seriesId":"` + series + `"}}}`
 	}
-	assert.Equal(t, []any{"first", nil, "third", "fourth"}, members(playlist))
+	body := `{"dpVersion":"1.2.0","id":"` + playlistUUID1 + `","title":"t","items":[` +
+		item("removed", "mature", "387") + `,` + item("kept", "general", "388") + `]}`
+	for name, artworkModel := range map[string]string{"resolved": "multi_unique", "unresolved": ""} {
+		t.Run(name, func(t *testing.T) {
+			ts := setup(t)
+			defer ts.teardown()
+			answer := `{}`
+			if artworkModel != "" {
+				answer = manyEditionsBody(playlistUUID1, 3, artworkModel)
+			}
+			serveEditions(ts, playlistUUID1, itemSeriesID, answer)
+			serveEditions(ts, playlistUUID1, itemSeriesID, answer)
+			allowRawItemModeDecode(ts)
+			playlist := decodePlaylist(t, body)
+			plan := ts.client.ResolveSeriesCastPlan(ts.ctx, playlist, []byte(body), nil, dp1.CAST_PLAYLIST_ITEMS_LIMIT)
+			narrowed := playlist
+			narrowed.Items = plan.Narrow(nil)
+			require.Equal(t, []any{"removed", "kept"}, customFields(t, narrowed))
 
-	narrowed := playlist
-	narrowed.Items = playlist.Items[1:]
-	assert.Equal(t, []any{nil, "third"}, members(narrowed)[:2], "filtering keeps the pairing")
+			filtered, err := contentpolicy.Policy{}.Filter(&narrowed.Playlist, contentpolicy.ContextCurated)
+			require.NoError(t, err)
+			narrowed.Playlist = *filtered
+			require.Len(t, narrowed.Items, 1)
+			assert.Equal(t, "kept", narrowed.Items[0].Title)
+			assert.Equal(t, []any{"kept"}, customFields(t, narrowed))
+		})
+	}
 }

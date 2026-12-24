@@ -34,7 +34,7 @@ type hostBudget struct {
 	// what is left out first is what the player would reach last.
 	order []int
 	// extras are the playlist's unknown item members, sent with their items.
-	extras map[string][]ItemMembers
+	extras map[string][]itemMembers
 }
 
 // boundByHost bounds a series playlist's plan by what the player admits. The
@@ -153,15 +153,23 @@ func (s CastSegment) size(count, j int, itemSize func(dp1playlist.PlaylistItem) 
 }
 
 // itemSize is the item's bytes with the unknown members it is sent with. Of
-// items sharing an id and source the largest members count.
+// items equal in every typed field the largest members count.
 func (b *hostBudget) itemSize(item dp1playlist.PlaylistItem) int {
+	size := itemSize(item)
+	if len(b.extras) == 0 {
+		return size
+	}
+	key, err := itemExtraKey(item)
+	if err != nil {
+		return size
+	}
 	extra := 0
-	for _, entry := range b.extras[itemExtraKey(item)] {
-		if raw, err := json.Marshal(entry.members); err == nil {
+	for _, entry := range b.extras[key] {
+		if raw, err := json.Marshal(entry); err == nil {
 			extra = max(extra, len(raw))
 		}
 	}
-	return itemSize(item) + extra
+	return size + extra
 }
 
 // itemSize over-counts rather than under-counts: encoding/json escapes <, > and
