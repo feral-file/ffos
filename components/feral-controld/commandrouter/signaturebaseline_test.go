@@ -14,14 +14,18 @@ import (
 )
 
 type baselinePlayer struct {
-	calls []string
-	fail  string
+	calls    []string
+	replaced any
+	fail     string
 }
 
-func (p *baselinePlayer) Call(_ context.Context, method string, _, result any, _ *playerlink.Preconditions) error {
+func (p *baselinePlayer) Call(_ context.Context, method string, params, result any, _ *playerlink.Preconditions) error {
 	p.calls = append(p.calls, method)
 	if method == p.fail {
 		return errors.New("player unavailable")
+	}
+	if method == "playback.replace" {
+		p.replaced = params
 	}
 	if method == "history.list" {
 		return json.Unmarshal([]byte(`{"records":[{"recordId":"old"}]}`), result)
@@ -39,7 +43,9 @@ func TestSignatureBaseline(t *testing.T) {
 
 	player := &baselinePlayer{}
 	require.NoError(t, baseline.Record(context.Background(), player))
-	require.Equal(t, []string{"history.list", "playback.stop", "boot.set", "schedule.set"}, player.calls)
+	require.Equal(t, []string{"history.list", "playback.replace", "boot.set", "schedule.set"}, player.calls)
+	require.Equal(t, map[string]any{"playlist": map[string]any{"items": []any{}}}, player.replaced,
+		"a stopped cast could be selected again; an empty one cannot")
 	require.False(t, baseline.Allows("old"))
 	require.True(t, baseline.Allows("new"))
 

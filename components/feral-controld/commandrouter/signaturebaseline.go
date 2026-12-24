@@ -13,7 +13,7 @@ import (
 
 // SignatureBaseline separates what the player holds from before signature
 // verification was enforced. Its history and saved casts carry no signature, so
-// none of it can be established: the casts are stopped once and the history
+// none of it can be established: the casts are cleared once and the history
 // records of that moment are never replayed. The marker is the recorded ids
 // rather than a time, because an FF1's clock may be wrong at boot.
 type SignatureBaseline struct {
@@ -68,9 +68,11 @@ type playerCaller interface {
 	Call(ctx context.Context, method string, params, result any, expected *playerlink.Preconditions) error
 }
 
-// Record takes the baseline once: it reads the history ids, stops the cast and
-// drops the saved boot and scheduled casts, then saves. Nothing is saved unless
-// every step succeeded, so a failure is taken again.
+// Record takes the baseline once: it reads the history ids, clears the cast and
+// the saved boot and scheduled casts, then saves. The cast is replaced by an
+// empty list because a stopped one stays in the player, where playback.select
+// starts it again. Nothing is saved unless every step succeeded, so a failure is
+// taken again.
 func (b *SignatureBaseline) Record(ctx context.Context, player playerCaller) error {
 	b.mu.Lock()
 	defer b.mu.Unlock()
@@ -89,7 +91,7 @@ func (b *SignatureBaseline) Record(ctx context.Context, player playerCaller) err
 		method string
 		params map[string]any
 	}{
-		{"playback.stop", map[string]any{}},
+		{"playback.replace", map[string]any{"playlist": map[string]any{"items": []any{}}}},
 		{"boot.set", map[string]any{"clear": true}},
 		{"schedule.set", map[string]any{"clear": true}},
 	} {

@@ -27,14 +27,14 @@ func IsRefused(err error) bool {
 // VerifyLegacy checks a document that carries only the v1.0.x `signature`
 // (DP-1 §7.1.2) against the keys the caller trusts for it: the feed's JWKS for
 // a fetched document, the signer of a capsule. A key that verifies turns the
-// verdict valid. A `signatures` list takes priority (§7.1.3), so a verdict read
-// from one is left alone.
+// verdict valid. A `signatures` member takes priority (§7.1.3) whatever it
+// holds, so a document that has one, even empty or null, is left alone.
 func (v *Verdict) VerifyLegacy(raw []byte, trusted ...ed25519.PublicKey) {
 	if v == nil || v.Status != StatusUnsigned || !v.LegacyPresent {
 		return
 	}
 	env, err := readEnvelope(raw)
-	if err != nil {
+	if err != nil || env.Signatures != nil {
 		return
 	}
 	var legacy string

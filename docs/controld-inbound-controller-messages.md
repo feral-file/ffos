@@ -659,7 +659,7 @@ mode field, which also hides the setting in older apps. Release this daemon
 before or with the phone change that removes the setting, so older Strict
 devices cannot be left with a hidden blocking preference.
 
-History records and saved casts from before verification was enforced hold no signature: the first time the daemon runs with verification on it stops the cast, clears the saved boot and scheduled casts (the default playlist then fills the screen), and refuses replay of the records held at that moment (`commandrouter.SignatureBaseline`). Turning verification off drops that baseline, so it is taken again when turned back on.
+History records and saved casts from before verification was enforced hold no signature: the first time the daemon runs with verification on it clears the current, boot and scheduled casts (the default playlist then fills the screen), and refuses replay of the records held at that moment (`commandrouter.SignatureBaseline`). Turning verification off drops that baseline, so it is taken again when turned back on.
 
 Validity is cryptographic only: it proves the document is what the
 key named in each `kid` signed, not that the signer is trusted. The

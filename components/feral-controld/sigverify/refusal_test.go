@@ -126,4 +126,17 @@ func TestVerifyLegacy(t *testing.T) {
 			assert.Equal(t, tc.refused, sigverify.IsRefused(verdict.Refusal()))
 		})
 	}
+
+	// §7.1.3: a signatures member wins over the legacy one, whatever it holds.
+	for name, list := range map[string]any{
+		"empty list": []any{}, "null": nil, "not a list": "x", "empty entry": []any{map[string]any{}},
+	} {
+		t.Run("beside signatures: "+name, func(t *testing.T) {
+			doc["signatures"] = list
+			raw := marshal(t, doc)
+			verdict := sigverify.Verify(raw)
+			verdict.VerifyLegacy(raw, public)
+			assert.True(t, sigverify.IsRefused(verdict.Refusal()), "verdict %+v", verdict)
+		})
+	}
 }

@@ -533,7 +533,7 @@ Bounds: the figures are under "FF1 limits". Every ingress caps the document befo
 
 A refusal is `sigInvalid` (§14) and goes to the sender only: it applies to `playlistUrl` and inline `dp1_call` casts, offline downloads, capsule import, the default playlist, refresher re-fetches, the saved inline schedule source and the offline cached copy. It never falls back to an older cached copy, and the playlist already on screen stays. Two kinds of document are not judged again: one controld built from an admitted document (a recently played replay, a series re-display, a re-send of what is on screen), and a stored dynamic download, whose hydrated bytes no longer match what was signed and which was judged when downloaded. A cast the player restores at boot is not re-checked, so one saved under verification stays.
 
-History records and saved casts from before verification was enforced hold no signature: the first time the daemon runs with verification on it stops the cast, clears the saved boot and scheduled casts (the default playlist then fills the screen), and refuses replay of the records held at that moment (`commandrouter.SignatureBaseline`). Turning verification off drops that baseline, so it is taken again when turned back on.
+History records and saved casts from before verification was enforced hold no signature: the first time the daemon runs with verification on it clears the current, boot and scheduled casts (the default playlist then fills the screen), and refuses replay of the records held at that moment (`commandrouter.SignatureBaseline`). Turning verification off drops that baseline, so it is taken again when turned back on.
 
 ### DP-1 `dynamicQuery` resolution
 
