@@ -33,6 +33,8 @@ type hostBudget struct {
 	// order is the positions by how soon they are on screen (downloadOrder):
 	// what is left out first is what the player would reach last.
 	order []int
+	// extras are the playlist's unknown item members, sent with their items.
+	extras map[string][]ItemMembers
 }
 
 // boundByHost bounds a series playlist's plan by what the player admits. The
@@ -53,6 +55,7 @@ func (d *dp1) boundByHost(plan *CastPlan, playlist Playlist) {
 		read:     d.hostLimits,
 		envelope: len(raw),
 		order:    downloadOrder(playlist.Items, d.now(), d.location(), true),
+		extras:   playlist.ItemExtra,
 	}
 	*plan = plan.Rebound()
 }
@@ -104,7 +107,7 @@ func (p CastPlan) fitHost(counts, kept []int) {
 		if taken[i] >= kept[i] || items == 0 {
 			return false
 		}
-		size := p.Segments[i].size(counts[i], taken[i])
+		size := p.Segments[i].size(counts[i], taken[i], p.host.itemSize)
 		if size > bytes {
 			return false
 		}
@@ -135,7 +138,7 @@ func (p CastPlan) fitHost(counts, kept []int) {
 // size is the bytes the j-th item of a segment adds to the document, its comma
 // included. A segment showing one of several editions is measured at the
 // largest, whichever is picked.
-func (s CastSegment) size(count, j int) int {
+func (s CastSegment) size(count, j int, itemSize func(dp1playlist.PlaylistItem) int) int {
 	if s.Item != nil {
 		return itemSize(*s.Item)
 	}
@@ -147,6 +150,18 @@ func (s CastSegment) size(count, j int) int {
 		largest = max(largest, itemSize(edition))
 	}
 	return largest
+}
+
+// itemSize is the item's bytes with the unknown members it is sent with. Of
+// items sharing an id and source the largest members count.
+func (b *hostBudget) itemSize(item dp1playlist.PlaylistItem) int {
+	extra := 0
+	for _, entry := range b.extras[itemExtraKey(item)] {
+		if raw, err := json.Marshal(entry.members); err == nil {
+			extra = max(extra, len(raw))
+		}
+	}
+	return itemSize(item) + extra
 }
 
 // itemSize over-counts rather than under-counts: encoding/json escapes <, > and
