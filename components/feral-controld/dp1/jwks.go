@@ -13,15 +13,13 @@ import (
 // maxJWKSBytes bounds the key set read for a legacy signature.
 const maxJWKSBytes = 64 << 10
 
-// feedKeys returns the Ed25519 keys the feed that served playlistURL publishes
-// at /.well-known/jwks.json, one of the trust anchors DP-1 §7.1.2 names for a
-// legacy signature. Any failure returns no keys, which refuses the document.
-func (d *dp1) feedKeys(playlistURL string) []ed25519.PublicKey {
-	parsed, err := url.Parse(playlistURL)
-	if err != nil || (parsed.Scheme != "https" && parsed.Scheme != "http") || parsed.Host == "" {
-		return nil
-	}
-	jwks := (&url.URL{Scheme: parsed.Scheme, Host: parsed.Host, Path: "/.well-known/jwks.json"}).String()
+// feedKeys returns the Ed25519 keys the feed at served publishes at
+// /.well-known/jwks.json, one of the trust anchors DP-1 §7.1.2 names for a
+// legacy signature. served is the URL that answered with the document, after
+// any redirect: the origin first asked may not be the feed. Any failure
+// returns no keys, which refuses the document.
+func (d *dp1) feedKeys(served *url.URL) []ed25519.PublicKey {
+	jwks := (&url.URL{Scheme: served.Scheme, Host: served.Host, Path: "/.well-known/jwks.json"}).String()
 	resp, err := d.httpClient.Get(jwks)
 	if err != nil {
 		d.logger.Warn("Failed to fetch the feed's JWKS", zap.Error(err))

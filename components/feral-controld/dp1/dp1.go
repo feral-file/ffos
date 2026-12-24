@@ -760,7 +760,7 @@ func (d *dp1) fetchPlaylist(url string) (Playlist, json.RawMessage, error) {
 	if d.verify {
 		v := sigverify.Verify(bytes)
 		if v.LegacyPresent && v.Status == sigverify.StatusUnsigned {
-			v.VerifyLegacy(bytes, d.feedKeys(url)...)
+			v.VerifyLegacy(bytes, d.feedKeys(resp.Request.URL)...)
 		}
 		verdict = &v
 	}
