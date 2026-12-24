@@ -26,15 +26,6 @@ func privateItemKey(k string) bool {
 	return strings.HasPrefix(k, "ff") || k == "resolvedManifest"
 }
 
-func knownItemKey(k string) bool {
-	for known := range knownItemKeys {
-		if strings.EqualFold(k, known) {
-			return true
-		}
-	}
-	return false
-}
-
 // itemExtraKey is an item's typed encoding as narrowing leaves it, so an item
 // is found again after filtering, reordering and clearSeriesMarker: the only
 // change the pipeline makes to an authored item once it is decoded. A step that
@@ -59,7 +50,10 @@ func unknownItemMembers(raw json.RawMessage, items []dp1playlist.PlaylistItem) m
 	found := false
 	for _, item := range members {
 		maps.DeleteFunc(item, func(k string, _ json.RawMessage) bool {
-			return privateItemKey(k) || knownItemKey(k)
+			// By exact name: a case variant fills no field (stripCaseVariants),
+			// so it is an unknown member like any other.
+			_, known := knownItemKeys[k]
+			return known || privateItemKey(k)
 		})
 		found = found || len(item) > 0
 	}

@@ -55,6 +55,31 @@ func TestItemMembersTheSDKDoesNotKnowSurviveAReEncode(t *testing.T) {
 	assert.Contains(t, encodedItems(t, decodePlaylist(t, string(raw)))[0], "futureField")
 }
 
+// DP-1 member names are case-sensitive, so a case variant of a modeled member
+// is an unknown one: carried through, and never read as the modeled one.
+func TestItemMembersDifferingOnlyInCaseSurviveAReEncode(t *testing.T) {
+	const item = `{"source":"https://media.example/a","title":"Known title",
+	  "Title":{"future":"keep me"},"SOURCE":"https://media.example/other","Display":[1],"ſource":"folds to source",
+	  "futureField":{"future":"keep me"}}`
+	doc := `{"dpVersion":"1.0.0","title":"t","items":[` + item + `]}`
+	require.NoError(t, dp1.CheckPlayable(zap.NewNop(), "test", []byte(doc)))
+	var want map[string]any
+	require.NoError(t, json.Unmarshal([]byte(item), &want))
+
+	p := decodePlaylist(t, doc)
+	for range 2 {
+		require.Equal(t, "Known title", p.Items[0].Title)
+		require.Equal(t, "https://media.example/a", p.Items[0].Source)
+		got := encodedItems(t, p)[0]
+		for name, value := range want {
+			assert.Equal(t, value, got[name], name)
+		}
+		raw, err := json.Marshal(p)
+		require.NoError(t, err)
+		p = decodePlaylist(t, string(raw))
+	}
+}
+
 func TestStaticItemsCastAtOnceAndQueryResultsAreAppended(t *testing.T) {
 	ts := setup(t)
 	defer ts.teardown()
