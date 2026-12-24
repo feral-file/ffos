@@ -29,23 +29,10 @@ func (s Source) IsZero() bool {
 func snapshotSource(source Source) Source {
 	return Source{
 		PlaylistURL:     source.PlaylistURL,
-		DynamicPlaylist: cloneSourcePlaylist(source.DynamicPlaylist),
+		DynamicPlaylist: clonePlaylist(source.DynamicPlaylist),
 		ContentContext:  source.ContentContext,
 		StaticDocument:  bytes.Clone(source.StaticDocument),
 		Derived:         source.Derived,
 		Verdict:         source.Verdict,
 	}
-}
-
-func cloneSourcePlaylist(p *dp1.Playlist) *dp1.Playlist {
-	if p == nil {
-		return nil
-	}
-	clone := clonePlaylist(p)
-	// A dynamic source's items are resolved again from its query. Items the
-	// document carries beside the query are its own, and nothing else has them.
-	if !p.HasStaticBesideQuery() {
-		clone.Items = nil
-	}
-	return clone
 }

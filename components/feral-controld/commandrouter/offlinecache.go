@@ -564,7 +564,7 @@ func (h *handler) resolveDisplayedPlaylist(ctx context.Context, playerStatus *st
 			expanded := h.dp1.ExpandSeriesItems(expandCtx, *playerStatus.Playlist, 0)
 			return &expanded, nil
 		}
-		return h.dp1.ProcessDynamicPlaylist(ctx, *playerStatus.Playlist, false)
+		return h.dp1.ProcessDynamicPlaylist(ctx, playerStatus.Playlist.AsReported(), false)
 	default:
 		return nil, nil
 	}

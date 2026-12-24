@@ -671,14 +671,15 @@ func (r *refresher) processPlayingPlaylist(forceCast bool) (err error) {
 		schedulerSource = playlistschedule.Source{PlaylistURL: *playerStatus.PlaylistURL, ContentContext: playerStatus.ContentContext}
 	case playerStatus.Playlist != nil && playerStatus.Playlist.HasDynamicContent():
 		contextUnknown = playerStatus.ContentContext == ""
-		schedulerSource = playlistschedule.Source{DynamicPlaylist: playerStatus.Playlist, ContentContext: playerStatus.ContentContext}
+		reported := playerStatus.Playlist.AsReported()
+		schedulerSource = playlistschedule.Source{DynamicPlaylist: &reported, ContentContext: playerStatus.ContentContext}
 		// Prefer the verified inline dynamic document the display request retained:
 		// player status drops the verdict (dp1.Playlist.Verification is
 		// json:"-"), so re-resolving its copy loses the original verdict
 		// in diagnostics. The retained
 		// source carries the verdict; ProcessDynamicPlaylist copies the
 		// struct by value, so the verdict survives hydration. Matched on
-		// id so a retained source from a superseded display request is never used
+		// RefreshKey so a retained source from a superseded display request is never used
 		// (feral-file/ffos-user#307).
 		//
 		// The content context travels WITH it. The retained document is the
@@ -688,12 +689,13 @@ func (r *refresher) processPlayingPlaylist(forceCast bool) (err error) {
 		// thing the unknown-origin handling below exists to prevent. The
 		// verdict is primary and unweakened; the context rides alongside.
 		if r.scheduler != nil {
+			key := reported.RefreshKey()
 			retained := r.scheduler.InlineDynamicSource()
-			if retained == nil || retained.ID != playerStatus.Playlist.ID {
+			if retained == nil || retained.RefreshKey() != key {
 				// Persisted across a restart when it has items of its own.
-				retained = r.scheduler.RefreshSource(playerStatus.Playlist.ID).DynamicPlaylist
+				retained = r.scheduler.RefreshSource(key).DynamicPlaylist
 			}
-			if retained != nil && retained.ID == playerStatus.Playlist.ID {
+			if retained != nil {
 				schedulerSource = playlistschedule.Source{
 					DynamicPlaylist: retained,
 					ContentContext:  playerStatus.ContentContext,
@@ -712,7 +714,7 @@ func (r *refresher) processPlayingPlaylist(forceCast bool) (err error) {
 		// RefreshSource only returns non-zero for a matching id
 		// (feralfile-bot F1 on PR #454, 2026-11-10 14:15).
 		if r.scheduler != nil {
-			if retained := r.scheduler.RefreshSource(playerStatus.Playlist.ID); !retained.IsZero() {
+			if retained := r.scheduler.RefreshSource(playerStatus.Playlist.RefreshKey()); !retained.IsZero() {
 				contextUnknown = retained.ContentContext == ""
 				schedulerSource = retained
 				break
@@ -1432,7 +1434,7 @@ func (r *refresher) resolveDisplayedPlaylist(playerStatus *status.PlayerStatus) 
 			expanded := r.dp1.ExpandSeriesItems(expandCtx, *playerStatus.Playlist, 0)
 			return &expanded, nil
 		}
-		return r.dp1.ProcessDynamicPlaylist(r.context, *playerStatus.Playlist, false)
+		return r.dp1.ProcessDynamicPlaylist(r.context, playerStatus.Playlist.AsReported(), false)
 	default:
 		return nil, errors.New("player status has no playlist URL or playlist")
 	}

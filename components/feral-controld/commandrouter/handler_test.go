@@ -1749,6 +1749,7 @@ func TestCommandHandler_Process_DisplayPlaylist_StaticItemsAskForTheQueryRefresh
 			resolver := newPassthroughMockDP1(ctrl)
 			resolver.EXPECT().ProcessDynamicPlaylistForCast(gomock.Any(), gomock.Any(), gomock.Any()).
 				DoAndReturn(func(_ context.Context, p dp1.Playlist, _ *dp1.SeriesPlaybackMode) (*dp1.Playlist, dp1.CastPlan, error) {
+					p.Extra = map[string]json.RawMessage{"ffQueryAppended": json.RawMessage(`"key"`)}
 					return &p, dp1.CastPlan{}, nil
 				}).Times(1)
 			handler := commandrouter.New(newRoutableExecutor(ctrl), mocks.CommandSender{Player: player},

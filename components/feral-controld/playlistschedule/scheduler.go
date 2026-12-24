@@ -49,8 +49,8 @@ type Scheduler interface {
 	// over the player-status copy when the on-screen playlist id matches.
 	InlineDynamicSource() *dp1.Playlist
 	// SetRefreshSource retains the full refreshable source identity (URL,
-	// inline dynamic, or inline static document) behind the playlist with
-	// playlistID. A recastForMode re-display reaches the player as a static
+	// inline dynamic, or inline static document) behind the playlist whose
+	// dp1.Playlist.RefreshKey is playlistID. A recastForMode re-display reaches the player as a static
 	// dp1_call with no playlistUrl/dynamicQuery of its own (see
 	// recastForMode's doc), so without this the refresher would have no trace
 	// of the original source (feralfile-bot F1 on PR #454, 2026-11-10 14:15).
@@ -222,7 +222,7 @@ func (s *scheduler) restoreStaticRefreshSource() {
 		s.logger.Warn("Dropping the persisted inline schedule source", zap.Error(err))
 		return
 	}
-	s.refreshSourceID = playlist.ID
+	s.refreshSourceID = playlist.RefreshKey()
 	s.refreshSource = snapshotSource(*source)
 }
 

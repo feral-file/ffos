@@ -59,10 +59,14 @@ func TestStaticItemsCastAtOnceAndQueryResultsAreAppended(t *testing.T) {
 	defer ts.teardown()
 
 	// The cast makes no request.
-	cast, _, err := ts.client.ProcessDynamicPlaylistForCast(ts.ctx, decodePlaylist(t, staticBesideQuery), nil)
+	authored := decodePlaylist(t, staticBesideQuery)
+	require.True(t, authored.HasStaticBesideQuery())
+	cast, _, err := ts.client.ProcessDynamicPlaylistForCast(ts.ctx, authored, nil)
 	require.NoError(t, err)
 	require.Len(t, cast.Items, 1)
-	assert.True(t, cast.HasStaticBesideQuery())
+	// Marked from the first send: a soft refresh never updates the header.
+	assert.True(t, cast.QueryAppended())
+	assert.False(t, authored.QueryAppended())
 
 	ts.mockHTTP.EXPECT().Do(gomock.Any()).DoAndReturn(func(*http.Request) (*http.Response, error) {
 		body := `{"data":{"items":[
@@ -71,12 +75,16 @@ func TestStaticItemsCastAtOnceAndQueryResultsAreAppended(t *testing.T) {
 			 "override":{"display":{"margin":"2em"}}}]}}`
 		return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(body))}, nil
 	})
-	full, err := ts.client.HydrateDynamicPlaylist(ts.ctx, *cast)
+	full, err := ts.client.HydrateDynamicPlaylist(ts.ctx, authored)
 	require.NoError(t, err)
 	require.Len(t, full.Items, 2)
 	assert.Equal(t, "https://media.example/static", full.Items[0].Source)
 	assert.Equal(t, "https://media.example/query", full.Items[1].Source)
-	assert.False(t, full.HasStaticBesideQuery())
+	assert.True(t, full.QueryAppended())
+	// All three name the same authored document.
+	assert.NotEmpty(t, authored.RefreshKey())
+	assert.Equal(t, authored.RefreshKey(), cast.RefreshKey())
+	assert.Equal(t, authored.RefreshKey(), full.RefreshKey())
 
 	// What the player reports back is not appended to again: no request.
 	raw, err := json.Marshal(full)

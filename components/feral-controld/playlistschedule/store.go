@@ -8,9 +8,10 @@ import (
 	"github.com/feral-file/ffos-user/components/feral-controld/wrapper"
 )
 
-// Store persists the inline refresh source (Source.StaticDocument) across
-// controld restarts: the unexpanded document an inline series cast resolves
-// its later days from, which player status cannot carry. The file name
+// Store persists the inline refresh source across controld restarts: the
+// unexpanded document an inline series cast resolves its later days from
+// (Source.StaticDocument), or the inline playlist with items of its own beside
+// a query (Source.DynamicPlaylist). Player status can carry neither. The file name
 // predates the native host; older builds wrote URL/dynamic schedule sources
 // to it, which restore ignores.
 type Store interface {

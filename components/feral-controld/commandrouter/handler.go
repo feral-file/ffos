@@ -1450,11 +1450,12 @@ func (h *handler) Process(ctx context.Context, command commands.Command) (interf
 		// Captured here: the verdict describes the document as resolved, and
 		// the identity is read from the same document so it cannot drift.
 		var castVerdict *sigverify.Verdict
-		var castPlaylistID string
+		var castPlaylistID, castRefreshKey string
 		if commandType == commands.CMD_DISPLAY_PLAYLIST && playlist != nil {
 			command.Original = playlist.Original
 			castVerdict = playlist.Verification
 			castPlaylistID = playlist.ID
+			castRefreshKey = playlist.RefreshKey()
 		}
 		// unplaced: the host may keep showing the outgoing document at the
 		// reply's generation (or later) under the same id, so no fence names
@@ -1539,7 +1540,7 @@ func (h *handler) Process(ctx context.Context, command commands.Command) (interf
 					// playlistUrl/dynamicQuery of its own — would otherwise
 					// leave the refresher with no way to learn the original
 					// source (feralfile-bot F1 on PR #454, 2026-11-10 14:15).
-					h.scheduler.SetRefreshSource(castPlaylistID, schedulerSource)
+					h.scheduler.SetRefreshSource(castRefreshKey, schedulerSource)
 				}
 			})
 		default:
@@ -1581,7 +1582,7 @@ func (h *handler) Process(ctx context.Context, command commands.Command) (interf
 		}
 		// A static-first cast has not run its dynamicQuery yet: the refresh
 		// pass appends the results without interrupting the current work.
-		if commandType == commands.CMD_DISPLAY_PLAYLIST && playlist.HasStaticBesideQuery() &&
+		if commandType == commands.CMD_DISPLAY_PLAYLIST && playlist.HasDynamicContent() && playlist.QueryAppended() &&
 			h.policyRefresher != nil && playerresponse.OK(result) {
 			h.policyRefresher.ForceRefresh()
 		}

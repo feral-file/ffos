@@ -123,7 +123,7 @@ func TestRefreshSource_RestoreIgnoresAScheduleRecord(t *testing.T) {
 // Player status reports a static-plus-query cast only merged with the query's
 // results, so the document itself survives a restart.
 func TestRefreshSource_DynamicDocumentWithItsOwnItemsSurvivesARestart(t *testing.T) {
-	const mixed = `{"dpVersion":"1.0.0","id":"11111111-1111-4111-8111-111111111111","title":"t",
+	const mixed = `{"dpVersion":"1.0.0","title":"t",
 	  "items":[{"id":"33333333-3333-4333-8333-333333333333","source":"https://example.com/a","futureField":1}],
 	  "dynamicQuery":{"profile":"graphql-v1","endpoint":"https://example.com/graphql","query":"query { items { source } }",
 	    "responseMapping":{"itemsPath":"data.items","itemSchema":"dp1/1.0"}}}`
@@ -137,7 +137,7 @@ func TestRefreshSource_DynamicDocumentWithItsOwnItemsSurvivesARestart(t *testing
 
 	restored := newScheduler(t, &memStore{source: &stored})
 
-	got := restored.RefreshSource(playlist.ID).DynamicPlaylist
+	got := restored.RefreshSource(playlist.RefreshKey()).DynamicPlaylist
 	require.NotNil(t, got)
 	assert.True(t, got.HasStaticBesideQuery())
 	kept, err := json.Marshal(got)

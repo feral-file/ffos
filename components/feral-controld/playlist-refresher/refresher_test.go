@@ -1257,10 +1257,11 @@ func TestRefresher_ProcessPlayingPlaylist_SpecDynamicQueryOnly(t *testing.T) {
 		FetchPlayerStatus(ts.ctx).
 		Return(createMockPlayerStatus(string(commands.CMD_DISPLAY_PLAYLIST), nil, mockPlaylist), nil).
 		AnyTimes()
+	// The reported items are an earlier resolve's, so they are not hydrated beside.
 	ts.mockDP1.EXPECT().
-		HydrateDynamicPlaylist(ts.ctx, *mockPlaylist).
+		HydrateDynamicPlaylist(ts.ctx, mockPlaylist.AsReported()).
 		Return(mockPlaylist, nil).
-		AnyTimes()
+		MinTimes(1)
 	ts.mockPlayer.EXPECT().
 		Send(gomock.Any()).
 		Return(playerOKResponse(), nil).

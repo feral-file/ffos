@@ -539,7 +539,7 @@ func (d *dp1) ProcessDynamicPlaylistForCast(ctx context.Context, playlist Playli
 			return nil, CastPlan{}, err
 		}
 		plan := d.resolveSeriesCastPlan(ctx, playlist, raw, deviceMode, CAST_PLAYLIST_ITEMS_LIMIT)
-		narrowed := playlist
+		narrowed := playlist.markQueryAppended()
 		narrowed.Items = plan.Narrow(deviceMode)
 		return &narrowed, plan, nil
 	}
@@ -755,24 +755,67 @@ func (d *dp1) processDynamicPlaylistSpec(ctx context.Context, playlist Playlist,
 	if maxItems > 0 && len(items) > maxItems {
 		items = items[:maxItems]
 	}
+	playlist = playlist.markQueryAppended()
 	playlist.Items = items
-	playlist.Extra = maps.Clone(playlist.Extra)
-	if playlist.Extra == nil {
-		playlist.Extra = map[string]json.RawMessage{}
-	}
-	playlist.Extra[queryAppendedKey] = json.RawMessage("true")
 	return &playlist, nil
 }
 
-// queryAppendedKey marks a document whose items are already its own followed
-// by a dynamicQuery's results, which the player then holds and reports back.
+// queryAppendedKey marks what this device sends the player for a playlist with
+// items of its own beside a dynamicQuery: its items are the device's list, not
+// the authored one, so the query is never appended to them again. The value
+// names the authored document (see RefreshKey). The first cast carries it: a
+// soft refresh sends items only, and the player keeps the cast's header.
 const queryAppendedKey = "ffQueryAppended"
 
-// QueryAppended reports a playlist whose items are already its own followed by
-// its query's results.
+// markQueryAppended returns a copy of the authored p carrying the marker. Call
+// it before replacing the items.
+func (p Playlist) markQueryAppended() Playlist {
+	key := p.RefreshKey()
+	p.Extra = maps.Clone(p.Extra)
+	if p.Extra == nil {
+		p.Extra = map[string]json.RawMessage{}
+	}
+	p.Extra[queryAppendedKey] = json.RawMessage(strconv.Quote(key))
+	return p
+}
+
+// QueryAppended reports a playlist this device already resolved: its own items,
+// followed by its query's results once they have arrived.
 func (p *Playlist) QueryAppended() bool {
 	_, done := p.Extra[queryAppendedKey]
 	return done
+}
+
+// RefreshKey names the document a refresh resolves p from: the same for the
+// authored document and for what the player reports of it. The playlist id,
+// which is optional, except for a playlist with items beside its query, whose
+// authored items only the retained document still has.
+func (p *Playlist) RefreshKey() string {
+	if marker, done := p.Extra[queryAppendedKey]; done {
+		var key string
+		if json.Unmarshal(marker, &key) == nil {
+			return key
+		}
+		return p.ID
+	}
+	if !p.HasStaticBesideQuery() {
+		return p.ID
+	}
+	authored, err := json.Marshal(p)
+	if err != nil {
+		return p.ID
+	}
+	return fmt.Sprintf("sha256:%x", sha256.Sum256(authored))
+}
+
+// AsReported reads p as a document the player reported, whose items are what
+// this device sent, never authored ones: without the marker they are all the
+// query's results, which a refresh replaces.
+func (p Playlist) AsReported() Playlist {
+	if p.DynamicQuery != nil && !p.QueryAppended() {
+		p.Items = nil
+	}
+	return p
 }
 
 // HasStaticBesideQuery reports a playlist whose own items play at once while
