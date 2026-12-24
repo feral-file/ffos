@@ -100,7 +100,7 @@ func (h *handler) handleDownloadPlaylistItem(ctx context.Context, args map[strin
 	// resolve here would orphan every item past the cut.
 	resolved, err := h.resolveOfflineCachePlaylist(ctx, args, rawInline, true)
 	if err != nil {
-		return errorResponse("resolve_failed", err.Error(), true), nil
+		return resolveErrorResponse(err), nil
 	}
 
 	playlist := resolved.playlist
@@ -264,7 +264,7 @@ func (h *handler) handleDownloadPlaylist(ctx context.Context, args map[string]an
 
 	resolved, err := h.resolveOfflineCachePlaylist(ctx, args, rawInline, false)
 	if err != nil {
-		return errorResponse("resolve_failed", err.Error(), true), nil
+		return resolveErrorResponse(err), nil
 	}
 	playlist := resolved.playlist
 
@@ -978,6 +978,15 @@ func intArg(v any) (int, bool) {
 
 func disabledResponse(message string) map[string]any {
 	return errorResponse("disabled", message, false)
+}
+
+// resolveErrorResponse reports a failed resolution. A refused signature is
+// final: the same document is refused again.
+func resolveErrorResponse(err error) map[string]any {
+	if sigverify.IsRefused(err) {
+		return errorResponse("sigInvalid", err.Error(), false)
+	}
+	return errorResponse("resolve_failed", err.Error(), true)
 }
 
 func errorResponse(code, message string, retryable bool) map[string]any {

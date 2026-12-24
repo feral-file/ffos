@@ -2498,6 +2498,8 @@ Common error codes across this command family:
   range (see that command's own section).
 - `resolve_failed`: DP1 playlist resolution failed (bad URL, fetch failure,
   malformed `dp1_call`); `retryable: true`.
+- `sigInvalid`: the playlist's signature is not established (DP-1 §7.1);
+  `retryable: false`.
 - `not_found`: the requested `source` was not found (byte-for-byte) among
   the resolved playlist's items' `source` fields (`downloadPlaylistItem`),
   the source being *cleared* is entirely unknown to the device — neither

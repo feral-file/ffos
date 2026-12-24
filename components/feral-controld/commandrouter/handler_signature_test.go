@@ -664,4 +664,5 @@ func TestCommandHandler_DownloadPlaylist_WrongSignatureRefused(t *testing.T) {
 	reply := result.(map[string]any)
 	assert.Equal(t, false, reply["ok"])
 	assert.Contains(t, fmt.Sprint(reply), "sigInvalid")
+	require.Contains(t, fmt.Sprintf("%v", result), "code:sigInvalid")
 }
