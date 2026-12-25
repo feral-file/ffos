@@ -99,3 +99,23 @@ func TestDP1_CastPlanRebound_ReadsTheHostLimitsAgain(t *testing.T) {
 	assert.Len(t, plan.Narrow(nil), 20, "one flatten and its Quota keep the caps they were read with")
 	assert.Len(t, plan.Rebound().Narrow(nil), 5)
 }
+
+// An unknown member an item is sent with takes room on the player too.
+func TestHostLimitsCountAnItemsUnknownMembers(t *testing.T) {
+	ts := setup(t)
+	defer ts.teardown()
+	dp1.SetHostLimits(ts.client, func() (int, int) { return 100, 24 << 10 })
+	serveEditions(ts, playlistUUID1, itemSeriesID, manyEditionsBody(playlistUUID1, 2, "multi_unique"))
+	allowRawItemModeDecode(ts)
+	body := `{"dpVersion":"1.1.0","id":"` + playlistUUID1 + `","title":"t","items":[{"id":"` + itemSeriesID +
+		`","source":"https://example.com/today","provenance":{"type":"seriesRegistry","contract":{"chain":"evm","seriesId":"387"}}},` +
+		`{"source":"https://example.com/heavy","futureField":"` + strings.Repeat("x", 20000) + `"}]}`
+	var playlist dp1.Playlist
+	require.NoError(t, encjson.Unmarshal([]byte(body), &playlist))
+
+	plan := ts.client.ResolveSeriesCastPlan(ts.ctx, playlist, []byte(body), nil, dp1.CAST_PLAYLIST_ITEMS_LIMIT)
+
+	for _, item := range plan.Narrow(nil) {
+		assert.NotEqual(t, "https://example.com/heavy", item.Source)
+	}
+}

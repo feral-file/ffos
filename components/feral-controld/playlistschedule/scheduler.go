@@ -49,8 +49,8 @@ type Scheduler interface {
 	// over the player-status copy when the on-screen playlist id matches.
 	InlineDynamicSource() *dp1.Playlist
 	// SetRefreshSource retains the full refreshable source identity (URL,
-	// inline dynamic, or inline static document) behind the playlist with
-	// playlistID. A recastForMode re-display reaches the player as a static
+	// inline dynamic, or inline static document) behind the playlist whose
+	// dp1.Playlist.RefreshKey is playlistID. A recastForMode re-display reaches the player as a static
 	// dp1_call with no playlistUrl/dynamicQuery of its own (see
 	// recastForMode's doc), so without this the refresher would have no trace
 	// of the original source (feralfile-bot F1 on PR #454, 2026-11-10 14:15).
@@ -168,14 +168,15 @@ func (s *scheduler) SetRefreshSource(playlistID string, source Source) {
 	defer s.mu.Unlock()
 	s.refreshSourceID = playlistID
 	s.refreshSource = snapshotSource(source)
-	// The store holds the one source nothing else can rebuild after a
-	// restart: an inline cast's unexpanded document. A URL or dynamic cast is
-	// recovered from player status.
+	// The store holds the sources nothing else can rebuild after a restart:
+	// an inline cast's unexpanded document, and an inline dynamic document
+	// with items of its own, which player status reports only merged with the
+	// query's results. A URL or pure dynamic cast is recovered from status.
 	if s.store == nil {
 		return
 	}
 	var err error
-	if len(source.StaticDocument) > 0 {
+	if len(source.StaticDocument) > 0 || source.DynamicPlaylist.HasStaticBesideQuery() {
 		err = s.store.Save(snapshotSource(source))
 	} else {
 		err = s.store.Clear()
@@ -197,21 +198,31 @@ func (s *scheduler) restoreStaticRefreshSource() {
 		s.logger.Warn("Failed to load the persisted inline schedule source", zap.Error(err))
 		return
 	}
-	if source == nil || len(source.StaticDocument) == 0 {
+	if source == nil {
 		return
+	}
+	document := source.StaticDocument
+	if len(document) == 0 {
+		if !source.DynamicPlaylist.HasStaticBesideQuery() {
+			return
+		}
+		if document, err = json.Marshal(source.DynamicPlaylist); err != nil {
+			s.logger.Warn("Dropping the persisted inline schedule source", zap.Error(err))
+			return
+		}
 	}
 	// Written possibly by a build that did not check it; this device would
 	// play it again.
-	if err := dp1.CheckInlineCast(s.logger, "persisted inline schedule source", source.StaticDocument); err != nil {
+	if err := dp1.CheckInlineCast(s.logger, "persisted inline schedule source", document); err != nil {
 		s.logger.Warn("Dropping the persisted inline schedule source", zap.Error(err))
 		return
 	}
 	var playlist dp1.Playlist
-	if err := json.Unmarshal(source.StaticDocument, &playlist); err != nil {
+	if err := json.Unmarshal(document, &playlist); err != nil {
 		s.logger.Warn("Dropping the persisted inline schedule source", zap.Error(err))
 		return
 	}
-	s.refreshSourceID = playlist.ID
+	s.refreshSourceID = playlist.RefreshKey()
 	s.refreshSource = snapshotSource(*source)
 }
 

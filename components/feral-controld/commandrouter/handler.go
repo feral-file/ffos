@@ -761,6 +761,8 @@ func (h *handler) Process(ctx context.Context, command commands.Command) (interf
 		// (no segments) is indistinguishable from "no series groups",
 		// which rememberSeriesCast treats as nothing to remember.
 		var seriesCastPlan dp1.CastPlan
+		// seriesCastSeq is this request's rememberSeriesCast entry, to settle.
+		var seriesCastSeq uint64
 		if commandType == commands.CMD_DISPLAY_PLAYLIST {
 			// deviceSeriesMode is read once per display request attempt and shared by
 			// every branch below, so a device override applies identically
@@ -1072,7 +1074,7 @@ func (h *handler) Process(ctx context.Context, command commands.Command) (interf
 			// as `return nil, filterErr` never assigns err, but every
 			// rejection leaves result without ok:true (it is nil until the
 			// player send, and the send's own reply otherwise).
-			seriesCastSeq := h.rememberSeriesCast(*playlist, seriesCastPlan, contentContext, schedulerSource)
+			seriesCastSeq = h.rememberSeriesCast(*playlist, seriesCastPlan, contentContext, schedulerSource)
 			// preFilterPlan/preFilterItems/preFilterDeviceMode feed
 			// RandomPicksFromNarrowed's lockstep walk below, which is only
 			// valid against Narrow's own UNFILTERED output (see that
@@ -1450,11 +1452,12 @@ func (h *handler) Process(ctx context.Context, command commands.Command) (interf
 		// Captured here: the verdict describes the document as resolved, and
 		// the identity is read from the same document so it cannot drift.
 		var castVerdict *sigverify.Verdict
-		var castPlaylistID string
+		var castPlaylistID, castRefreshKey string
 		if commandType == commands.CMD_DISPLAY_PLAYLIST && playlist != nil {
 			command.Original = playlist.Original
 			castVerdict = playlist.Verification
 			castPlaylistID = playlist.ID
+			castRefreshKey = playlist.RefreshKey()
 		}
 		// unplaced: the host may keep showing the outgoing document at the
 		// reply's generation (or later) under the same id, so no fence names
@@ -1539,7 +1542,11 @@ func (h *handler) Process(ctx context.Context, command commands.Command) (interf
 					// playlistUrl/dynamicQuery of its own — would otherwise
 					// leave the refresher with no way to learn the original
 					// source (feralfile-bot F1 on PR #454, 2026-11-10 14:15).
-					h.scheduler.SetRefreshSource(castPlaylistID, schedulerSource)
+					h.scheduler.SetRefreshSource(castRefreshKey, schedulerSource)
+					// Before the push lock is released: a refresh waiting for
+					// it records its plan only on an accepted entry
+					// (recordRefreshedPlan). The defer settles the rest.
+					h.settleSeriesCast(seriesCastSeq, true)
 				}
 			})
 		default:
@@ -1578,6 +1585,14 @@ func (h *handler) Process(ctx context.Context, command commands.Command) (interf
 		// Force refresh status poller
 		if h.statusPoller != nil {
 			h.statusPoller.ForceRefresh()
+		}
+		// A static-first cast has not run its dynamicQuery yet: the refresh
+		// pass appends the results without interrupting the current work. A
+		// recastForMode re-display of one asks too, though it carries no query:
+		// it outdates a refresh still in flight, which then sends nothing.
+		if commandType == commands.CMD_DISPLAY_PLAYLIST && playlist.QueryAppended() &&
+			h.policyRefresher != nil && playerresponse.OK(result) {
+			h.policyRefresher.ForceRefresh()
 		}
 
 		return result, nil

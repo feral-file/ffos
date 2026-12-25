@@ -172,6 +172,11 @@ type refresher struct {
 	// a test).
 	seriesPlaybackSource func() *dp1.SeriesPlaybackMode
 
+	// refreshedPlanRecorder, when set (SetRefreshedPlanRecorder), is
+	// commandrouter's RefreshedPlanRecorder: called with the document and the
+	// series plan of every refresh the player accepted.
+	refreshedPlanRecorder func(dp1.Playlist, dp1.CastPlan)
+
 	// randomSeriesMu guards randomSeriesPicks — see narrowStable's doc. Both
 	// fields are touched only from this package's own serialized background
 	// goroutine (background()'s select loop runs processPlayingPlaylist one
@@ -233,6 +238,23 @@ func SetSeriesPlaybackSource(r Refresher, fn func() *dp1.SeriesPlaybackMode, log
 
 func (r *refresher) setSeriesPlaybackSource(fn func() *dp1.SeriesPlaybackMode) {
 	r.seriesPlaybackSource = fn
+}
+
+// SetRefreshedPlanRecorder injects commandrouter's RefreshedPlanRecorder onto
+// r, under SetSeriesPlaybackSource's contract. Must be called before Start.
+func SetRefreshedPlanRecorder(r Refresher, fn func(dp1.Playlist, dp1.CastPlan), logger *zap.Logger) {
+	setter, ok := r.(interface {
+		setRefreshedPlanRecorder(func(dp1.Playlist, dp1.CastPlan))
+	})
+	if !ok {
+		logger.Warn("Playlist refresher does not support refreshed-plan wiring")
+		return
+	}
+	setter.setRefreshedPlanRecorder(fn)
+}
+
+func (r *refresher) setRefreshedPlanRecorder(fn func(dp1.Playlist, dp1.CastPlan)) {
+	r.refreshedPlanRecorder = fn
 }
 
 // currentSeriesPlaybackMode reads the device-level override, mirroring
@@ -671,14 +693,15 @@ func (r *refresher) processPlayingPlaylist(forceCast bool) (err error) {
 		schedulerSource = playlistschedule.Source{PlaylistURL: *playerStatus.PlaylistURL, ContentContext: playerStatus.ContentContext}
 	case playerStatus.Playlist != nil && playerStatus.Playlist.HasDynamicContent():
 		contextUnknown = playerStatus.ContentContext == ""
-		schedulerSource = playlistschedule.Source{DynamicPlaylist: playerStatus.Playlist, ContentContext: playerStatus.ContentContext}
+		reported := playerStatus.Playlist.AsReported()
+		schedulerSource = playlistschedule.Source{DynamicPlaylist: &reported, ContentContext: playerStatus.ContentContext}
 		// Prefer the verified inline dynamic document the display request retained:
 		// player status drops the verdict (dp1.Playlist.Verification is
 		// json:"-"), so re-resolving its copy loses the original verdict
 		// in diagnostics. The retained
 		// source carries the verdict; ProcessDynamicPlaylist copies the
 		// struct by value, so the verdict survives hydration. Matched on
-		// id so a retained source from a superseded display request is never used
+		// RefreshKey so a retained source from a superseded display request is never used
 		// (feral-file/ffos-user#307).
 		//
 		// The content context travels WITH it. The retained document is the
@@ -688,7 +711,13 @@ func (r *refresher) processPlayingPlaylist(forceCast bool) (err error) {
 		// thing the unknown-origin handling below exists to prevent. The
 		// verdict is primary and unweakened; the context rides alongside.
 		if r.scheduler != nil {
-			if retained := r.scheduler.InlineDynamicSource(); retained != nil && retained.ID == playerStatus.Playlist.ID {
+			key := reported.RefreshKey()
+			retained := r.scheduler.InlineDynamicSource()
+			if retained == nil || retained.RefreshKey() != key {
+				// Persisted across a restart when it has items of its own.
+				retained = r.scheduler.RefreshSource(key).DynamicPlaylist
+			}
+			if retained != nil {
 				schedulerSource = playlistschedule.Source{
 					DynamicPlaylist: retained,
 					ContentContext:  playerStatus.ContentContext,
@@ -707,7 +736,7 @@ func (r *refresher) processPlayingPlaylist(forceCast bool) (err error) {
 		// RefreshSource only returns non-zero for a matching id
 		// (feralfile-bot F1 on PR #454, 2026-11-10 14:15).
 		if r.scheduler != nil {
-			if retained := r.scheduler.RefreshSource(playerStatus.Playlist.ID); !retained.IsZero() {
+			if retained := r.scheduler.RefreshSource(playerStatus.Playlist.RefreshKey()); !retained.IsZero() {
 				contextUnknown = retained.ContentContext == ""
 				schedulerSource = retained
 				break
@@ -754,6 +783,7 @@ func (r *refresher) processPlayingPlaylist(forceCast bool) (err error) {
 	}
 
 	var playlist *dp1.Playlist
+	var plan dp1.CastPlan
 	switch {
 	case schedulerSource.PlaylistURL != "":
 		currentlyDisplayed := r.currentlyDisplayedItems(playerStatus)
@@ -761,7 +791,7 @@ func (r *refresher) processPlayingPlaylist(forceCast bool) (err error) {
 		// retained-source branch this case serves may carry the retained
 		// context rather than the status's (feralfile-bot F7, 2026-11-13).
 		displayFilter := r.contentDisplayFilter(schedulerSource.ContentContext, contextUnknown)
-		playlist, err = r.narrowedPlaylistFromURL(schedulerSource.PlaylistURL, currentlyDisplayed, displayFilter)
+		playlist, plan, err = r.narrowedPlaylistFromURL(schedulerSource.PlaylistURL, currentlyDisplayed, displayFilter)
 		if err != nil {
 			// Offline fallback: serve the last successfully cached body for
 			// this URL rather than failing the pass outright, mirroring
@@ -771,14 +801,20 @@ func (r *refresher) processPlayingPlaylist(forceCast bool) (err error) {
 			if sigverify.IsRefused(err) {
 				break
 			}
-			if cached, cacheErr := r.loadCachedPlaylistForURL(schedulerSource.PlaylistURL, currentlyDisplayed, displayFilter); cacheErr == nil {
-				playlist, err = cached, nil
+			if cached, cachedPlan, cacheErr := r.loadCachedPlaylistForURL(schedulerSource.PlaylistURL, currentlyDisplayed, displayFilter); cacheErr == nil {
+				playlist, plan, err = cached, cachedPlan, nil
 			}
 		}
 	case schedulerSource.DynamicPlaylist != nil:
 		var hydrated *dp1.Playlist
 		if hydrated, err = r.dp1.HydrateDynamicPlaylist(r.context, *schedulerSource.DynamicPlaylist); err == nil {
-			playlist = r.resolveSeries(hydrated, nil, r.currentlyDisplayedItems(playerStatus),
+			var raw json.RawMessage
+			if hydrated.QueryAppended() {
+				// The playlist's own items come first and keep their
+				// seriesPlayback through a re-encode.
+				raw, err = r.json.Marshal(hydrated)
+			}
+			playlist, plan = r.resolveSeries(hydrated, raw, r.currentlyDisplayedItems(playerStatus),
 				r.contentDisplayFilter(schedulerSource.ContentContext, contextUnknown))
 		}
 	case len(schedulerSource.StaticDocument) > 0:
@@ -800,7 +836,7 @@ func (r *refresher) processPlayingPlaylist(forceCast bool) (err error) {
 			}
 			decoded.BindOriginal(schedulerSource.StaticDocument, verdict)
 			decoded.Verification = schedulerSource.Verdict
-			playlist = r.resolveSeries(&decoded, schedulerSource.StaticDocument, r.currentlyDisplayedItems(playerStatus),
+			playlist, plan = r.resolveSeries(&decoded, schedulerSource.StaticDocument, r.currentlyDisplayedItems(playerStatus),
 				r.contentDisplayFilter(schedulerSource.ContentContext, contextUnknown))
 		}
 	}
@@ -820,6 +856,9 @@ func (r *refresher) processPlayingPlaylist(forceCast bool) (err error) {
 		r.retireBlockedCurrentWithoutASource(schedulerSource, nativeFence)
 		return err
 	}
+
+	// As resolved: the projection and the schedule below edit playlist.
+	resolved := *playlist
 
 	contentContext, contextErr := contentpolicy.NormalizeContext(schedulerSource.ContentContext)
 	if contextErr != nil {
@@ -986,6 +1025,10 @@ func (r *refresher) processPlayingPlaylist(forceCast bool) (err error) {
 		// not just on a transport failure.
 		if sendErr == nil && !playerresponse.OK(result) {
 			sendErr = errPlayerRejectedRefresh
+		}
+		// Inside the send closure, so it is ordered against display requests.
+		if sendErr == nil && r.refreshedPlanRecorder != nil {
+			r.refreshedPlanRecorder(resolved, plan)
 		}
 		// Publish what this push did to the screen (#307), inside the send
 		// closure — under WithPlayerPush — so it is ordered against display
@@ -1400,9 +1443,9 @@ func (r *refresher) resolveDisplayedPlaylist(playerStatus *status.PlayerStatus) 
 		url := *playerStatus.PlaylistURL
 		currentlyDisplayed := r.currentlyDisplayedItems(playerStatus)
 		displayFilter := r.contentDisplayFilter(playerStatus.ContentContext, playerStatus.ContentContext == "")
-		playlist, err := r.narrowedPlaylistFromURL(url, currentlyDisplayed, displayFilter)
+		playlist, _, err := r.narrowedPlaylistFromURL(url, currentlyDisplayed, displayFilter)
 		if err != nil {
-			cached, cacheErr := r.loadCachedPlaylistForURL(url, currentlyDisplayed, displayFilter)
+			cached, _, cacheErr := r.loadCachedPlaylistForURL(url, currentlyDisplayed, displayFilter)
 			if cacheErr != nil {
 				return nil, err
 			}
@@ -1421,7 +1464,7 @@ func (r *refresher) resolveDisplayedPlaylist(playerStatus *status.PlayerStatus) 
 			expanded := r.dp1.ExpandSeriesItems(expandCtx, *playerStatus.Playlist, 0)
 			return &expanded, nil
 		}
-		return r.dp1.ProcessDynamicPlaylist(r.context, *playerStatus.Playlist, false)
+		return r.dp1.ProcessDynamicPlaylist(r.context, playerStatus.Playlist.AsReported(), false)
 	default:
 		return nil, errors.New("player status has no playlist URL or playlist")
 	}
@@ -1535,18 +1578,23 @@ func (r *refresher) resyncKioskReplayScopeToCurrentDisplay() {
 // doc. May be nil (no content-policy context known at this call site);
 // narrowStable then counts every item, exactly as before displayFilter
 // existed.
-func (r *refresher) narrowedPlaylistFromURL(url string, currentlyDisplayed func() []dp1playlist.PlaylistItem, displayFilter func(dp1playlist.PlaylistItem) bool) (*dp1.Playlist, error) {
+func (r *refresher) narrowedPlaylistFromURL(url string, currentlyDisplayed func() []dp1playlist.PlaylistItem, displayFilter func(dp1playlist.PlaylistItem) bool) (*dp1.Playlist, dp1.CastPlan, error) {
 	playlist, rawPlaylist, err := r.dp1.FetchPlaylist(r.context, url)
 	if err != nil {
-		return nil, err
+		return nil, dp1.CastPlan{}, err
 	}
 	if playlist.HasDynamicContent() {
 		if playlist, err = r.dp1.HydrateDynamicPlaylist(r.context, *playlist); err != nil {
-			return nil, err
+			return nil, dp1.CastPlan{}, err
 		}
-		rawPlaylist = nil
+		// The fetched bytes describe the items before the query ran; the
+		// playlist's own come first, so their positions still match.
+		if !playlist.QueryAppended() {
+			rawPlaylist = nil
+		}
 	}
-	return r.resolveSeries(playlist, rawPlaylist, currentlyDisplayed, displayFilter), nil
+	narrowed, plan := r.resolveSeries(playlist, rawPlaylist, currentlyDisplayed, displayFilter)
+	return narrowed, plan, nil
 }
 
 // resolveSeries is the one resolve every refresh source goes through, and the
@@ -1554,13 +1602,13 @@ func (r *refresher) narrowedPlaylistFromURL(url string, currentlyDisplayed func(
 // their series expanded, the playback mode applied, then the cast item cap
 // (feral-file/ffos-user#558). This is also how a host-run cutover gets the new
 // day's editions: the host switches to the unexpanded items, and the pass that
-// switch triggers expands them.
-func (r *refresher) resolveSeries(playlist *dp1.Playlist, rawPlaylist json.RawMessage, currentlyDisplayed func() []dp1playlist.PlaylistItem, displayFilter func(dp1playlist.PlaylistItem) bool) *dp1.Playlist {
+// switch triggers expands them. The un-narrowed plan is returned beside the list.
+func (r *refresher) resolveSeries(playlist *dp1.Playlist, rawPlaylist json.RawMessage, currentlyDisplayed func() []dp1playlist.PlaylistItem, displayFilter func(dp1playlist.PlaylistItem) bool) (*dp1.Playlist, dp1.CastPlan) {
 	deviceMode := r.currentSeriesPlaybackMode()
 	plan := r.dp1.ResolveSeriesCastPlan(r.context, *playlist, rawPlaylist, deviceMode, dp1.CAST_PLAYLIST_ITEMS_LIMIT)
 	narrowed := *playlist
 	narrowed.Items = r.narrowStable(plan, deviceMode, currentlyDisplayed, displayFilter)
-	return &narrowed
+	return &narrowed, plan
 }
 
 // narrowStable is dp1.CastPlan.Narrow with one difference: a group currently
@@ -2080,31 +2128,32 @@ func scheduleActiveSegments(segments []dp1.CastSegment, now time.Time, loc *time
 // currentlyDisplayed is narrowStable's seed source — see that method's
 // doc. May be nil. displayFilter is narrowStable's occurrence predicate —
 // see that method's doc. May be nil.
-func (r *refresher) loadCachedPlaylistForURL(url string, currentlyDisplayed func() []dp1playlist.PlaylistItem, displayFilter func(dp1playlist.PlaylistItem) bool) (*dp1.Playlist, error) {
+func (r *refresher) loadCachedPlaylistForURL(url string, currentlyDisplayed func() []dp1playlist.PlaylistItem, displayFilter func(dp1playlist.PlaylistItem) bool) (*dp1.Playlist, dp1.CastPlan, error) {
 	if r.offlineCache == nil {
-		return nil, fmt.Errorf("offline cache: disabled, no cached fallback for %s", url)
+		return nil, dp1.CastPlan{}, fmt.Errorf("offline cache: disabled, no cached fallback for %s", url)
 	}
 	raw, err := r.offlineCache.CachedPlaylistForURL(url)
 	if err != nil {
-		return nil, fmt.Errorf("offline cache: no cached playlist for %s: %w", url, err)
+		return nil, dp1.CastPlan{}, fmt.Errorf("offline cache: no cached playlist for %s: %w", url, err)
 	}
 	if err := contentrating.ValidatePlaylistFragment(raw); err != nil {
-		return nil, fmt.Errorf("playlistInvalid: offline cache content rating for %s: %w", url, err)
+		return nil, dp1.CastPlan{}, fmt.Errorf("playlistInvalid: offline cache content rating for %s: %w", url, err)
 	}
 	if err := dp1.CheckPlayable(r.logger, "offline cache", raw); err != nil {
-		return nil, fmt.Errorf("offline cache: cached playlist for %s: %w", url, err)
+		return nil, dp1.CastPlan{}, fmt.Errorf("offline cache: cached playlist for %s: %w", url, err)
 	}
 	var playlist *dp1.Playlist
 	if err := r.json.Unmarshal(raw, &playlist); err != nil {
-		return nil, fmt.Errorf("offline cache: parse cached playlist for %s: %w", url, err)
+		return nil, dp1.CastPlan{}, fmt.Errorf("offline cache: parse cached playlist for %s: %w", url, err)
 	}
 	if r.activeVerdict != nil {
 		if err := playlist.CheckCached(raw); err != nil {
-			return nil, fmt.Errorf("offline cache: cached playlist for %s: %w", url, err)
+			return nil, dp1.CastPlan{}, fmt.Errorf("offline cache: cached playlist for %s: %w", url, err)
 		}
 		playlist.BindCachedOriginal(raw)
 	}
-	return r.resolveSeries(playlist, raw, currentlyDisplayed, displayFilter), nil
+	narrowed, plan := r.resolveSeries(playlist, raw, currentlyDisplayed, displayFilter)
+	return narrowed, plan, nil
 }
 
 // sendPlayerCommand dispatches resolved refresh intent through the native adapter.

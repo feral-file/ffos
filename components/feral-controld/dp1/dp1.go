@@ -8,8 +8,10 @@ import (
 	"errors"
 	"fmt"
 	goio "io"
+	"maps"
 	"net/http"
 	"reflect"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -192,11 +194,12 @@ type Playlist struct {
 	Original *commands.OriginalDocument `json:"-"`
 	// Extra holds top-level members the typed Playlist has no field for (a
 	// later DP-1 minor's additions, extensions this build does not model), so
-	// re-emitting the document does not strip them (DP-1 §12). Top level only:
-	// unknown members inside items or nested objects are still dropped, since
-	// items are rewritten (hydrated, narrowed, series-expanded) after decode and
-	// have no stable identity to splice them back onto.
+	// re-emitting the document does not strip them (DP-1 §12). Items' own
+	// unknown members are ItemExtra.
 	Extra map[string]json.RawMessage `json:"-"`
+	// ItemExtra holds items' unknown members, keyed by itemExtraKey (see
+	// itemextra.go). Never edited in place: copies of a Playlist share it.
+	ItemExtra map[string][]itemMembers `json:"-"`
 }
 
 // BindOriginal records the exact input to signature verification before
@@ -292,13 +295,26 @@ func (p *Playlist) DecodeWithPlan(data []byte) (json.RawMessage, error) {
 	p.Signature, p.Signatures = decodeSignaturesLenient(decoded.SignatureRaw, decoded.SignaturesRaw)
 	p.Items = mapDeviceLocalSources(p.Items) // see devicelocal.go
 	var plan json.RawMessage
-	p.Extra, plan = unknownPlaylistMembers(data)
+	var items json.RawMessage
+	p.Extra, plan, items = unknownPlaylistMembers(data)
+	p.ItemExtra = unknownItemMembers(items, p.Items)
 	return plan, nil
 }
 
-// MarshalJSON is the typed encoding plus Extra.
+// MarshalJSON is the typed encoding plus Extra and ItemExtra.
 func (p Playlist) MarshalJSON() ([]byte, error) {
-	return marshalWithExtra(playlistJSON(p), p.Extra)
+	if len(p.ItemExtra) == 0 || len(p.Items) == 0 {
+		return marshalWithExtra(playlistJSON(p), p.Extra)
+	}
+	items, err := spliceItemMembers(p.Items, p.ItemExtra)
+	if err != nil {
+		return nil, err
+	}
+	// The shallower field wins over the embedded typed list.
+	return marshalWithExtra(struct {
+		playlistJSON
+		Items json.RawMessage `json:"items"`
+	}{playlistJSON(p), items}, p.Extra)
 }
 
 // HasDynamicContent returns true when the playlist requests dynamic item
@@ -514,6 +530,19 @@ func (d *dp1) ProcessDynamicPlaylist(ctx context.Context, playlist Playlist, min
 // document). The device-level override and the catalog's artworkModel gate
 // still apply.
 func (d *dp1) ProcessDynamicPlaylistForCast(ctx context.Context, playlist Playlist, deviceMode *SeriesPlaybackMode) (*Playlist, CastPlan, error) {
+	// Static items show at once (playlists extension §4.6.1): the cast does
+	// not run the query, the refresh pass that follows it does.
+	if playlist.HasStaticBesideQuery() {
+		// The items' seriesPlayback is in ItemExtra, so a re-encode has it.
+		raw, err := json.Marshal(playlist)
+		if err != nil {
+			return nil, CastPlan{}, err
+		}
+		plan := d.resolveSeriesCastPlan(ctx, playlist, raw, deviceMode, CAST_PLAYLIST_ITEMS_LIMIT)
+		narrowed := playlist.markQueryAppended()
+		narrowed.Items = plan.Narrow(deviceMode)
+		return &narrowed, plan, nil
+	}
 	resolved, err := d.processDynamicPlaylist(ctx, playlist, false, CAST_PLAYLIST_ITEMS_LIMIT)
 	if err != nil {
 		return nil, CastPlan{}, err
@@ -562,6 +591,10 @@ func (d *dp1) processDynamicPlaylist(ctx context.Context, playlist Playlist, min
 }
 
 func (d *dp1) resolveDynamicPlaylist(ctx context.Context, playlist Playlist, minimal bool, maxItems int) (*Playlist, error) {
+	// Already static items plus results: appending again would double them.
+	if playlist.QueryAppended() {
+		return &playlist, nil
+	}
 	if playlist.DynamicQuery != nil {
 		if len(playlist.DynamicQueries) > 0 {
 			d.logger.Warn("playlist has both dynamicQuery and legacy dynamicQueries; using dynamicQuery only",
@@ -583,7 +616,9 @@ func (d *dp1) resolveDynamicPlaylist(ctx context.Context, playlist Playlist, min
 // github.com/display-protocol/dp1-go PlaylistItemsFromDynamicQuery. Pagination uses {{limit}} and
 // {{offset}} placeholders in dynamicQuery.query, in MINIMAL/MAX_PLAYLIST_ITEMS_LIMIT batches.
 //
-// playlist.Items is replaced by resolved dynamic items only (no merge with static items).
+// Resolved items are appended after the playlist's own items (playlists
+// extension §4.6.1 leaves merge or append to the player). A failed query is an
+// error: the caller keeps what it already shows.
 //
 // Invalid items: dp1-go validates every hydrated item against the core
 // PlaylistItem schema plus the playlists and content-rating overlays (an
@@ -638,10 +673,11 @@ func (d *dp1) processDynamicPlaylistSpec(ctx context.Context, playlist Playlist,
 	var accumulated []dp1playlist.PlaylistItem
 	offset := 0
 	discarded := 0
-	var firstDiscarded error
-	firstDiscardedIndex := 0
+	var firstPointers []string
+	firstDiscardedIndex, hasDiscarded := 0, false
 	for {
 		discardedInPage := 0
+		var invalidAt []int
 		params := dp1playlist.HydrationParams{
 			hydrationKeyLimit:  strconv.Itoa(limit),
 			hydrationKeyOffset: strconv.Itoa(offset),
@@ -655,17 +691,36 @@ func (d *dp1) processDynamicPlaylistSpec(ctx context.Context, playlist Playlist,
 			&dp1playlist.DynamicQueryFetchOptions{
 				AllowInsecureHTTP: d.debug,
 				OnInvalidItem: func(index int, itemErr error) {
-					if firstDiscarded == nil {
-						firstDiscarded, firstDiscardedIndex = itemErr, offset+index
+					if !hasDiscarded {
+						firstPointers, firstDiscardedIndex, hasDiscarded = ValidationPointers(itemErr), offset+index, true
 					}
+					invalidAt = append(invalidAt, index)
 					discardedInPage++
 				},
 			})
 		if err != nil {
 			return nil, err
 		}
+		// `override` is free-form to the SDK's validator: see margin.go.
+		kept := slices.DeleteFunc(slices.Clone(batch), func(item dp1playlist.PlaylistItem) bool {
+			return badOverrideMargin(item.Override)
+		})
+		if bad := slices.IndexFunc(batch, func(item dp1playlist.PlaylistItem) bool {
+			return badOverrideMargin(item.Override)
+		}); bad >= 0 {
+			// batch omits what the SDK discarded; count those back in.
+			for _, at := range invalidAt {
+				if at <= bad {
+					bad++
+				}
+			}
+			if !hasDiscarded || offset+bad < firstDiscardedIndex {
+				firstPointers, firstDiscardedIndex, hasDiscarded = []string{"/items/override/display/margin"}, offset+bad, true
+			}
+		}
+		discarded += len(batch) - len(kept)
 		discarded += discardedInPage
-		accumulated = append(accumulated, batch...)
+		accumulated = append(accumulated, kept...)
 		if maxItems > 0 && len(accumulated) >= maxItems {
 			accumulated = accumulated[:maxItems]
 			break
@@ -681,20 +736,96 @@ func (d *dp1) processDynamicPlaylistSpec(ctx context.Context, playlist Playlist,
 	}
 
 	if discarded > 0 {
-		pointers := ValidationPointers(firstDiscarded)
 		d.logger.Warn("Discarded invalid dynamicQuery items",
 			zap.String("playlist_id", playlist.ID),
 			zap.Int("discarded", discarded),
 			zap.Int("valid", len(accumulated)),
 			zap.Int("first_index", firstDiscardedIndex),
-			zap.Strings("first_pointers", pointers))
+			zap.Strings("first_pointers", firstPointers))
 		if len(accumulated) == 0 {
-			return nil, fmt.Errorf("%w: dynamic item at %s", ErrPlaylistInvalid, strings.Join(pointers, ", "))
+			return nil, fmt.Errorf("%w: dynamic item at %s", ErrPlaylistInvalid, strings.Join(firstPointers, ", "))
 		}
 	}
 
-	playlist.Items = accumulated
+	if len(playlist.Items) == 0 {
+		playlist.Items = accumulated
+		return &playlist, nil
+	}
+	items := append(slices.Clone(playlist.Items), accumulated...)
+	if maxItems > 0 && len(items) > maxItems {
+		items = items[:maxItems]
+	}
+	playlist = playlist.markQueryAppended()
+	playlist.Items = items
 	return &playlist, nil
+}
+
+// queryAppendedKey marks what this device sends the player for a playlist with
+// items of its own beside a dynamicQuery: its items are the device's list, not
+// the authored one, so the query is never appended to them again. The value
+// names the authored document (see RefreshKey). The first cast carries it: a
+// soft refresh sends items only, and the player keeps the cast's header.
+const queryAppendedKey = "ffQueryAppended"
+
+// markQueryAppended returns a copy of the authored p carrying the marker. Call
+// it before replacing the items.
+func (p Playlist) markQueryAppended() Playlist {
+	key := p.RefreshKey()
+	p.Extra = maps.Clone(p.Extra)
+	if p.Extra == nil {
+		p.Extra = map[string]json.RawMessage{}
+	}
+	p.Extra[queryAppendedKey] = json.RawMessage(strconv.Quote(key))
+	return p
+}
+
+// QueryAppended reports a playlist this device already resolved: its own items,
+// followed by its query's results once they have arrived.
+func (p *Playlist) QueryAppended() bool {
+	_, done := p.Extra[queryAppendedKey]
+	return done
+}
+
+// RefreshKey names the document a refresh resolves p from: the same for the
+// authored document and for what the player reports of it. The playlist id,
+// which is optional, except for a playlist with items beside its query, whose
+// authored items only the retained document still has.
+func (p *Playlist) RefreshKey() string {
+	if marker, done := p.Extra[queryAppendedKey]; done {
+		var key string
+		if json.Unmarshal(marker, &key) == nil {
+			return key
+		}
+		return p.ID
+	}
+	if !p.HasStaticBesideQuery() {
+		return p.ID
+	}
+	authored, err := json.Marshal(p)
+	if err != nil {
+		return p.ID
+	}
+	return fmt.Sprintf("sha256:%x", sha256.Sum256(authored))
+}
+
+// AsReported reads p as a document the player reported, whose items are what
+// this device sent, never authored ones: without the marker they are all the
+// query's results, which a refresh replaces.
+func (p Playlist) AsReported() Playlist {
+	if p.DynamicQuery != nil && !p.QueryAppended() {
+		p.Items = nil
+	}
+	return p
+}
+
+// HasStaticBesideQuery reports a playlist whose own items play at once while
+// its dynamicQuery is still to be run.
+func (p *Playlist) HasStaticBesideQuery() bool {
+	if p == nil || p.DynamicQuery == nil || len(p.Items) == 0 {
+		return false
+	}
+	_, done := p.Extra[queryAppendedKey]
+	return !done
 }
 
 // fetchPlaylist also returns the exact bytes the document was decoded from
