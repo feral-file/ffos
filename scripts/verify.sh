@@ -609,6 +609,25 @@ grep -q '^i2c:::.*feralfile' "$AIROOTFS/etc/gshadow" || {
   printf '/etc/gshadow must mirror the i2c group membership\n' >&2
   exit 1
 }
+# Artworks see /dev/input when the owner grants gamepads (feral-file/ffos#303);
+# only these permissions keep keyboards out of them. feralfile must therefore
+# stay out of group input (cage gets its devices from seatd).
+if ! grep -q '^input:x:97:$' "$AIROOTFS/etc/group" || ! grep -q '^input:::$' "$AIROOTFS/etc/gshadow"; then
+  printf 'group input must have no members: artworks could read the keyboard\n' >&2
+  exit 1
+fi
+if ! grep -q '^gamepad:x:[0-9]*:feralfile$' "$AIROOTFS/etc/group" || ! grep -q '^gamepad:::feralfile$' "$AIROOTFS/etc/gshadow"; then
+  printf '/etc/group and /etc/gshadow must put feralfile in the gamepad group\n' >&2
+  exit 1
+fi
+grep -q 'PROGRAM=="/usr/local/bin/ff1-is-gamepad %S%p", GROUP="gamepad"$' "$AIROOTFS/etc/udev/rules.d/71-ff1-gamepad.rules" || {
+  printf '71-ff1-gamepad.rules must check a node with ff1-is-gamepad before granting it\n' >&2
+  exit 1
+}
+grep -qx 'SUBSYSTEM=="input", KERNEL=="js\*", MODE="0660"' "$AIROOTFS/etc/udev/rules.d/71-ff1-gamepad.rules" || {
+  printf '71-ff1-gamepad.rules must close js nodes, which udev lets everyone read\n' >&2
+  exit 1
+}
 for pkg in ddcutil i2c-tools; do
   grep -q "^$pkg$" archiso-ff1/packages.x86_64 || {
     printf 'packages.x86_64 must list %s (group i2c and the /dev/i2c-* udev rule come from i2c-tools)\n' "$pkg" >&2

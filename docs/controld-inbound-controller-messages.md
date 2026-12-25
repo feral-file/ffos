@@ -87,7 +87,8 @@ for relayer topic assignment:
   below).
 - `getMediaHealth` is likewise a controld-owned commandrouter special case, owned by
   the `mediahealth` package (see "getMediaHealth" below).
-- `refreshArtwork`, `clearDisplayCache`, `checkStatus`, `moveToArtwork`,
+- `refreshArtwork`, `clearDisplayCache`, `getArtworkPermissions`,
+  `setArtworkPermissions`, `checkStatus`, `moveToArtwork`,
   `setShuffle`, `setLoop`, `updateArtFraming`, `updateDisplaySettings` and
   `updateDefaultDuration` are typed native host operations, fenced on the
   snapshot they were judged against (`commandrouter/native_controls.go`).
@@ -962,6 +963,29 @@ Send a signed `ff1Envelope` as an enrolled Owner with command
 The display uses a fresh HTTP and media cache for subsequent artwork loads.
 An already-running renderer can keep data it has loaded. The display reclaims
 retired data after renderers release it. Saved offline artwork stays available.
+
+### getArtworkPermissions, setArtworkPermissions
+
+Read or change what artworks may use on this FF1 (feral-file/ffos#303). Send
+either in a signed `ff1Envelope` as an enrolled Owner. The player stores and
+enforces the grants for every artwork (`global-policy.json`); a playlist or an
+artwork cannot set them. Only `gamepad` is exposed: whether web works can read
+gamepads. It is off by default. Nintendo Switch controllers are not supported.
+
+`getArtworkPermissions` takes `{}`:
+
+```json
+{ "message": { "ok": true, "artworkPermissions": { "gamepad": false } } }
+```
+
+`setArtworkPermissions` takes exactly `{"gamepad": true | false}`. Success is
+`message.ok: true` with `outcome` `"accepted"` (the change restarts the work on
+screen) or `"applied"` (nothing had to restart).
+
+Error cases (each `message.ok: false` with a `code`): `invalid_params`;
+`unsupported`, the installed player has no gamepad permission, so clients should
+hide the setting; and, as for `refreshArtwork`, `unavailable`,
+`invalid_response`, `outcome_unknown` or any refusal code the player returns.
 
 ### sendKeyboardEvent
 

@@ -70,10 +70,17 @@ recorded, so both must come from the same source tree.
   - `ar://` works play: controld reads them from Arweave and checks them against
     their id, up to 16 MiB; `arweave.disabled` turns it off (`docs/arweave.md`,
     feral-file#3661, #279).
+  - Web works can read gamepads (#303). **Off by default**: the owner turns it on
+    with `setArtworkPermissions {"gamepad": true}`; no app has the switch yet. A
+    pad that connects or wakes up does not reload the work. The image has no way
+    to pair a Bluetooth pad yet, so this is for USB pads and receivers.
+    Nintendo Switch controllers are not supported.
   - A playlist with a work at an address the FF1 cannot play (another scheme,
     or a malformed one) plays the other works and passes that one over, instead
     of showing nothing. It is refused only when no work in it can be played.
-- **Contents, underneath.** The device calls neither loopback nor the LAN for a
+- **Contents, underneath.** `feralfile` is no longer in group `input`: cage gets
+  its devices from seatd, and nothing else may open the keyboard (#303). The
+  device calls neither loopback nor the LAN for a
   playlist: `playlistUrl`, `dynamicQuery` and catalog fetches go through the
   source guard, so a playlist hosted on a LAN address is refused, and
   dynamicQuery responses are capped at 16 MiB. 198.18.0.0/15, the fake-IP pool
@@ -115,7 +122,11 @@ recorded, so both must come from the same source tree.
   - on the `cef-158.0.7-p1` SDK: a web work that loads media through blob URLs,
     live HTML/JS and WebGL works, 4K30 H.264 on the hardware decoder and the
     4096×4096 fallback. `/usr/share/feral-display/dependencies.json` must name
-    `cef-158.0.7-p1`.
+    `cef-158.0.7-p1`;
+  - a USB keyboard and mouse still work in an artwork. Gamepads: with the
+    permission off a work sees none; turn it on, connect a pad, unplug it and
+    connect it again while a work that reads gamepads runs: it sees every change
+    and never reloads; turn it off and the work restarts without it.
 
 ## 3.2.5 — full-image Production release
 

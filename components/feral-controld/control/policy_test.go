@@ -79,11 +79,13 @@ func TestPolicy(t *testing.T) {
 	}
 }
 
-func TestClearDisplayCacheRejectsPlaintextOnEveryRoute(t *testing.T) {
-	for _, state := range []State{StateLegacy, StateEnrolled, StateLocked} {
-		for _, route := range []Route{RouteLAN, RouteRelayer, RouteRelayV2} {
-			if got := Policy(state, true, route, "clearDisplayCache", nil); got.Allow {
-				t.Errorf("plaintext clearDisplayCache allowed in %v on %v", state, route)
+func TestEnvelopeOnlyCommandsRejectPlaintextOnEveryRoute(t *testing.T) {
+	for _, cmd := range []string{"clearDisplayCache", "getArtworkPermissions", "setArtworkPermissions"} {
+		for _, state := range []State{StateLegacy, StateEnrolled, StateLocked} {
+			for _, route := range []Route{RouteLAN, RouteRelayer, RouteRelayV2} {
+				if got := Policy(state, true, route, cmd, nil); got.Allow {
+					t.Errorf("plaintext %s allowed in %v on %v", cmd, state, route)
+				}
 			}
 		}
 	}

@@ -1,0 +1,7 @@
+# Gamepad nodes belong to group gamepad, which feralfile is in; every other input
+# node stays root:input, which it is not. The artwork sandbox sees /dev/input
+# when the owner grants gamepads, and these permissions are what keep keyboards
+# and mice out of it (feral-file/ffos#303). Cage gets its devices from seatd.
+# udev's default lets everyone read js nodes, checked or not; close that first.
+SUBSYSTEM=="input", KERNEL=="js*", MODE="0660"
+SUBSYSTEM=="input", KERNEL=="event*|js*", ENV{ID_INPUT_JOYSTICK}=="1", PROGRAM=="/usr/local/bin/ff1-is-gamepad %S%p", GROUP="gamepad"
