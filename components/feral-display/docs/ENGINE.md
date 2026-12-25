@@ -10,7 +10,7 @@ decoder and presentation checks.
 
 [maintenance/cef-ff1.json](../maintenance/cef-ff1.json) pins the Linux x86-64
 CEF archive and SHA-256 consumed by [tools/build-ff1.sh](../tools/build-ff1.sh).
-The FF1 SDK comes from the [Feral File CEF 158.0.7-p1 release](https://github.com/feral-file/ff-display-cef/releases/tag/cef-158.0.7-p1): CEF 158.0.7 on Chromium 158.0.8127.108 with the upstream fix for CVE-2026-155242 backported. The version strings are the same as the unpatched `cef-158.0.7`; the URL and SHA-256 in the pin, and `chromium-patches.txt` in the SDK, tell them apart. It enables VA-API and proprietary codecs on Linux x86-64. Before production distribution, confirm how the
+The FF1 SDK comes from the [Feral File CEF 158.0.7-20261222 release](https://github.com/feral-file/ff-display-cef/releases/tag/cef-158.0.7-20261222): CEF 158.0.7 on Chromium 158.0.8127.108 with the upstream fix for CVE-2026-155242 backported. The version strings are the same as the unpatched `cef-158.0.7`; the URL and SHA-256 in the pin, and `chromium-patches.txt` in the SDK, tell them apart. It enables VA-API and proprietary codecs on Linux x86-64. Before production distribution, confirm how the
 dependency fits Canon's display-path licensing rule, audit required notices
 and source availability, and verify H.264/AAC patent coverage for the finished
 device and its updates. Those checks also apply to an in-house build.
