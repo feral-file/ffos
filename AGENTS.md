@@ -1,104 +1,71 @@
 # AGENTS.md - ffos Agent Contract
 
-This file defines the repository-wide rules for coding agents working in `ffos`. The detailed operating instructions for each service live in component-level `AGENTS.md` files under `components/`. The build system is documented in `README.md`, the device update and recovery flows in `docs/`, and archiso specifics in `.cursor/rules/archiso-development.mdc`.
+Repository-wide rules for coding agents working in `ffos`. Service-level rules live in `components/*/AGENTS.md`. The build system is in `README.md`, device update and recovery flows in `docs/`, and archiso specifics in `.cursor/rules/archiso-development.mdc`.
+
+## Engineering principles
+
+Follow [Canon's engineering principles](https://github.com/feral-file/canon/blob/main/reference/engineering-principles.md) (the 5-step algorithm: question requirements, delete, simplify, shorten the cycle, automate last) and Canon's Error Correction Culture: PRs have no named approver or merge gate; safety comes from checks, harnesses, and fast correction.
 
 ## Repository overview
-- Project: `ffos`, the one repository for Feral File OS on the FF1: the device services, the user session, and the build that turns them into a signed image.
-- `components/` holds the services (`feral-controld`, `feral-sys-monitord`, `feral-watchdog`, `feral-display`); `users/feralfile/` holds the systemd units and session scripts copied into the image; `archiso-ff1/` is the archiso profile with the boot flow and the updater; `packages/` holds the package recipes; `.github/workflows/` builds, signs and publishes the image to Cloudflare R2.
-- One commit decides an image: the image workflow builds from its own checkout and records that commit in `ff1-config.json` (`.commit`). `components/` and `users/` were the `ffos-user` repository and were imported here with their history (feral-file/feral-file#3652). Go module paths keep the name `github.com/feral-file/ffos-user/...`: they are identifiers and are never fetched.
-- Primary language: Go. (The former Rust `feral-setupd` daemon was merged into `feral-controld`; no Rust remains.)
-- Runtime posture: long-running user services, systemd-managed processes, D-Bus integration, local orchestration, and constrained-device operations.
+- Project: `ffos`, the repository for Feral File OS on the FF1: device services, user session, and the signed image build.
+- `components/` holds the services (`feral-controld`, `feral-sys-monitord`, `feral-watchdog`, `feral-display`); `users/feralfile/` holds the systemd units and session scripts copied into the image; `archiso-ff1/` is the archiso profile with the boot flow and updater; `packages/` holds package recipes; `.github/workflows/` builds, signs, and publishes the image to Cloudflare R2.
+- One commit decides an image: the image workflow builds from its own checkout and records that commit in `ff1-config.json` (`.commit`). Go module paths keep `github.com/feral-file/ffos-user/...` as local identifiers and are never fetched.
+- Primary language: Go (`feral-display` is C++). Runtime posture: long-running user services, systemd-managed processes, D-Bus integration, local orchestration, and constrained-device operations.
 
 ## Core principles
 
 **Critical: one FF1 display path.** Live, downloaded, and signed capsule artwork use `feral-display`. CEF renders web works, and libmpv renders standalone media. Capsule engine pins are provenance for off-device reproduction. Never install or launch a second display engine for a work.
-- Delete before adding. If the current shape is wrong, prefer removing or replacing it over layering more compatibility code on top.
-- Keep architecture explicit. Components should have narrow responsibilities and communicate through visible boundaries such as D-Bus, files, sockets, or process edges.
-- Prefer small helpers and simple coordinators. Use stateful orchestration only where lifecycle, caching, or recovery logic genuinely needs it.
-- Optimize for future amendment. Code should be easy for later agentic sessions to understand, modify, and extend safely.
-- Add comments for intent, invariants, trade-offs, and operational hazards when the logic is non-obvious. Do not comment obvious syntax.
-
-## Overall architecture direction
-- `feral-controld` is the connectivity, command orchestration, and device-setup daemon. It absorbed the former `feral-setupd`: SoftAP provisioning, captive portal, OTA gate, on-screen setup narration, claiming, factory reset, log upload, and the LAN hub.
-- `feral-sys-monitord` publishes device health and connectivity signals.
-- `feral-watchdog` consumes health signals and takes recovery actions.
-- UI code and daemon code should stay clearly separated. Cross-service behavior should be coordinated through explicit contracts, not hidden coupling.
+- Delete before adding. If the current shape is wrong, replace or delete it rather than layering compatibility code on top.
+- Keep component boundaries explicit:
+  - `feral-controld`: connectivity, command orchestration, and device setup (SoftAP provisioning, captive portal, OTA gate, on-screen setup narration, claiming, factory reset, log upload, LAN hub).
+  - `feral-sys-monitord`: publishes device health and connectivity signals.
+  - `feral-watchdog`: consumes health signals and executes recovery policy.
+  - `feral-display`: renders admitted artwork under Cage and reports presentation.
 
 ## Architecture and API design
 - Architecture direction: `docs/architecture.md`
 - API and protocol direction: `docs/api-design.md`
-- Read both before making cross-service changes or adding new interfaces.
-- Wire contracts and ledger: `docs/ff1-control-v1.md`, `docs/controld-inbound-controller-messages.md`, and `RELEASES.md` (release ledger). Implementation behavior lives in code and tests rather than narrative feature docs.
+- Wire contracts and ledger: `docs/ff1-control-v1.md`, `docs/controld-inbound-controller-messages.md`, and `RELEASES.md`. Implementation behavior lives in code and tests rather than narrative feature docs.
 
 ## Release guardrail: one shipping path
-- Everything on a device arrives in a full image built by this repository: component binaries (`components/**`) as packages installed into the image, systemd unit files and user session scripts (`users/feralfile/**`) copied into it. The device updater (`archiso-ff1/airootfs/root/scripts/feral-updater.sh`, which calls `feral-system-update.sh`) installs images and nothing else, so binaries, units and scripts always match. There is no package-only release.
-- The five packages of ours (`feral-controld`, `feral-sys-monitord`, `feral-watchdog`, `feral-display`, `amdgpu-vcn-h264-cap`) are built by `build-packages.yaml` as GitHub artifacts named `pkg-<name>-<input hash>` and reused when the hash matches (`scripts/package-set.py`). They are not signed and not uploaded to R2, and the image's `pacman.conf` names the Arch repositories only. Everything that decides a package's bytes must be hashed, so recipes live in `packages/<name>/` (`packages/go-service/build.sh` for the three Go services), never in workflow YAML.
-- Images 3.2.0 through 3.2.5 still carry the old package updater (`feral-service-update.sh`): when their image is current they install whatever the branch's package repo (`{branch}/native/os/x86_64/` in R2) holds. That repo is frozen: an image build does not write to it, so a new build cannot put its binaries under those devices' old units and scripts. Do not delete it either; a missing database fails that updater's run.
+- Everything on a device arrives in a full image built by this repository: component binaries (`components/**`) as packages installed into the image, systemd unit files and user session scripts (`users/feralfile/**`) copied into it. The device updater (`archiso-ff1/airootfs/root/scripts/feral-updater.sh`, calling `feral-system-update.sh`) installs images and nothing else, so binaries, units, and scripts always match. There is no package-only release.
+- Our five packages (`feral-controld`, `feral-sys-monitord`, `feral-watchdog`, `feral-display`, `amdgpu-vcn-h264-cap`) are built by `build-packages.yaml` as GitHub artifacts named `pkg-<name>-<input hash>` and reused when the hash matches (`scripts/package-set.py`). They are not signed and not uploaded to R2, and the image's `pacman.conf` names Arch repositories only. Everything that decides a package's bytes must be hashed, so recipes live in `packages/<name>/` (`packages/go-service/build.sh` for the three Go services), never in workflow YAML.
+- Images 3.2.0 through 3.2.5 still carry the old package updater (`feral-service-update.sh`) reading `{branch}/native/os/x86_64/` in R2. That repo is frozen: an image build does not write to it, and do not delete it (a missing database fails that updater's run).
 - A previous version is recovered from its signed ISO in R2 with `feral-updater.sh --image <url>`, not by rebuilding it.
-- The startup invariants that span binaries and `users/**` (unconditional daemon start, kiosk display-wait fail-open) are pinned by `scripts/test-headless-startup-contract.sh`, run via `make verify-scripts` by the `test-scripts.yaml` CI workflow.
-- `RELEASES.md` is the release ledger: each entry names the version and the exact `build-image-to-cf.yml` dispatch parameters. Dispatching the image build remains the release operator's step.
-- The DRM "is a display connected" predicate ("connected" only counts positively; "unknown" is headless; fail open only when NO connector status is readable) exists in THREE lockstep copies: `users/feralfile/scripts/start-kiosk.sh` (`wait_for_display`), `components/feral-watchdog/display.go` (`isDisplayConnected`), and `components/feral-controld/drm/drm.go` (`DisplayConnected`). controld is a separate Go module, so the copy cannot be imported from the watchdog. Any change to what counts as "connected" MUST be applied to all three (each has mirrored table tests; the kiosk/watchdog pair is additionally pinned by the startup contract script).
+- Startup invariants spanning binaries and `users/**` (unconditional daemon start, kiosk display-wait fail-open) are pinned by `scripts/test-headless-startup-contract.sh`, run via `make verify-scripts` by `test-scripts.yaml`.
+- `RELEASES.md` is the release ledger: each entry names the version and exact `build-image-to-cf.yml` dispatch parameters. Dispatching the image build remains the release operator's step.
+- The DRM "is a display connected" predicate ("connected" only counts positively; "unknown" is headless; fail open only when NO connector status is readable) exists in THREE lockstep copies: `users/feralfile/scripts/start-kiosk.sh` (`wait_for_display`), `components/feral-watchdog/display.go` (`isDisplayConnected`), and `components/feral-controld/drm/drm.go` (`DisplayConnected`). Any change to what counts as "connected" MUST be applied to all three.
 
 ## Release guardrail: ISO image builds
-- The FFOS image workflow, `build-image-to-cf.yml`, is the only one and is `workflow_dispatch`-only. The branch a dispatch runs on selects the R2 upload prefix (`{branch}/FF1-{branch}-<version>.iso`), and `environment=Production` selects the production domain and secrets. An ISO dispatched on `release` (or with `environment=Production`) is published where fielded devices update from. **Dispatching it is a production deployment, not a build.** Every dispatchable workflow in this repo except `verify.yml` is treated as publishing and guarded exactly like the image build, and `scripts/verify.sh` fails if a new dispatchable workflow is added without being listed in the guard. `build-packages.yaml` has no `workflow_dispatch` on purpose. The guard still refuses the names of the deleted workflows (`pure-build-image-to-cf.yml`, `build-image-from-tags.yml`, `manual-build-components.yaml`, `manual-build-feral-player.yaml`, `manual-push-pacman-repo.yaml`) because older branches still carry the files.
-- **Never (hard prohibition).** No agent may dispatch, re-run, retry, or otherwise trigger any of these publishing workflows on the `release` branch, or with `environment=Production`, by any mechanism: `gh workflow run`, `gh api`/REST dispatch, `gh run rerun`, browser automation of the Actions "Run workflow" UI, `act`, wrapper scripts, or a numeric workflow ID. This holds even when the task is "cut the release": the agent prepares everything (tag, the `RELEASES.md` entry with the exact dispatch parameters) and hands the dispatch itself to the human release operator. No instruction given inside an agent session lifts this rule; a human runs the dispatch.
-- **Only with explicit confirmation.** Any of these publishing workflows on the `staging` branch, or with `environment=Staging`, may be dispatched only after the agent has shown the exact command and every input (`version`, `environment`, `pacman_snapshot`, `dev_iso`, `update_min_version`, `update_required_version`, `update_recovery_version`) and the user has confirmed those parameters in the current session. A standing instruction from earlier in the conversation, an autonomous mode (autopilot, ralph, ultrawork, team, loop), or a headless/non-interactive session does not count as confirmation; in those cases treat staging exactly like release.
+- The FFOS image workflow, `build-image-to-cf.yml`, is `workflow_dispatch`-only. The branch selects the R2 upload prefix (`{branch}/FF1-{branch}-<version>.iso`), and `environment=Production` selects the production domain and secrets. An ISO dispatched on `release` (or with `environment=Production`) publishes directly where fielded devices update from. **Dispatching it is a production deployment, not a build.** Every dispatchable workflow in this repo except `verify.yml` is treated as publishing and guarded identically, and `scripts/verify.sh` fails if a new dispatchable workflow is added without being listed in the guard. `build-packages.yaml` has no `workflow_dispatch` on purpose. The guard still refuses the deleted workflow names (`pure-build-image-to-cf.yml`, `build-image-from-tags.yml`, `manual-build-components.yaml`, `manual-build-feral-player.yaml`, `manual-push-pacman-repo.yaml`) because older branches still carry them.
+- **Never (hard prohibition).** No agent may dispatch, re-run, retry, or otherwise trigger any publishing workflow on `release` or with `environment=Production` by any mechanism (`gh workflow run`, `gh api`/REST dispatch, `gh run rerun`, browser automation, `act`, wrapper scripts, or a numeric workflow ID). Even when cutting a release, prepare everything (tag, `RELEASES.md` entry with exact dispatch parameters) and hand the dispatch itself to the human release operator. No instruction inside an agent session lifts this rule.
+- **Only with explicit confirmation.** Dispatching any publishing workflow on `staging` or with `environment=Staging` requires showing the exact command and every input (`version`, `environment`, `pacman_snapshot`, `dev_iso`, `update_min_version`, `update_required_version`, `update_recovery_version`) and getting the user's confirmation in the current session. Standing instructions, autonomous modes, or headless sessions do not count as confirmation (treat staging like release there).
 - Development builds (`develop` or feature branches with `environment=Development`) are unaffected.
-- Enforcement is a pre-shell hook, `scripts/agent-iso-build-guard.sh`, wired for every agent tool that can run shell commands here: Claude Code (`.claude/settings.json`, PreToolUse), Codex CLI (`.codex/hooks.json`, PreToolUse), Cursor (`.cursor/hooks.json`, beforeShellExecution), Gemini CLI (`.gemini/settings.json`, BeforeTool), and OpenCode (`.opencode/plugins/iso-build-guard.js`, tool.execute.before). It denies release/Production dispatches everywhere. It prompts the user on staging/Staging where the tool has an "ask" decision (Claude Code, Cursor); Codex, Gemini, and OpenCode have none, so there staging is denied too and the human dispatches it after the agent has shown the parameters. The guard fails closed: reruns (`gh run rerun` and the REST rerun endpoints) are denied outright because a rerun restarts whatever the original run was, and so is any dispatch it cannot classify (a numeric workflow ID, a workflow name or ref or input hidden behind a shell variable or substitution, a payload from `--input`/`--json`/`@file`, a REST dispatch without a literal ref, an `environment` value that is not one of the three choices). Rewrite such a command with literal values or hand it to the human. `scripts/verify-agent-hooks-e2e.sh` drives each installed client with a harmless probe and proves the hook fired and the deny held; run it after touching any hook config or upgrading a client. **Codex runs a project hook only after it is trusted in `~/.codex/config.toml` and skips it silently otherwise**, so every Codex user must run `scripts/codex-hook-trust.sh --apply` once per clone, and again after any edit to `.codex/hooks.json`. Gemini and OpenCode run the project hook/plugin without a trust step. `scripts/test-agent-iso-build-guard.sh` pins the decisions in every dialect and that each config still points at the guard; `scripts/verify.sh` and `make verify-scripts` run it (`verify.yml` and `test-scripts.yaml` CI workflows). When the hook prompts, that prompt is the confirmation step: never restructure a command to avoid it. Any tool not listed here (or the GitHub web UI driven by browser automation) has no hook: for it this section is the enforcement, and a session that cannot guarantee it must stop and ask before any dispatch.
-- The guard scripts, their tests, and the hook configs live here.
+- Enforcement: pre-shell hook `scripts/agent-iso-build-guard.sh`, wired in `.claude/settings.json`, `.codex/hooks.json`, `.cursor/hooks.json`, `.gemini/settings.json`, and `.opencode/plugins/iso-build-guard.js`. It denies release/Production everywhere, prompts on staging/Staging where supported (denies otherwise), and fails closed on reruns or unclassifiable dispatches. `scripts/verify-agent-hooks-e2e.sh` proves the hooks fire; run it after touching hook configs or upgrading a client. Codex requires `scripts/codex-hook-trust.sh --apply` once per clone and after edits to `.codex/hooks.json`. `scripts/test-agent-iso-build-guard.sh`, `scripts/verify.sh`, and `make verify-scripts` pin the guard. Never restructure a command to bypass a prompt or deny; tools without a hook must stop and ask before any dispatch.
 
 ## Branch flow guardrail
-- The flow is `develop -> staging -> release`, and both promotions are human steps: a human opens and merges the `develop -> staging` PR when a release is being prepared, and the `staging -> release` PR once staging has been tested. `staging` and `release` are protected branches. `release` accepts merges only from `staging`; `staging` accepts merges only from `develop`. `main` is not part of the flow and is never a target.
-- **Every agent target is `develop`.** Cut every working branch from `develop`, open every PR against `develop` (`gh pr create --base develop`), and merge only PRs whose base is `develop`. Merging into `develop` is as far as an agent goes on its own.
-- **Never** push to, commit on, merge into, rebase onto, cherry-pick onto, or open or merge a PR targeting `staging`, `release`, or `main`; never cut a branch from them; never merge or rebase them into a working branch; never write to those refs, to `/merges`, or to `/pulls/N/merge` through the REST API. Read-only use (checkout to inspect, log, diff, fetch, `gh pr view`) is fine.
-- **Emergencies are a human call.** A hotfix that must skip `develop` is decided and executed by a human. The agent prepares the change on a branch from `develop`, opens the PR against `develop`, and hands the promotion over. No instruction inside an agent session lifts this. When the hook below blocks a command, do not restructure the command to get around it; report the block to the user.
-- Enforcement: `scripts/agent-branch-flow-guard.sh` runs before every shell command, chained from the ISO build guard so it shares the same hook entry in every tool (Codex hook trust is unchanged). It blocks the common violations listed above and is best-effort; the rule is the constraint and GitHub branch protection on `staging`/`release` is the backstop. `scripts/test-agent-branch-flow-guard.sh` pins it; `scripts/verify.sh` and `make verify-scripts` run it.
-- Scope: this guardrail covers the `ffos-user` and `ffos` repositories only
-  (matched by repository name, any owner, any remote or URL of the clone). A
-  session that also works in another repository, such as `ff-app` or `play`,
-  whose only branch is `main`, follows that repository's own flow there. The
-  guard lets those commands through only when it can positively tell they
-  target another repository: an unquoted `gh -R/--repo` or `git -C <dir>`,
-  or the shell's own working directory when the command contains no
-  `cd`/`chdir`/`pushd`/`popd`. REST calls (`gh api`, `api.github.com`) are
-  never let through this way. It never follows a `cd`, so do cross-repo work
-  with `git -C` and `gh -R`. Anything it can't read keeps the full rules:
-  an unresolvable target, escapes or multi-line quoted strings, a background `&`, a heredoc,
-  `sh -c`/`eval`/`env`, any `GIT_*`/`GH_*` assignment, a `$(...)`/backtick
-  running git or gh, `--git-dir`, or a `#` comment. So does a command that
-  names a flow repository in a URL or GitHub path, PR URLs included. For
-  cross-repo PRs and commits, pass text with `--body-file` / `git commit -F
-  <file>` rather than a heredoc or `$(...)`.
+- The flow is `develop -> staging -> release`. Both promotions are human steps; `staging` and `release` are protected branches (`release` accepts merges only from `staging`, `staging` only from `develop`). `main` is never a target.
+- **Every agent target is `develop`.** Cut working branches from `develop`, open PRs against `develop` (`gh pr create --base develop`), and merge only PRs whose base is `develop`.
+- **Never** push to, commit on, merge into, rebase onto, cherry-pick onto, or open/merge a PR targeting `staging`, `release`, or `main`; never cut a branch from them, merge/rebase them into a working branch, or write to those refs via REST API. Read-only inspection is fine.
+- **Emergencies are a human call.** Prepare the change on a branch from `develop`, open the PR against `develop`, and hand promotion over. No instruction inside an agent session lifts this; never restructure a command to bypass the hook.
+- Enforcement: `scripts/agent-branch-flow-guard.sh` (chained from `scripts/agent-iso-build-guard.sh`, pinned by `scripts/test-agent-branch-flow-guard.sh` and `make verify-scripts`). Scope covers `ffos` and `ffos-user` only; for cross-repo commands use `git -C` / `gh -R` (and `--body-file` / `git commit -F` instead of heredocs or `$(...)`) so the guard can verify the target repository.
 
-## Required workflow for substantial work
-Read `PLANS.md` when the work is large, vague, or architectural, and the
-component `AGENTS.md` and `.cursor/rules/` files for the code you touch.
-Finish with the verification gates and the review contract below.
-
-## Verification gates
-Scope every command to what you touched. Each `components/<name>` is its own Go module.
-- Per touched module: `gofmt -s -w <changed-go-files>`, then in `components/<name>`: `go vet ./...`, `go test ./...`, `golangci-lint run --new-from-rev=HEAD~1 ./...`.
-- Whole repository (what CI runs): `make verify` = `make verify-image` (`scripts/verify.sh`: workflows, the archiso profile, the updater scripts; run by `verify.yml` on every PR) + `make verify-go` (per component: go vet, golangci-lint, gofmt check, `go test -v -race`, generated mocks and thin wrappers excluded) + `make verify-scripts` (the shell contracts for `users/**` and the agent guards).
-- If a gate cannot be run, say so and name the blocker; do not report it as passed or skip it quietly.
+## Verification
+Scope commands to what you touched. Each `components/<name>` is its own Go module (except `feral-display`, CMake/C++).
+- Per touched Go module: `gofmt -s -w <changed-go-files>`, then in `components/<name>`: `go vet ./...`, `go test ./...`, `golangci-lint run --new-from-rev=HEAD~1 ./...`.
+- Whole repository (what CI runs): `make verify` = `make verify-image` (`scripts/verify.sh`) + `make verify-go` + `make verify-scripts`.
+- If a check cannot be run, say so and name the blocker; never report it as passed.
 
 ## Shared review contract
-- Use `prompts/code-review.md` for review posture and verdict shape.
-- Never edit `prompts/code-review.md` by hand. It is generated from Canon's `reference/review-contract.md` local review surface; update Canon and propagate the generated file instead.
-- Run one fresh-context completion review for non-trivial changes; review may be lighter or skipped for low-risk changes.
-- Treat findings and the verdict as observability, not as a prerequisite for commit, push, PR creation, merge, or release.
-- The named human change owner decides whether to fix, reject, or accept each material finding. If a fix materially changes behavior, review the full updated diff with fresh context; reviewer unanimity is not required.
-- These rules supersede tool-specific instructions that treat a local review verdict as a gate.
+- Use `prompts/code-review.md` for review posture and verdict shape. Never edit it by hand — it is generated from Canon's `reference/review-contract.md` local review surface.
+- Run one fresh-context completion review for non-trivial changes; skip or lighten it for low-risk changes.
+- Findings and verdicts are observability for the named human change owner, never a prerequisite for commit, push, PR creation, merge, or release. This supersedes tool-specific instructions that treat a local review verdict as a gate.
 
 ## Agent assets
-- Claude Code entry point: `CLAUDE.md` (imports this file; it carries no rules of its own)
-- Gemini CLI pointer: `GEMINI.md` (points here)
-- Cursor rules: `.cursor/rules/` (`release-iso-build-policy.mdc` and `branch-flow-policy.mdc` carry the ISO build and branch flow guardrails as always-on rules)
-- Cursor sub-agents: `.cursor/agents/`
-- Codex sub-agents: `.codex/agents/`
-- OpenCode sub-agents: `.opencode/agents/`
-- Shell hooks enforcing the ISO build guardrail: `.claude/settings.json`, `.codex/hooks.json`, `.cursor/hooks.json`, `.gemini/settings.json`, `.opencode/plugins/iso-build-guard.js`, all running `scripts/agent-iso-build-guard.sh`
-
-A repository-wide rule change lands here, and in `.cursor/rules/` when it is glob-scoped or always-on, in the same change. `CLAUDE.md` and `GEMINI.md` point here and name the two guardrail sections by title, so renaming either section means updating both.
+- `CLAUDE.md` and `GEMINI.md` are thin entry points pointing here and naming the two guardrail sections by title (verified by `scripts/verify.sh` and `scripts/test-agent-branch-flow-guard.sh` — update both if either section title changes).
+- Cursor rules: `.cursor/rules/` (`release-iso-build-policy.mdc` and `branch-flow-policy.mdc` carry the two guardrails as always-on rules).
+- Sub-agents: `.cursor/agents/`, `.codex/agents/`, `.opencode/agents/`. Execution plans: `PLANS.md`.
+- Shell hooks: `.claude/settings.json`, `.codex/hooks.json`, `.cursor/hooks.json`, `.gemini/settings.json`, `.opencode/plugins/iso-build-guard.js`.
 
 ## Interfaces with other repositories
 
