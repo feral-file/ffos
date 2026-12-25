@@ -10,6 +10,13 @@ digest=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["sha256
 curl --fail --location --retry 3 -o "$archive" "$url"
 echo "$digest  $archive" | sha256sum -c -
 tar -xf "$archive" -C "$trial/sdk" --strip-components=1
+# Keep the p1 headers, wrapper and resources. Link and test with the exact
+# stripped runtime that will ship, and fail closed on any download mismatch.
+lib_url=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["libcef"]["url"])' "$pin")
+lib_digest=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["libcef"]["sha256"])' "$pin")
+curl --fail --location --retry 3 -o "$trial/libcef.so" "$lib_url"
+echo "$lib_digest  $trial/libcef.so" | sha256sum -c -
+install -m755 "$trial/libcef.so" "$trial/sdk/Release/libcef.so"
 python3 tools/fetch-dependencies.py --without-cef
 python3 tools/verify-vendor.py --without-cef
 sh tools/build-presentation.sh
@@ -28,9 +35,7 @@ ctest --test-dir "$trial/build" --output-on-failure
 python3 protocol/generate-schema.py --check
 stage=$(mktemp -d "$trial/stage.XXXXXX")
 DESTDIR="$stage" cmake --install "$trial/build" --strip
-# The SDK retains static symbols for debugging. Ship only the dynamic
-# symbols needed by the loader. The pinned archive preserves the originals.
-strip --strip-unneeded "$stage/usr/lib/feral-display/libcef.so"
+echo "$lib_digest  $stage/usr/lib/feral-display/libcef.so" | sha256sum -c -
 # The FFOS launch path uses Chromium's root-owned sandbox helper.
 sandbox="$stage/usr/lib/feral-display/chrome-sandbox"
 test "$(stat -c %u:%g "$sandbox")" = 0:0
