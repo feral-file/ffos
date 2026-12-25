@@ -1,6 +1,9 @@
 #include "ff/public_browser.hpp"
 #include "ff/plain_text_layout.hpp"
 #include "ff/webgl_texture_ceiling.hpp"
+#include "fragment_guard.hpp"
+#include <cstdlib>
+#include <string_view>
 #include "ff/webgl_video_upload.hpp"
 #include "ff/sketch_startup.hpp"
 #include "ff/video_decode_fallback.hpp"
@@ -471,6 +474,12 @@ void PublicBrowser::message(const Json& m) {
   auto enable_webgl = [&](const std::string& child) {
     // Install in the artwork's world after Page.enable and before its first script.
     send("Page.addScriptToEvaluateOnNewDocument", {{"source", webgl_texture_ceiling}}, child);
+    // Experimental until the floating-point bounds and WebGL reflection
+    // behavior have wider coverage. Never specialize bundled UI or decorations.
+    if (const char* opt = std::getenv("FF_EXPERIMENTAL_FRAGMENT_GUARD");
+        !bundled_ && !decoration_ && opt && std::string_view(opt) == "1") {
+      send("Page.addScriptToEvaluateOnNewDocument", {{"source", webgl_fragment_guard}}, child);
+    }
     if (!software_video_) {
       send("Page.addScriptToEvaluateOnNewDocument", {{"source", webgl_video_upload}}, child);
       // Keep the console-triggered fallback for uploads we cannot stage.
