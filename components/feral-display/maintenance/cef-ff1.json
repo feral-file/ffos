@@ -4,5 +4,9 @@
   "archive": "cef_binary_158.0.7+g8900448+chromium-158.0.8127.108_linux64_minimal.tar.xz",
   "file": "cef.tar.xz",
   "url": "https://github.com/feral-file/ff-display-cef/releases/download/cef-158.0.7-p1/cef_binary_158.0.7+g8900448+chromium-158.0.8127.108_linux64_minimal.tar.xz",
-  "sha256": "4de7dcd77ab8bf359e0f94eba052b6f975fb50355425bf261e855eb309940e6a"
+  "sha256": "4de7dcd77ab8bf359e0f94eba052b6f975fb50355425bf261e855eb309940e6a",
+  "libcef": {
+    "url": "https://github.com/feral-file/ff-display-cef/releases/download/cef-158.0.7-p1-webgl.1/libcef.so",
+    "sha256": "0c305573dd4c06b3b77a932e34cd0c30696a2c2c2636d846f23ccf8fec1534b6"
+  }
 }
