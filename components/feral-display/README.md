@@ -19,9 +19,6 @@ public Chromium build remains available for same-device comparisons.
 GitHub Actions builds the FF1 CEF archive with `tools/build-ff1.sh`.
 The FFOS package recipe accepts that archive and its tested SHA-256. The CEF
 version and download hash are pinned in `maintenance/cef-ff1.json`.
-See [shipping UI comparison and on-device controls](docs/PLAYER-UI-PARITY.md),
-[homelab playback checks](docs/CAGE-WORKERS.md) and the
-[shipping-player baseline](docs/HOMELAB-PARITY.md).
 
 ## Build the core locally
 
@@ -156,8 +153,7 @@ them with device-wide usage before choosing any limit. Collection reads
 
 ## Build the standalone Chromium comparison runtime
 
-The tested native environment is recorded in `docs/evidence/homelab-packages.txt`:
-FFOS 3.0.0, Linux x86-64, GCC 16.1.1, CMake 4.4.0, Meson 1.11.2 and Ninja 1.13.2.
+The tested native environment is FFOS 3.0.0, Linux x86-64, GCC 16.1.1, CMake 4.4.0, Meson 1.11.2 and Ninja 1.13.2.
 Use the FFOS pacman snapshot `2026/07/13`. Required build packages include
 `gcc go make cmake ninja meson pkgconf python-jinja nasm sdl2-compat libass
 qrencode sqlite pango libdrm libglvnd wayland wayland-protocols gnutls libva libpulse lcms2 curl libdisplay-info`.
@@ -223,8 +219,7 @@ server and an isolated runtime. It kills/stops decoder children intentionally.
 It is not an ordinary controller command or a test to run against a wall that
 is serving an exhibition.
 
-Frame-pacing measurements and the exact-engine/seed comparison are documented in
-[the pacing report](docs/PACING.md). `--diagnostic-presentation-timing=/absolute/path.json`
+`--diagnostic-presentation-timing=/absolute/path.json`
 writes bounded compositor timestamp samples on graceful shutdown. Normal logs
 contain aggregate timing only. These are compositor observations, not panel
 photographs or artwork correctness attestations. The public launcher's Vulkan/ANGLE feature set is checked on FF1 AMD hardware;

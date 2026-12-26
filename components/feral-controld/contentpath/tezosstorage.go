@@ -36,7 +36,7 @@ import (
 //     contain "/" and the path never does. One key, one source, one cache
 //     key, however the URI spelled it. An empty key is "/".
 //
-// Refused, each by design D3 of docs/tezos-storage.md: a host-less URI
+// Refused by design: a host-less URI
 // (`tezos-storage:hello`, "this contract" — a playlist has no current
 // contract), a query and a fragment (TZIP-16 gives them no meaning here), a
 // tz1/tz2 address (a metadata big map belongs to a contract), a bad checksum,
