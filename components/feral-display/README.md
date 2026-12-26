@@ -26,11 +26,10 @@ See [shipping UI comparison and on-device controls](docs/PLAYER-UI-PARITY.md),
 ## Build the core locally
 
 Requires CMake 3.24+, C++20 and SQLite development headers. Fetching verifies all
-dependency hashes, including the Linux engine; no source archive is trusted by
-its filename alone.
+dependency hashes; no source archive is trusted by its filename alone.
 
 ```sh
-python3 tools/fetch-dependencies.py --without-cef
+python3 tools/fetch-dependencies.py --core-only
 cmake -S . -B build-core -DCMAKE_BUILD_TYPE=Debug
 cmake --build build-core -j 3
 ctest --test-dir build-core --output-on-failure
@@ -165,7 +164,7 @@ The package inventory is evidence of the tested environment, not yet a fully
 reproduced clean-image toolchain lock. The FF1 CEF artifact uses the separately documented GitHub build.
 
 ```sh
-python3 tools/fetch-dependencies.py --without-cef
+python3 tools/fetch-dependencies.py
 sh tools/build-presentation.sh
 export PKG_CONFIG_PATH="$PWD/build-presentation/prefix/lib/pkgconfig"
 sh tools/build-ffmpeg.sh
