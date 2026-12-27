@@ -28,7 +28,7 @@ SCRAPE_FILE="/home/feralfile/vmagent/scrape.yml"
 DISABLED_SCRAPE_FILE="/home/feralfile/vmagent/scrape-disabled.yml"
 QUEUE_FILE="/home/feralfile/.state/vmagent_queue"
 CONFIG_FILE="/home/feralfile/ff1-config.json"
-HTTP_HOST="0.0.0.0"   # 0.0.0.0 so you can open UI from your laptop
+HTTP_HOST="127.0.0.1"   # loopback only: the UI has no auth and /debug/pprof/cmdline shows the remote-write token
 HTTP_PORT="9431"
 
 # Check if the JSON config file exists
