@@ -108,7 +108,7 @@ feral-controld
 feral-sys-monitord
 feral-watchdog
 feral-display
-# The IPFS node feral-controld reads works through (docs/ipfs.md),
+# The IPFS node feral-controld reads works through,
 # started as feral-ipfs.service. Without it no IPFS work that is not already
 # stored can play.
 kubo

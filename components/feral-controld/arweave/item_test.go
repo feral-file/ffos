@@ -95,7 +95,7 @@ func itemNode(id string, gql, data []byte) *fakeNode {
 // HTML). Like the layer-1 fixtures, they show the signed message is the one
 // real signers use, which a test-signed item cannot. The smallest real
 // Ethereum item found was 2.3 MB, so that type has no fixture here; it was
-// verified live (docs/arweave.md).
+// verified live.
 func TestResolveRealDataItems(t *testing.T) {
 	cases := []struct {
 		id, ct string

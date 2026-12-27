@@ -5,8 +5,7 @@
 The FF1 player uses a windowed CEF Views worker for SVG, web and software
 artwork and for the bundled glTF/GLB renderer. Standalone video and audio use
 the separate libmpv/FFmpeg worker. See the [player README](../README.md) for
-the rendering paths and [FF1 playback evidence](HOMELAB-PARITY.md) for
-decoder and presentation checks.
+the rendering paths.
 
 [maintenance/cef-ff1.json](../maintenance/cef-ff1.json) pins the Linux x86-64
 CEF archive and SHA-256 consumed by [tools/build-ff1.sh](../tools/build-ff1.sh).
@@ -17,8 +16,7 @@ device and its updates. Those checks also apply to an in-house build.
 
 ## Public Chromium comparison build
 
-[PUBLIC-ENGINE.md](PUBLIC-ENGINE.md) records the separate public Chromium
-adapter. Its comparison pin is Chrome for Testing 158.0.8127.36 in
+The separate public Chromium comparison pin is Chrome for Testing 158.0.8127.36 in
 `dependencies.json`. The 156-to-158 rehearsal is recorded in
 `maintenance/public-engine-update.json`.
 
@@ -48,7 +46,7 @@ For a public-engine update:
 ## Earlier off-screen CEF trial
 
 This is an implementation/maintenance record, not security-update acceptance.
-The previous-stable/current-stable build rehearsal passed both eleven-test Linux suites. Full portfolio qualification remains pending. The Transparent Grit host scheduling/buffer regression and its verification are recorded in BENCHMARK.md.
+The previous-stable/current-stable build rehearsal passed both eleven-test Linux suites. Full portfolio qualification remains pending.
 
 `dependencies.json` records the separate off-screen trial pin, CEF 156.0.30
 with Chromium 156.0.8078.96 for Linux x86-64. Direct video/audio use the separately pinned libmpv/FFmpeg worker;
@@ -61,7 +59,7 @@ semantics. Its codec coverage is a separate outstanding corpus check.
 | Constraint | Purpose and evidence | Removal/update test |
 |---|---|---|
 | `AMD_DEBUG=nodcc` | Workaround for accelerated rendering regression [CEF #4354](https://github.com/chromiumembedded/cef/issues/4354), reproduced on FF1 AMD hardware | Compare patched/upstream engine with and without it on holz, Living Code, GLB and media; capture GPU resets, memory and physical output |
-| `--use-angle=vulkan` (default) | ANGLE GL drops p5 WebGL lines on this AMD device in both CEF/Chrome 156. Vulkan renders the original setup sketch and passes media/image/GLB/Grit regressions; see DEVICE-UI.md | Recheck both backends against the unmodified sketch and full portfolio on engine/driver updates. Earlier gl-egl pacing measurements do not qualify Vulkan performance |
+| `--use-angle=vulkan` (default) | ANGLE GL drops p5 WebGL lines on this AMD device in both CEF/Chrome 156. Vulkan renders the original setup sketch and passes media/image/GLB/Grit regressions | Recheck both backends against the unmodified sketch and full portfolio on engine/driver updates. Earlier gl-egl pacing measurements do not qualify Vulkan performance |
 | `NO_STACK_PROTECTOR` on process entry | CEF zygote changes the stack canary; [CEF #3912](https://github.com/chromiumembedded/cef/issues/3912) | Build using package hardening flags and exercise renderer forks/restarts |
 | Implicit DMA-BUF producer readiness | Mesa orders imported reads after producer fences; the host completes its GPU copy during the borrowed callback. External BeginFrames and per-turn admission prevent producer/callback backlog | `device-render-loop-check.mjs`, static image/input/GLB readiness, copy/pacing counters. [CEF #4313](https://github.com/chromiumembedded/cef/issues/4313) concerns missing NVIDIA producer fences; host polling does not repair missing fences |
 | WebGL limits reported as 8192 (`include/ff/webgl_texture_ceiling.hpp`) | The AMD GPU reports `MAX_TEXTURE_SIZE` 16384 with 512 MiB of dedicated memory; a work that sizes a shadow map from the limit ran ANGLE Vulkan out of device memory, lost its context and restarted the GPU process. A script in every artwork document and out-of-process frame clamps the texture, renderbuffer and cube-map limits. Worker contexts and WebGPU adapter limits are not covered | On new hardware or an engine/driver update, display `ethereum:0xC1739be27821FA207Ba62a52d31B851013e2Cb7F:63` with the script removed for 60 s; retire it if chromium.log shows no `GL_OUT_OF_MEMORY`. `tests/webgl_texture_ceiling_test.mjs` covers the script |

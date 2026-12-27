@@ -1,6 +1,6 @@
 #!/bin/bash
 # Starts the device's IPFS node (feral-ipfs.service): Kubo, configured to find
-# and check works by content address and to do nothing else. Design: docs/ipfs.md.
+# and check works by content address and to do nothing else.
 #
 # The configuration is written on every start, so the image owns it and an OTA
 # changes it. The repository is a disposable cache (the lasting copies are in
@@ -78,7 +78,8 @@ set_json Bootstrap '[
 # whether or not the DHT lists it. Many of these works are held elsewhere only
 # by Filebase and Pinata, which do not hand blocks to other nodes. Nothing it
 # sends is trusted: every block is checked against its address like any other.
-# The rest of the network is found as before and stays a source.
+# Its peer ID is written in the image, so rotating that node's key needs a new
+# image. The rest of the network is found as before and stays a source.
 set_json Peering.Peers '[{
   "ID": "12D3KooWMVuQC4zVgqkuYeJ8dZtZjJR8ws13DKvE5kQtogAKg24Q",
   "Addrs": ["/dns4/swarm-tcp.ipfs.feralfile.com/tcp/4001", "/dns4/swarm-udp.ipfs.feralfile.com/udp/4001/quic-v1"]
