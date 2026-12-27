@@ -63,11 +63,11 @@ const (
 	// against its address. Its items keep their own source (ipfs.go).
 	SchemeIPFS DeviceLocalScheme = "ipfs"
 	// SchemeArweave is an Arweave layer-1 transaction, content-addressed:
-	// the bytes are verified against the transaction id (docs/arweave.md).
+	// the bytes are verified against the transaction id.
 	SchemeArweave DeviceLocalScheme = "arweave"
 	// SchemeTezosStorage is TZIP-16, a work that is one value of a contract's
 	// %metadata big map. Like web3 it has no content address, so the trust is
-	// the node's (docs/tezos-storage.md).
+	// the node's.
 	SchemeTezosStorage DeviceLocalScheme = "tezos-storage"
 )
 

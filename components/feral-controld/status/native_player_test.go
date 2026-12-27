@@ -412,6 +412,8 @@ func TestNativeStatusNamesTheWorkLoadingBehindTheOneOnScreen(t *testing.T) {
 		return &playerlink.Occurrence{ID: id, Index: index, Generation: 2, Stage: stage, NavigationCommitted: stage == "presented", Context: "personal",
 			Item: json.RawMessage(`{"id":"` + work + `","source":"https://example.org/` + work + `"}`), Display: playerlink.Display{Scaling: "fit", Margin: json.RawMessage(`0`), Background: "#000000"}}
 	}
+	caseVariant := occurrence("next", "c", 2, "loading")
+	caseVariant.Item = json.RawMessage(`{"id":"c","source":"https://example.org/c","Source":{"future":true}}`)
 	for _, tc := range []struct {
 		name     string
 		current  json.RawMessage
@@ -420,6 +422,7 @@ func TestNativeStatusNamesTheWorkLoadingBehindTheOneOnScreen(t *testing.T) {
 	}{
 		{"a work loading behind the one on screen", before, occurrence("next", "c", 2, "loading"), "https://example.org/c"},
 		{"the list was updated under the work on screen", after, occurrence("next", "c", 1, "loading"), "https://example.org/c"},
+		{"the selection carries an unknown member named Source", before, caseVariant, "https://example.org/c"},
 		{"the work on screen is the selection", before, occurrence("shown", "a", 0, "presented"), ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

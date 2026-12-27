@@ -421,7 +421,7 @@ done < <(grep -lE '^[[:space:]]+workflow_dispatch:' .github/workflows/*.yml .git
   printf 'scripts/codex-hook-trust.sh no longer prints a trust entry for .codex/hooks.json\n' >&2
   exit 1
 }
-for doc in AGENTS.md CLAUDE.md GEMINI.md .cursor/rules/release-iso-build-policy.mdc; do
+for doc in AGENTS.md CLAUDE.md GEMINI.md; do
   grep -q 'Release guardrail: ISO image builds' "$doc" || {
     printf '%s lost the "Release guardrail: ISO image builds" section\n' "$doc" >&2
     exit 1

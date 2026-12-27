@@ -511,7 +511,7 @@ SHA-256 at source resolution. A missing or mismatched record fails the
 occurrence before the renderer starts.
 
 `ffLocalSource` on an item names the device's own copy of an IPFS work
-(`https://<cid>.ipfs.invalid/…`, `docs/ipfs.md`). Only controld sets it. The
+(`https://<cid>.ipfs.invalid/…`). Only controld sets it. The
 player loads the work from there and nowhere else, and keeps reporting the
 item's own `source`. While the store does not hold the copy yet the occurrence
 stays `loading`, for as long as it takes while a work of the same cast is on

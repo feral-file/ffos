@@ -13,8 +13,8 @@ import (
 )
 
 // DefaultEndpoints are the nodes a device reads from when its config names
-// none, fastest first as measured on 2026-12-16 (docs/arweave.md "Measured
-// endpoints"): both answer all three verification endpoints. The order is a
+// none, fastest first as measured on 2026-12-16: both answer all three
+// verification endpoints. The order is a
 // preference, not a trust ranking: a node cannot mislead the reader, only fail
 // to answer (see the package comment). arweave.net is kept because it is the
 // one gateway the device already knows (contentpath.Arweave). ar-io.dev
@@ -27,8 +27,8 @@ import (
 // items, so only a gateway maps item -> bundle (GraphQL bundledIn, x-ar-io-root-*).
 // What must stay true: the device verifies id, signature and size itself, so a
 // gateway can fail to answer but never forge content. Removing them needs the
-// playlist to carry bundle id + offset/size (docs/arweave.md "Why ANS-104 uses a
-// gateway").
+// playlist to carry bundle id + offset/size. Accepted risk (owner, 2026-12-18):
+// an ANS-104 ar:// work fails if both gateways are down.
 var DefaultEndpoints = []string{"https://turbo-gateway.com", "https://arweave.net"}
 
 // endpointCooldown is how long a node that failed is moved to the back.
@@ -215,7 +215,7 @@ func (r *Resolver) readFrom(ctx context.Context, n Node, req Request) (*Work, er
 		return nil, fmt.Errorf("%w: offset says %d bytes, the signed header %d", ErrBadProof, size, h.DataSize)
 	}
 	start := end - size + 1
-	// One round trip per chunk is the cost of a read (docs/arweave.md), so
+	// One round trip per chunk is the cost of a read, so
 	// the chunks are asked for in parallel at every maxChunkBytes step: a node
 	// answers with the chunk that holds the offset, and each answer is proven
 	// on its own against the signed data root. The loop below then walks the

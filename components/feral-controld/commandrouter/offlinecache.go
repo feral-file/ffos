@@ -14,6 +14,7 @@ import (
 	"github.com/feral-file/ffos-user/components/feral-controld/commands"
 	"github.com/feral-file/ffos-user/components/feral-controld/dp1"
 	"github.com/feral-file/ffos-user/components/feral-controld/offlinecache"
+	"github.com/feral-file/ffos-user/components/feral-controld/sigverify"
 	"github.com/feral-file/ffos-user/components/feral-controld/status"
 )
 
@@ -99,7 +100,7 @@ func (h *handler) handleDownloadPlaylistItem(ctx context.Context, args map[strin
 	// resolve here would orphan every item past the cut.
 	resolved, err := h.resolveOfflineCachePlaylist(ctx, args, rawInline, true)
 	if err != nil {
-		return errorResponse("resolve_failed", err.Error(), true), nil
+		return resolveErrorResponse(err), nil
 	}
 
 	playlist := resolved.playlist
@@ -263,7 +264,7 @@ func (h *handler) handleDownloadPlaylist(ctx context.Context, args map[string]an
 
 	resolved, err := h.resolveOfflineCachePlaylist(ctx, args, rawInline, false)
 	if err != nil {
-		return errorResponse("resolve_failed", err.Error(), true), nil
+		return resolveErrorResponse(err), nil
 	}
 	playlist := resolved.playlist
 
@@ -563,7 +564,7 @@ func (h *handler) resolveDisplayedPlaylist(ctx context.Context, playerStatus *st
 			expanded := h.dp1.ExpandSeriesItems(expandCtx, *playerStatus.Playlist, 0)
 			return &expanded, nil
 		}
-		return h.dp1.ProcessDynamicPlaylist(ctx, *playerStatus.Playlist, false)
+		return h.dp1.ProcessDynamicPlaylist(ctx, playerStatus.Playlist.AsReported(), false)
 	default:
 		return nil, nil
 	}
@@ -775,6 +776,14 @@ func (h *handler) resolveOfflineCachePlaylist(ctx context.Context, args map[stri
 		if err := dp1.CheckInlineCast(h.logger, "dp1_call", playlistBytes); err != nil {
 			return nil, err
 		}
+		// Judged here because the stored copy cannot be: what is saved may be
+		// re-serialized, so it no longer matches what the signer covered.
+		if h.verifySignatures {
+			verdict := sigverify.Verify(playlistBytes)
+			if err := verdict.Refusal(); err != nil {
+				return nil, err
+			}
+		}
 		if err := h.json.Unmarshal(playlistBytes, &playlist); err != nil {
 			return nil, fmt.Errorf("failed to unmarshal playlist: %w", err)
 		}
@@ -784,8 +793,8 @@ func (h *handler) resolveOfflineCachePlaylist(ctx context.Context, args map[stri
 		return nil, fmt.Errorf("request must include playlistUrl or dp1_call")
 	}
 
-	// A dynamic item has no document bytes of its own to read a
-	// seriesPlayback from.
+	// An item a query answered has no document bytes of its own to read a
+	// seriesPlayback from; the playlist's own items beside a query do.
 	rawForModes := raw
 	if playlist.HasDynamicContent() {
 		hydrated, err := h.dp1.HydrateDynamicPlaylist(ctx, *playlist)
@@ -797,6 +806,10 @@ func (h *handler) resolveOfflineCachePlaylist(ctx context.Context, args map[stri
 			return nil, fmt.Errorf("failed to encode resolved playlist: %w", err)
 		}
 		playlist, raw, rawForModes = hydrated, encoded, nil
+		if hydrated.QueryAppended() {
+			// Its own items come first, so they line up by index.
+			rawForModes = encoded
+		}
 	}
 
 	plan, order := h.dp1.ResolveSeriesDownloadPlan(ctx, *playlist, rawForModes, includePast)
@@ -876,6 +889,9 @@ func (h *handler) loadCachedPlaylistForURL(ctx context.Context, url string) (*dp
 		return nil, dp1.CastPlan{}, fmt.Errorf("offline cache: parse cached playlist for %s: %w", url, err)
 	}
 	if h.verifySignatures {
+		if err := playlist.CheckCached(raw); err != nil {
+			return nil, dp1.CastPlan{}, fmt.Errorf("offline cache: cached playlist for %s: %w", url, err)
+		}
 		playlist.BindCachedOriginal(raw)
 	}
 	mode := h.currentSeriesPlaybackMode()
@@ -966,6 +982,15 @@ func intArg(v any) (int, bool) {
 
 func disabledResponse(message string) map[string]any {
 	return errorResponse("disabled", message, false)
+}
+
+// resolveErrorResponse reports a failed resolution. A refused signature is
+// final: the same document is refused again.
+func resolveErrorResponse(err error) map[string]any {
+	if sigverify.IsRefused(err) {
+		return errorResponse("sigInvalid", err.Error(), false)
+	}
+	return errorResponse("resolve_failed", err.Error(), true)
 }
 
 func errorResponse(code, message string, retryable bool) map[string]any {

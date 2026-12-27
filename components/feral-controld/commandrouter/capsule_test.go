@@ -25,7 +25,7 @@ type capsuleImporter struct {
 	importArchive func([]byte, json.RawMessage, string) (*offlinecache.ImportedCapsule, error)
 }
 
-func (c capsuleImporter) ImportCapsule(_ context.Context, b []byte, s json.RawMessage, k string) (*offlinecache.ImportedCapsule, error) {
+func (c capsuleImporter) ImportCapsule(_ context.Context, b []byte, s json.RawMessage, k string, _ func([]byte) error) (*offlinecache.ImportedCapsule, error) {
 	return c.importArchive(b, s, k)
 }
 

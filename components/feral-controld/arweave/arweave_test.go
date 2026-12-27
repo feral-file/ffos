@@ -296,7 +296,7 @@ func TestResolveAllNodesFailing(t *testing.T) {
 
 func TestResolveNotFoundCoversBundledDataItems(t *testing.T) {
 	// A data item inside an ANS-104 bundle has an id that is not a layer-1
-	// transaction: nodes answer /tx/<id> with 404 (observed, docs/arweave.md).
+	// transaction: nodes answer /tx/<id> with 404 (observed).
 	_, err := resolverOf(&fakeNode{name: "a"}, &fakeNode{name: "b"}).Resolve(context.Background(), Request{TxID: smallTx})
 	assert.ErrorIs(t, err, ErrNotFound)
 	assert.Contains(t, err.Error(), "data item")
@@ -544,7 +544,7 @@ func TestValidatePathRefusesHostileInput(t *testing.T) {
 }
 
 // Verification cost on this machine, to be scaled by hand for an FF1-class
-// CPU (see docs/arweave.md "Cost"): `go test -bench . ./arweave`.
+// CPU: `go test -bench . ./arweave`.
 func BenchmarkVerifyHeader(b *testing.B) {
 	raw, _ := os.ReadFile(filepath.Join("testdata", "tx_"+smallTx+".header.json"))
 	for i := 0; i < b.N; i++ {

@@ -48,7 +48,7 @@ recorded, so both must come from the same source tree.
 
 - **Contents, for people who use an FF1.**
   - IPFS works are read by their address, from peers, through a node on the
-    device (`docs/ipfs.md`). Gateways are asked only when no peer delivers, and
+    device. Gateways are asked only when no peer delivers, and
     every block is checked against its hash. A work has to arrive whole before
     it plays; the first play of a large or uncommon one can take minutes (#263,
     #286, #287, #292, #293, #299). A playlist saved by 3.2.5 keeps loading its
@@ -68,8 +68,7 @@ recorded, so both must come from the same source tree.
     from this version on, one cut off while it installs no longer makes the next
     update fail (#299, #300).
   - `ar://` works play: controld reads them from Arweave and checks them against
-    their id, up to 16 MiB; `arweave.disabled` turns it off (`docs/arweave.md`,
-    feral-file#3661, #279).
+    their id, up to 16 MiB; `arweave.disabled` turns it off (feral-file#3661, #279).
   - Web works can read gamepads (#303). **Off by default**: the owner turns it on
     with `setArtworkPermissions {"gamepad": true}`; no app has the switch yet. A
     pad that connects or wakes up does not reload the work. The image has no way

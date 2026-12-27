@@ -6,5 +6,5 @@
   "indexTimestamp":"2026-11-17T22:12:16.818Z",
   "enginePatches": [],
   "workaroundsCarried": ["AMD_DEBUG=nodcc", "ANGLE Vulkan with VulkanFromANGLE", "test-type=gpu infobar suppression"],
-  "qualification": "See docs/PUBLIC-ENGINE.md and its device evidence; no distribution or full-portfolio acceptance inferred"
+  "qualification": "Rehearsal record only; no distribution or full-portfolio acceptance inferred"
 }

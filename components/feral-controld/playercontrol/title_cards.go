@@ -42,7 +42,10 @@ func cardMetadata(raw any) titleCard {
 	for _, person := range people {
 		name, ok := person.(string)
 		if !ok {
-			name = cardText(person, "name")
+			// The name they go by, else their full name (Ref Manifest §4.2).
+			if name = cardText(person, "alias"); name == "" {
+				name = cardText(person, "name")
+			}
 		}
 		if name != "" {
 			names = append(names, name)
