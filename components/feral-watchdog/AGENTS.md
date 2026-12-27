@@ -41,5 +41,5 @@ boundaries. Document threshold changes, shutdown semantics and trade-offs.
 Format touched files; run `go test ./...`, `go vet ./...`, and
 `golangci-lint run --new-from-rev=HEAD~1 ./...` in this module. Run race tests for
 concurrent changes and update README when behavior changes. Run one fresh-context
-completion review with `prompts/code-review.md`; its verdict is observability,
-not commit or release authority. Anh owns disposition and release signoff.
+completion review under Canon's `reference/review-contract.md`; its verdict is
+observability, not commit or release authority. Anh owns disposition and release signoff.
