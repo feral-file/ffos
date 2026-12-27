@@ -86,8 +86,7 @@ Scope every command to what you touched. Each `components/<name>` is its own Go 
 - If a gate cannot be run, say so and name the blocker; do not report it as passed or skip it quietly.
 
 ## Shared review contract
-- Use `prompts/code-review.md` for review posture and verdict shape.
-- Never edit `prompts/code-review.md` by hand. It is generated from Canon's `reference/review-contract.md` local review surface; update Canon and propagate the generated file instead.
+- Review posture and verdict shape live in Canon's `reference/review-contract.md` (`feral-file/canon`).
 - Run one fresh-context completion review for non-trivial changes; review may be lighter or skipped for low-risk changes.
 - Treat findings and the verdict as observability, not as a prerequisite for commit, push, PR creation, merge, or release.
 - The named human change owner decides whether to fix, reject, or accept each material finding. If a fix materially changes behavior, review the full updated diff with fresh context; reviewer unanimity is not required.

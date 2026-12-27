@@ -17,5 +17,4 @@ Two of its sections are mandatory above all else:
 Where the detail lives:
 
 - Per-component instructions: `components/*/AGENTS.md`.
-- Review posture: `prompts/code-review.md`.
 - Build layers: `README.md`. Device update and recovery flows: `docs/`.
