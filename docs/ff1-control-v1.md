@@ -815,6 +815,31 @@ that leaves `sshAccess`, `factoryReset`, `startWifiSetup`,
 own `ctl` excepted), `registerController`, `releaseOwnership` and
 `setLanControl`. A test pins the list.
 
+**What no yes allows.** A browser does not decide who owns the device beside
+an owner of another kind (a phone, ff-cli): the phone that would answer is
+not the owner removed, and after the last phone a browser would need no yes
+for anything. These are `permission_denied`, and no phone is asked:
+
+- `revokeController` of an active owner grant whose `platform` is not
+  `other`;
+- `approveController` or `registerController` naming any active owner grant,
+  the browser's own included: a grant's `platform` is what its request says,
+  and a browser that could rewrite it would stop being one;
+- `approveController` or `registerController` with `role` `owner` while an
+  owner of another kind exists: the key could be the browser's own;
+- `releaseOwnership` while an owner of another kind exists, and
+  `factoryReset` when none of them is a phone that could be asked.
+
+A browser still removes itself and other browsers, removes and adds
+controllers that are no owners (with a yes), and does all of the above on a
+device whose owners are all browsers.
+
+Accepted residuals: a grant's `platform` is what its request says, so a
+browser that is the only kind of owner can make an owner under any platform,
+and that grant is not a browser's afterwards. Beside ff-cli alone there is no
+phone to ask, and a browser's other sensitive commands (`sshAccess` among
+them) run as before this rule.
+
 **The question.** The device answers `confirmation_required` with
 `res` `{"id","expiresAt"}` and does not run the command. The browser sends the
 **identical** command (same `cmd`, byte-identical `req`, new `ctr`) again,

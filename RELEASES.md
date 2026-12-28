@@ -76,6 +76,10 @@ recorded, so both must come from the same source tree.
     FF1, opens SSH, changes its Wi-Fi or changes who has access
     (`docs/ff1-control-v1.md` §5.8). The phone needs an app version that shows
     the question.
+  - A browser with full control cannot remove or lower a phone or ff-cli
+    that has full control, give full control to anyone while one has it, nor
+    release the FF1 while one has: that is done from the phone or ff-cli
+    (`docs/ff1-control-v1.md` §5.8).
   - A paired browser extension on the same network as the FF1 reaches it
     there instead of through the relay, for sealed requests only
     (`docs/ff1-control-v1.md` §10). Web pages are refused as before.
