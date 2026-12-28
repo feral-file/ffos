@@ -89,6 +89,14 @@ jobs:
       options: --privileged
 
     steps:
+      # The image's update channel is the ref's name, so a tag named "release"
+      # would publish to the release channel.
+      - name: Build from a branch only
+        if: ${{ github.ref_type != 'branch' }}
+        run: |
+          echo "::error::$GITHUB_REF is not a branch"
+          exit 1
+
       - name: Checkout Repository
         uses: actions/checkout@v4
 
@@ -133,6 +141,13 @@ jobs:
           # umea fallback (see setup-pacman).
           mkdir -p /build/archiso-ff1/airootfs/etc/pacman.d
           cp /etc/pacman.d/mirrorlist.device /build/archiso-ff1/airootfs/etc/pacman.d/mirrorlist
+
+      # Devices running a develop or feature-branch image take unsigned updates;
+      # staging and release devices never do (verify_ota_image in
+      # ota-download.sh).
+      - name: Let a development image take unsigned updates
+        if: ${{ github.ref != 'refs/heads/staging' && github.ref != 'refs/heads/release' }}
+        run: touch /build/archiso-ff1/airootfs/root/.ff1-accept-unsigned-updates
 
       - name: Update start-kiosk.sh
         if: ${{ inputs.dev_iso }}
@@ -388,7 +403,9 @@ jobs:
           no_check_bucket = true
           EOF
 
+      # Only staging and release images are signed.
       - name: Configure AWS credentials (OIDC for KMS)
+        if: ${{ github.ref == 'refs/heads/staging' || github.ref == 'refs/heads/release' }}
         uses: aws-actions/configure-aws-credentials@v4
         with:
           role-to-assume: ${{ secrets.AWS_KMS_FF1_RELEASE_SIGNER_ROLE_ARN }}
@@ -460,6 +477,8 @@ jobs:
           exit 1
 
       - name: Build, sign and upload ISO Image
+        env:
+          SIGN_IMAGE: ${{ github.ref == 'refs/heads/staging' || github.ref == 'refs/heads/release' }}
         run: |
           cd /build
           mkarchiso -v -w /build/work -o /build/out /build/archiso-ff1
@@ -483,6 +502,16 @@ jobs:
             echo "::error::the image would ship the ff-arch-cache mirror (files listed above), or its /etc could not be searched (grep status $found); images must carry /etc/pacman.d/mirrorlist.device"
             exit 1
           fi
+          # The marker turns the update signature check off for good, so no
+          # staging or release image may carry it, wherever it came from.
+          case "$GITHUB_REF" in
+            refs/heads/staging|refs/heads/release)
+              if [ -e /build/work/x86_64/airootfs/root/.ff1-accept-unsigned-updates ]; then
+                echo "::error::a $GITHUB_REF_NAME image would accept unsigned updates"
+                exit 1
+              fi
+              ;;
+          esac
           # A Chromium-free image depends on these pieces agreeing with each
           # other; check the binaries and scripts that were actually installed.
           if ! grep -qx chromium /build/archiso-ff1/packages.x86_64; then
@@ -520,24 +549,26 @@ jobs:
             cd /build/out
             sha256sum "$NEW_NAME" | tee "$NEW_NAME.sha256"
 
-            openssl dgst -sha256 -binary "$NEW_NAME" > iso.sha256
+            if [ "$SIGN_IMAGE" = true ]; then
+              openssl dgst -sha256 -binary "$NEW_NAME" > iso.sha256
 
-            SIGNATURE_B64=$(aws kms sign \
-              --key-id "${{ secrets.AWS_KMS_FF1_RELEASE_SIGNING_KEY_ID }}" \
-              --message fileb://iso.sha256 \
-              --message-type DIGEST \
-              --signing-algorithm RSASSA_PKCS1_V1_5_SHA_256 \
-              --output text \
-              --query Signature) || {
-                echo "Error: AWS KMS signing failed"
+              SIGNATURE_B64=$(aws kms sign \
+                --key-id "${{ secrets.AWS_KMS_FF1_RELEASE_SIGNING_KEY_ID }}" \
+                --message fileb://iso.sha256 \
+                --message-type DIGEST \
+                --signing-algorithm RSASSA_PKCS1_V1_5_SHA_256 \
+                --output text \
+                --query Signature) || {
+                  echo "Error: AWS KMS signing failed"
+                  exit 1
+                }
+              if [ -z "$SIGNATURE_B64" ]; then
+                echo "Error: Empty signature output from AWS KMS"
                 exit 1
-              }
-            if [ -z "$SIGNATURE_B64" ]; then
-              echo "Error: Empty signature output from AWS KMS"
-              exit 1
+              fi
+              echo "$SIGNATURE_B64" | base64 --decode > "$NEW_NAME.sig"
+              echo "Signature written to $NEW_NAME.sig"
             fi
-            echo "$SIGNATURE_B64" | base64 --decode > "$NEW_NAME.sig"
-            echo "Signature written to $NEW_NAME.sig"
 
             rclone copyto "$NEW_NAME" \
               "r2:${{vars.CLOUDFLARE_R2_BUCKET_NAME}}/${{ github.ref_name }}/$NEW_NAME" \
@@ -549,10 +580,12 @@ jobs:
             rclone copyto "$NEW_NAME.sha256" "r2:${{vars.CLOUDFLARE_R2_BUCKET_NAME}}/${{ github.ref_name }}/$NEW_NAME.sha256"
             echo "Image successfully uploaded to R2: ${NEW_NAME}"
 
-            rclone copyto "$NEW_NAME.sig" \
-              "r2:${{vars.CLOUDFLARE_R2_BUCKET_NAME}}/${{ github.ref_name }}/$NEW_NAME.sig" \
-              --verbose
-            echo "Image signature successfully uploaded to R2: ${NEW_NAME}.sig"
+            if [ "$SIGN_IMAGE" = true ]; then
+              rclone copyto "$NEW_NAME.sig" \
+                "r2:${{vars.CLOUDFLARE_R2_BUCKET_NAME}}/${{ github.ref_name }}/$NEW_NAME.sig" \
+                --verbose
+              echo "Image signature successfully uploaded to R2: ${NEW_NAME}.sig"
+            fi
           else
             echo "Error: ISO file not found"
             exit 1
