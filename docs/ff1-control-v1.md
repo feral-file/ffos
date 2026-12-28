@@ -815,15 +815,24 @@ that leaves `sshAccess`, `factoryReset`, `startWifiSetup`,
 own `ctl` excepted), `registerController`, `releaseOwnership` and
 `setLanControl`. A test pins the list.
 
-**What no yes allows.** A browser does not change the access of an owner of
-another kind (a phone, ff-cli): `revokeController`, `approveController` and
-`registerController` naming an active owner grant whose `platform` is not
-`other`, and `releaseOwnership` while such a grant exists, are
-`permission_denied` and no phone is asked. The phone that would answer is not
-the owner removed, and after the last phone a browser would need no yes for
-anything. A browser still removes itself and other browsers, removes and
-adds controllers that are no owners of another kind (with a yes), and
-releases a device all of whose owners are browsers.
+**What no yes allows.** A browser does not decide who owns the device beside
+an owner of another kind (a phone, ff-cli): the phone that would answer is
+not the owner removed, and after the last phone a browser would need no yes
+for anything. These are `permission_denied`, and no phone is asked:
+
+- `revokeController` of an active owner grant whose `platform` is not
+  `other`;
+- `approveController` or `registerController` naming any active owner grant,
+  the browser's own included: a grant's `platform` is what its request says,
+  and a browser that could rewrite it would stop being one;
+- `approveController` or `registerController` with `role` `owner` while an
+  owner of another kind exists: the key could be the browser's own;
+- `releaseOwnership` while an owner of another kind exists, and
+  `factoryReset` when none of them is a phone that could be asked.
+
+A browser still removes itself and other browsers, removes and adds
+controllers that are no owners (with a yes), and does all of the above on a
+device whose owners are all browsers.
 
 **The question.** The device answers `confirmation_required` with
 `res` `{"id","expiresAt"}` and does not run the command. The browser sends the
