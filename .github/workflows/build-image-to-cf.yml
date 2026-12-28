@@ -89,6 +89,14 @@ jobs:
       options: --privileged
 
     steps:
+      # The image's update channel is the ref's name, so a tag named "release"
+      # would publish to the release channel.
+      - name: Build from a branch only
+        if: ${{ github.ref_type != 'branch' }}
+        run: |
+          echo "::error::$GITHUB_REF is not a branch"
+          exit 1
+
       - name: Checkout Repository
         uses: actions/checkout@v4
 
@@ -136,8 +144,7 @@ jobs:
 
       # Devices running a develop or feature-branch image take unsigned updates;
       # staging and release devices never do (verify_ota_image in
-      # ota-download.sh). github.ref, not ref_name: a tag named "release" is
-      # not the release branch.
+      # ota-download.sh).
       - name: Let a development image take unsigned updates
         if: ${{ github.ref != 'refs/heads/staging' && github.ref != 'refs/heads/release' }}
         run: touch /build/archiso-ff1/airootfs/root/.ff1-accept-unsigned-updates
