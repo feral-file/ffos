@@ -149,7 +149,9 @@ func (h *hub) withMiddleware(route string, next http.HandlerFunc) http.HandlerFu
 				http.Error(w, "Cross-site requests are not allowed", http.StatusForbidden)
 				return
 			}
-		} else if isBrowserOriginated(r) {
+		} else if isBrowserOriginated(r) && !(route == "cast" && isExtensionOrigin(r)) {
+			// A browser extension may reach /api/cast, for sealed envelopes
+			// only: handleCast refuses its plaintext (see isExtensionOrigin).
 			h.logger.Warn("Hub request rejected: browser origin",
 				zap.String("route", route),
 				zap.String("remote_addr", r.RemoteAddr),
@@ -226,6 +228,17 @@ func (r *statusRecorder) Unwrap() http.ResponseWriter {
 // attach to cross-site and page-initiated requests.
 func isBrowserOriginated(r *http.Request) bool {
 	return r.Header.Get("Origin") != "" || r.Header.Get("Sec-Fetch-Site") != ""
+}
+
+// isExtensionOrigin reports whether a browser names an extension as the sender.
+// A page cannot set Origin, so this is software the user installed in that
+// browser and allowed to reach this address: a native caller in all but its
+// headers. It still gets none of the LAN-open plaintext set, because any
+// extension with broad host access could then drive every unowned FF1 on the
+// network unseen; a sealed envelope (§10) carries its own proof and is
+// answered the same whoever carried it.
+func isExtensionOrigin(r *http.Request) bool {
+	return strings.HasPrefix(r.Header.Get("Origin"), "chrome-extension://")
 }
 
 // isCrossSiteBrowserRequest reports whether a request to a browser-facing
