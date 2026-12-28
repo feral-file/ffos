@@ -139,7 +139,7 @@ int launch_sandbox(int argc, char** argv) {
                      // The pipe makes Chromium mark the page as driven by a test
                      // (navigator.webdriver). An FF1 is a viewer, not a test, and
                      // sites such as YouTube stop playing after 40 s for a
-                     // marked browser. Nothing else reads this feature.
+                     // marked browser.
                      "--disable-blink-features=AutomationControlled",
                      // A work a few pixels larger than the screen must not grow scrollbars.
                      "--hide-scrollbars"});
