@@ -134,6 +134,14 @@ jobs:
           mkdir -p /build/archiso-ff1/airootfs/etc/pacman.d
           cp /etc/pacman.d/mirrorlist.device /build/archiso-ff1/airootfs/etc/pacman.d/mirrorlist
 
+      # Devices running a develop or feature-branch image take unsigned updates;
+      # staging and release devices never do (verify_ota_image in
+      # ota-download.sh). github.ref, not ref_name: a tag named "release" is
+      # not the release branch.
+      - name: Let a development image take unsigned updates
+        if: ${{ github.ref != 'refs/heads/staging' && github.ref != 'refs/heads/release' }}
+        run: touch /build/archiso-ff1/airootfs/root/.ff1-accept-unsigned-updates
+
       - name: Update start-kiosk.sh
         if: ${{ inputs.dev_iso }}
         run: |
@@ -483,6 +491,16 @@ jobs:
             echo "::error::the image would ship the ff-arch-cache mirror (files listed above), or its /etc could not be searched (grep status $found); images must carry /etc/pacman.d/mirrorlist.device"
             exit 1
           fi
+          # The marker turns the update signature check off for good, so no
+          # staging or release image may carry it, wherever it came from.
+          case "$GITHUB_REF" in
+            refs/heads/staging|refs/heads/release)
+              if [ -e /build/work/x86_64/airootfs/root/.ff1-accept-unsigned-updates ]; then
+                echo "::error::a $GITHUB_REF_NAME image would accept unsigned updates"
+                exit 1
+              fi
+              ;;
+          esac
           # A Chromium-free image depends on these pieces agreeing with each
           # other; check the binaries and scripts that were actually installed.
           if ! grep -qx chromium /build/archiso-ff1/packages.x86_64; then

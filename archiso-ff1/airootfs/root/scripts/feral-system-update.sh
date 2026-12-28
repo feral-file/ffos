@@ -17,37 +17,6 @@ log_error() {
   echo "$(date '+%Y-%m-%dT%H:%M:%S%z') [ERROR] id=$UNIQUE_ID message=\"$message\""
 }
 
-download_file() {
-  local url="$1"
-  local output="$2"
-  local label="$3"
-
-  log_info "Downloading $label"
-
-  # Download with stall detection but no overall timeout.
-  # For large OTA images (2-4GB), download time varies widely based on network:
-  #   - Fast (100 Mbps): ~4 minutes
-  #   - Moderate (10 Mbps): ~40 minutes
-  #   - Slow (1 Mbps): ~400 minutes
-  # Stall detection (--speed-time 60 + --speed-limit 1024) ensures we abort
-  # if truly stuck, but allow slow-but-progressing downloads to complete.
-  if ! curl \
-    --silent \
-    --show-error \
-    --fail \
-    --location \
-    --connect-timeout 15 \
-    --speed-time 60 \
-    --speed-limit 1024 \
-    "$url" \
-    -o "$output"; then
-    log_error "Failed to download $label."
-    return 1
-  fi
-
-  return 0
-}
-
 trap 'code=$?; log_error "EXCEPTION ERR: LINE=$LINENO CMD=\"$BASH_COMMAND\""; exit $code' ERR
 
 if [[ $# -lt 2 || -z "${1:-}" || -z "${2:-}" ]]; then
@@ -58,7 +27,8 @@ fi
 IMAGE_URL="$1"
 UNIQUE_ID="$2"
 
-# download_file_with_slow_retry (shared with feral-recovery-update.sh). Sourced
+# download_file_with_slow_retry and verify_ota_image (shared with
+# feral-recovery-update.sh). Sourced
 # after UNIQUE_ID is set because it logs through log_info/log_error.
 if [[ ! -r /root/scripts/ota-download.sh ]]; then
   log_error "/root/scripts/ota-download.sh missing; cannot download the update"
@@ -76,7 +46,6 @@ fi
 source /root/scripts/ota-control-state.sh
 
 CONFIG_FILE="/home/feralfile/ff1-config.json"
-RELEASE_PK="/root/.ff1-release-public-key.pem"
 ISO_MOUNT="/mnt/ota-iso"
 SFS_MOUNT="/mnt/ota-sfs"
 TMP_DIR="/var/tmp/ota"
@@ -310,24 +279,8 @@ download_file_with_slow_retry "$IMAGE_URL" "$ISO_FILE" "OTA image"
 
 kill "$PROGRESS_PID" 2>/dev/null || true
 
-# Download signature file
 log_progress "80" "Verifying download integrity..."
-
-download_file "$IMAGE_URL.sig" "$ISO_FILE.sig" "signature file" || {
-  log_error "Failed to download signature file."
-  exit 1
-}
-
-if [[ -f "$ISO_FILE.sig" ]]; then
-  log_info "Signature file downloaded successfully."
-  if ! openssl dgst -sha256 -verify "$RELEASE_PK" -signature "$ISO_FILE.sig" "$ISO_FILE"; then
-    log_error "Error: Signature verification failed for $ISO_FILE."
-    exit 1
-  fi
-else
-  log_error "Error: Signature file $ISO_FILE.sig not found after download."
-  exit 1
-fi
+verify_ota_image "$IMAGE_URL" "$ISO_FILE" || exit 1
 
 log_progress "83" "Extracting update package..."
 
