@@ -231,6 +231,7 @@ func TestExtensionOriginGetsEnvelopesOnly(t *testing.T) {
 		req := httptest.NewRequest(http.MethodPost, "http://192.168.1.5:1111/api/cast", strings.NewReader(body))
 		req.RemoteAddr = "192.168.1.77:51000"
 		req.Header.Set("Origin", "chrome-extension://abcdefghijklmnopabcdefghijklmnop")
+		req.Header.Set("Content-Type", "application/json")
 		return serve(mux, req)
 	}
 	rec := post(`{"command":"ff1Envelope","request":{"v":1,"jwe":"ok"}}`)

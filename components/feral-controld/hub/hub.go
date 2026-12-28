@@ -240,18 +240,18 @@ func (h *hub) handleCast(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// The middleware lets a browser extension in for sealed envelopes only.
+	if isBrowserOriginated(r) && (h.control == nil || payload.Type != control.CmdEnvelope) {
+		h.logger.Warn("Hub plaintext command refused: browser origin", zap.String("remote_addr", r.RemoteAddr))
+		http.Error(w, "Browser origins are not allowed", http.StatusForbidden)
+		return
+	}
+
 	payloadJSON, _ := payload.JSON()
 	h.logger.Info("Received command", zap.ByteString("payload", helper.TruncateBytes(payloadJSON, fflogger.MAX_FIELD_LENGTH)))
 
 	if payload.Type == "" {
 		http.Error(w, "Command type is required", http.StatusBadRequest)
-		return
-	}
-
-	// The middleware lets a browser extension in for sealed envelopes only.
-	if isBrowserOriginated(r) && (h.control == nil || payload.Type != control.CmdEnvelope) {
-		h.logger.Warn("Hub plaintext command refused: browser origin", zap.String("remote_addr", r.RemoteAddr))
-		http.Error(w, "Browser origins are not allowed", http.StatusForbidden)
 		return
 	}
 

@@ -3,6 +3,7 @@ package hub
 import (
 	"bufio"
 	"fmt"
+	"mime"
 	"net"
 	"net/http"
 	"net/url"
@@ -230,15 +231,20 @@ func isBrowserOriginated(r *http.Request) bool {
 	return r.Header.Get("Origin") != "" || r.Header.Get("Sec-Fetch-Site") != ""
 }
 
-// isExtensionOrigin reports whether a browser names an extension as the sender.
-// A page cannot set Origin, so this is software the user installed in that
-// browser and allowed to reach this address: a native caller in all but its
-// headers. It still gets none of the LAN-open plaintext set, because any
-// extension with broad host access could then drive every unowned FF1 on the
-// network unseen; a sealed envelope (§10) carries its own proof and is
-// answered the same whoever carried it.
+// isExtensionOrigin reports whether the request comes from a browser extension
+// the user let reach this address. A page cannot set Origin, so the prefix
+// names an extension; a JSON Content-Type shows it holds host access here,
+// because without that access the browser sends no such request before a
+// preflight, which this hub never answers. That makes it a native caller in
+// all but its headers. It still gets none of the LAN-open plaintext set: a
+// sealed envelope (§10) carries its own proof and is answered the same
+// whoever carried it.
 func isExtensionOrigin(r *http.Request) bool {
-	return strings.HasPrefix(r.Header.Get("Origin"), "chrome-extension://")
+	if !strings.HasPrefix(r.Header.Get("Origin"), "chrome-extension://") {
+		return false
+	}
+	mediaType, _, err := mime.ParseMediaType(r.Header.Get("Content-Type"))
+	return err == nil && mediaType == "application/json"
 }
 
 // isCrossSiteBrowserRequest reports whether a request to a browser-facing

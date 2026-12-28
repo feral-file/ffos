@@ -76,6 +76,9 @@ recorded, so both must come from the same source tree.
     FF1, opens SSH, changes its Wi-Fi or changes who has access
     (`docs/ff1-control-v1.md` §5.8). The phone needs an app version that shows
     the question.
+  - A paired browser extension on the same network as the FF1 reaches it
+    there instead of through the relay, for sealed requests only
+    (`docs/ff1-control-v1.md` §10). Web pages are refused as before.
 - **Contents, underneath.** The device calls neither loopback nor the LAN for a
   playlist: `playlistUrl`, `dynamicQuery` and catalog fetches go through the
   source guard, so a playlist hosted on a LAN address is refused, and
