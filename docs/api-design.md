@@ -173,7 +173,7 @@ Successful `setSleepSchedule`/`sleepNow`/`wakeNow` responses return `{"ok": true
 
 | Route | Method | Purpose |
 |---|---|---|
-| `/api/cast` | POST | Same JSON command envelope (`command` + `request`) as relayer, routed through `commandrouter`. Non-POST → `405`; storm gate may return `429`. |
+| `/api/cast` | POST | Same JSON command envelope (`command` + `request`) as relayer, routed through `commandrouter`. Non-POST → `405`; storm gate may return `429`. Browser-originated requests → `403`, except `ff1Envelope` from a `chrome-extension://` origin. |
 | `/api/status` | GET | Legacy device/setup status JSON, `contract: "1"`. Non-GET → `405`. |
 | `/api/v2/status` | GET | LAN **pairing** surface: identical payload with `contract: "2"`. Old firmware 404s here (and omits mDNS `api` TXT), gating pairability. Non-GET → `405`. |
 | `/api/screenshot` | GET | PNG of active Cage output (`X-FF1-Capture-Source: wayland-compositor`; optional `width`/`height` ≤ 4096, max 8,294,400 px; 10 s deadline; single-flight; rejects browser-originated requests). With control protocol on: `403 enrollment_required` outside `legacy`; in `legacy`, `403 screen_protected` while a first-owner invitation is live (re-checked after capture). Non-GET → `405`. |
