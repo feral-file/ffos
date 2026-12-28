@@ -30,7 +30,7 @@ Boot-time display and console behaviour (no console on the panel, plymouth, deve
 
 `build-image-to-cf.yml` is the only image workflow. It is `workflow_dispatch`-only and takes `version`, `environment` (Development/Staging/Production), `pacman_snapshot`, `dev_iso`, `update_min_version`, `update_required_version` and `update_recovery_version`.
 
-1. **Packages.** It calls `build-packages.yaml` for the five packages an image installs next to the Arch ones: `feral-controld`, `feral-sys-monitord`, `feral-watchdog`, `feral-display` and `amdgpu-vcn-h264-cap`. Each is a GitHub artifact named `pkg-<name>-<input hash>`. The hash covers the package's sources, its recipe, the packaging workflow, the pacman snapshot and the build container (`scripts/package-set.py`). A run reuses an artifact of the same name made by a `push` or `workflow_dispatch` run of this repository, on any branch, and builds what is missing. A build on the `latest` snapshot is never reused. The package version is `0.<hash>`; `amdgpu-vcn-h264-cap` keeps the kernel version its PKGBUILD pins.
+1. **Packages.** It calls `build-packages.yaml` for the five packages an image installs next to the Arch ones: `feral-controld`, `feral-sys-monitord`, `feral-watchdog`, `feral-display` and `amdgpu-vcn-h264-cap`. Each is a GitHub artifact named `pkg-<name>-<input hash>`. The hash covers the package's sources, its recipe, the packaging workflow, the pacman snapshot and the build container (`scripts/package-set.py`). A Development run reuses an artifact of the same name made by a `push` or `workflow_dispatch` run of this repository, on any branch, and builds what is missing. A Staging run builds all five itself, and Production takes the set its Staging image used, so a released image depends on nothing built on another branch. A build on the `latest` snapshot is never reused. The package version is `0.<hash>`; `amdgpu-vcn-h264-cap` keeps the kernel version its PKGBUILD pins.
 2. **Image.** The job copies `archiso-ff1/` and `users/feralfile/`, writes the configuration files from the environment's secrets, offers the five packages to `mkarchiso` through a local `file://` repository, and builds the ISO. `scripts/verify-native-iso.sh` checks that the ISO holds exactly the selected package versions.
 3. **Publish.** The ISO is signed with AWS KMS and uploaded to R2 with its `.sha256` and `.sig`, and `scripts/publish-version-info.sh` updates the branch's `version-info.json`.
 
@@ -129,7 +129,7 @@ This workflow is intended for fast repository configuration validation. The imag
 | Workflow | Trigger | Purpose |
 | --- | --- | --- |
 | `build-image-to-cf.yml` | `workflow_dispatch` | The image pipeline: get the five packages, build, verify, sign and upload the ISO, and update `version-info.json`. |
-| `build-packages.yaml` | `workflow_call`, `push` to `develop` | Build the five packages or reuse artifacts with the same input hash. The push run only prepares packages ahead of an image build. Not dispatchable on purpose: every dispatchable workflow here is treated as publishing by the agent guard. |
+| `build-packages.yaml` | `workflow_call`, `push` to `develop` | Build the five packages or, for Development, reuse artifacts with the same input hash. The push run only prepares packages ahead of an image build. Not dispatchable on purpose: every dispatchable workflow here is treated as publishing by the agent guard. |
 
 ### Reusable workflows
 

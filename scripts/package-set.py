@@ -10,6 +10,11 @@ Subcommands, all run by .github/workflows/build-packages.yaml:
   plan      hash the inputs, look for reusable builds, say what to build
   collect   download the selected builds into one directory with a manifest
 
+Only a Development image, on a branch other than staging and release, reuses
+a build, and that build can come from any branch. A Staging image builds all
+five from its own checkout, so what Production ships depends on nothing built
+on another branch.
+
 A Production image builds nothing. It takes the set that the Staging image of
 the same version used, because the Staging image is the one that was tested
 on a device. A Staging image run on the staging branch uploads that set as
@@ -119,15 +124,16 @@ def select(candidates, repository_id):
     return max(usable, key=lambda c: c["created_at"], default=None)
 
 
-def plan(names, snapshot, container, repository_id, find, object_of=git_object):
+def plan(names, snapshot, container, repository_id, find, object_of=git_object, reuse=False):
     """What each package is called and which earlier run, if any, built it.
 
-    find(artifact_name) returns the candidates for select().
+    find(artifact_name) returns the candidates for select(). It is asked only
+    when reuse is true and the snapshot is a fixed one.
     """
     result = {}
     for name in names:
         entry = describe(name, snapshot, container, object_of)
-        chosen = None if snapshot == "latest" else select(find(entry["artifact"]), repository_id)
+        chosen = select(find(entry["artifact"]), repository_id) if reuse and snapshot != "latest" else None
         entry["run"] = chosen["run_id"] if chosen else None
         result[name] = entry
     return result
@@ -280,7 +286,9 @@ def cmd_plan(args):
         print(f"Production: taking {name} from Staging run {staging_run}")
         missing = []
     else:
-        planned = plan(list(INPUTS), args.snapshot, args.container, repository_id, find)
+        planned = plan(list(INPUTS), args.snapshot, args.container, repository_id, find,
+                       reuse=args.environment == "Development"
+                       and os.environ["GITHUB_REF_NAME"] not in (STAGING_BRANCH, "release"))
         for name, entry in planned.items():
             source = f"reusing run {entry['run']}" if entry["run"] else "building"
             print(f"{name}: {entry['artifact']} ({source})")
