@@ -92,6 +92,54 @@ func (a *Authority) needsConfirmation(g Grant, c RequestClaims, now int64) bool 
 	return false
 }
 
+// browserChangesOwner reports whether g, a browser, asks to change the access
+// of an owner of another kind: revoking it, approving or registering over it
+// (which can lower its role), or releasing the device while one exists. Who
+// owns the device is decided where an owner can hold the decision. A phone's
+// yes is not enough: the phone that answers is not the owner removed, and
+// with the last phone gone a browser would need no yes for anything. A
+// browser still removes itself, other browsers and controllers that are no
+// owners, adds controllers, and releases a device that has no owner of
+// another kind.
+func (a *Authority) browserChangesOwner(g Grant, c RequestClaims, now int64) bool {
+	if g.Platform != platformOther {
+		return false
+	}
+	target := ""
+	switch c.Cmd {
+	case CmdReleaseOwnership:
+	case CmdRevokeController, CmdApproveController, CmdRegisterController:
+		// Read loosely: a request that does not parse is answered
+		// invalid_request where it is executed.
+		var m struct {
+			Ctl string          `json:"ctl"`
+			Sig json.RawMessage `json:"sig"`
+		}
+		if json.Unmarshal(c.Req, &m) != nil {
+			return false
+		}
+		target = m.Ctl
+		if c.Cmd == CmdRegisterController {
+			sig, err := ParsePublicJWK(m.Sig)
+			if err != nil {
+				return false
+			}
+			target = sig.Thumbprint()
+		}
+		if target == "" {
+			return false
+		}
+	default:
+		return false
+	}
+	for _, o := range a.store.Grants() {
+		if o.Role == RoleOwner && o.Active(now) && o.Platform != platformOther && (target == "" || o.Ctl == target) {
+			return true
+		}
+	}
+	return false
+}
+
 // leavesNoOwner is the last_owner rule (§5.5): whether owner gs[i] may not
 // stop being one. A browser owner does not count as the owner left behind by
 // any other kind, because it cannot answer its own confirmations.

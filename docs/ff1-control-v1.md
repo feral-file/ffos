@@ -815,6 +815,16 @@ that leaves `sshAccess`, `factoryReset`, `startWifiSetup`,
 own `ctl` excepted), `registerController`, `releaseOwnership` and
 `setLanControl`. A test pins the list.
 
+**What no yes allows.** A browser does not change the access of an owner of
+another kind (a phone, ff-cli): `revokeController`, `approveController` and
+`registerController` naming an active owner grant whose `platform` is not
+`other`, and `releaseOwnership` while such a grant exists, are
+`permission_denied` and no phone is asked. The phone that would answer is not
+the owner removed, and after the last phone a browser would need no yes for
+anything. A browser still removes itself and other browsers, removes and
+adds controllers that are no owners of another kind (with a yes), and
+releases a device all of whose owners are browsers.
+
 **The question.** The device answers `confirmation_required` with
 `res` `{"id","expiresAt"}` and does not run the command. The browser sends the
 **identical** command (same `cmd`, byte-identical `req`, new `ctr`) again,
