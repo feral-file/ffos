@@ -834,6 +834,12 @@ A browser still removes itself and other browsers, removes and adds
 controllers that are no owners (with a yes), and does all of the above on a
 device whose owners are all browsers.
 
+Accepted residuals: a grant's `platform` is what its request says, so a
+browser that is the only kind of owner can make an owner under any platform,
+and that grant is not a browser's afterwards. Beside ff-cli alone there is no
+phone to ask, and a browser's other sensitive commands (`sshAccess` among
+them) run as before this rule.
+
 **The question.** The device answers `confirmation_required` with
 `res` `{"id","expiresAt"}` and does not run the command. The browser sends the
 **identical** command (same `cmd`, byte-identical `req`, new `ctr`) again,
