@@ -207,6 +207,10 @@ router, storm gate and handlers as a plaintext one.
 authority itself; they never reach the router (see the spec §5.5 and §5.6.4
 for results and `command_failed` reasons). `revokeController` of the
 signer's own `ctl` is also accepted from a controller grant (self-revoke).
+`listConfirmations {}` and `answerConfirmation {id, allow}` are answered there
+too, for phone owners only: a sensitive command from an owner whose `platform`
+is `other` (a browser) is refused with `confirmation_required` until a phone
+allows it (spec §5.8).
 
 ### Plaintext policy (state-dependent, spec §7.2)
 
