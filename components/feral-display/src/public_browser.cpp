@@ -477,6 +477,15 @@ void PublicBrowser::message(const Json& m) {
       send("Log.enable", {}, child);
     }
   };
+  auto report_online = [&](const std::string& child) {
+    // The sandbox has only a loopback interface, so Chromium tells works that
+    // they are offline although the relay reaches the network. Correct
+    // navigator.onLine; it changes no traffic. Chromium ignores the call unless
+    // one value is set, and 1 ms is the smallest that counts.
+    if (offline_ || capture_ || bundled_ || decoration_) return;
+    send("Network.overrideNetworkState",
+         {{"offline", false}, {"latency", 1}, {"downloadThroughput", -1}, {"uploadThroughput", -1}}, child);
+  };
   if (method == "Page.javascriptDialogOpening") {
     send("Page.handleJavaScriptDialog", {{"accept", false}}, session);
   } else if (method == "Target.attachedToTarget") {
@@ -489,6 +498,7 @@ void PublicBrowser::message(const Json& m) {
            {{"source", plain_text_layout}, {"worldName", "ff-plain-text-layout"}}, child);
       enable_webgl(child);
       send("Network.enable", {}, child);
+      report_online(child);
       if (routed_document_) {
         send("Audits.enable", {}, child);
       }
@@ -543,6 +553,7 @@ void PublicBrowser::message(const Json& m) {
         enable_interception(child);
         send("Page.enable", {}, child);
         enable_webgl(child);
+        report_online(child);
         send("Target.setAutoAttach",
              {{"autoAttach", true}, {"waitForDebuggerOnStart", true}, {"flatten", true}}, child);
         if (!offline_ && !capture_ && !bundled_ && !decoration_) {

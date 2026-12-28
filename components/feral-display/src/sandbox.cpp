@@ -136,6 +136,11 @@ int launch_sandbox(int argc, char** argv) {
                      "--enable-unsafe-webgpu", "--use-angle=vulkan", "--disable-vulkan-surface",
                      "--enable-features=Vulkan,VulkanFromANGLE,DefaultANGLEVulkan,VaapiIgnoreDriverChecks",
                      "--user-data-dir=/profile", "--remote-debugging-pipe",
+                     // The pipe makes Chromium mark the page as driven by a test
+                     // (navigator.webdriver). An FF1 is a viewer, not a test, and
+                     // sites such as YouTube stop playing after 40 s for a
+                     // marked browser.
+                     "--disable-blink-features=AutomationControlled",
                      // A work a few pixels larger than the screen must not grow scrollbars.
                      "--hide-scrollbars"});
       // A work whose <video> frames WebGL could not read on this GPU decodes in
