@@ -150,7 +150,7 @@ func (h *hub) withMiddleware(route string, next http.HandlerFunc) http.HandlerFu
 				http.Error(w, "Cross-site requests are not allowed", http.StatusForbidden)
 				return
 			}
-		} else if isBrowserOriginated(r) && !(route == "cast" && isExtensionOrigin(r)) {
+		} else if isBrowserOriginated(r) && (route != "cast" || !isExtensionOrigin(r)) {
 			// A browser extension may reach /api/cast, for sealed envelopes
 			// only: handleCast refuses its plaintext (see isExtensionOrigin).
 			h.logger.Warn("Hub request rejected: browser origin",
