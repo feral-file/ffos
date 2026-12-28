@@ -55,6 +55,10 @@ const (
 	CodeRateLimited       = "rate_limited"
 	CodeCommandFailed     = "command_failed"
 	CodeInternalError     = "internal_error"
+	// CodeConfirmationRequired and CodeConfirmationDenied: a phone owner has
+	// not answered yet, or said no (§5.8).
+	CodeConfirmationRequired = "confirmation_required"
+	CodeConfirmationDenied   = "confirmation_denied"
 )
 
 // Ceremony limits (§5).
@@ -79,6 +83,8 @@ const (
 	approvalCodePrefix     = "ff1-approval-code/v1|"
 	// NotificationApprovalRequest is the §5.2 sealed notification type.
 	NotificationApprovalRequest = "controller_approval_request"
+	// NotificationConfirmationRequest is the §5.8 sealed notification type.
+	NotificationConfirmationRequest = "confirmation_request"
 )
 
 // State is the device control state (§7.2).
@@ -304,6 +310,7 @@ type Authority struct {
 	pending        map[string]*pendingRequest
 	denied         map[string]int64 // ctl -> until, owner-denied requests
 	lastNewPending int64
+	confirmations  map[string]*confirmation // browser ctl -> its question (§5.8)
 	seq            map[string]uint64
 	// ep is this daemon run's notification epoch (§9): seq restarts at 1
 	// each run, so controllers order by (ep, seq) and accept any new ep.
@@ -363,13 +370,14 @@ func New(cfg Config) (*Authority, error) {
 		cfg.Rand = rand.Reader
 	}
 	a := &Authority{
-		deviceID: cfg.DeviceID,
-		now:      cfg.Now,
-		rand:     cfg.Rand,
-		pending:  map[string]*pendingRequest{},
-		denied:   map[string]int64{},
-		openSem:  make(chan struct{}, maxConcurrentOpens),
-		seq:      map[string]uint64{},
+		deviceID:      cfg.DeviceID,
+		now:           cfg.Now,
+		rand:          cfg.Rand,
+		pending:       map[string]*pendingRequest{},
+		denied:        map[string]int64{},
+		confirmations: map[string]*confirmation{},
+		openSem:       make(chan struct{}, maxConcurrentOpens),
+		seq:           map[string]uint64{},
 	}
 	a.store = OpenStore(cfg.FS, cfg.Dir, cfg.DeviceID, a.randReader(), cfg.Now())
 	ep, err := a.randBytes(epLen)
@@ -463,9 +471,16 @@ const FeatureDP1CallGz = "dp1_call_gz"
 // `getPlaylistItems` (§9, §11, feral-file#3597 step 2).
 const FeaturePlayerStatusSummary = "player_status_summary"
 
+// FeatureConfirmations: a browser owner's sensitive commands wait for a phone
+// owner, who reads and answers them with listConfirmations and
+// answerConfirmation (§5.8).
+const FeatureConfirmations = "confirmations"
+
 // Features lists the optional request forms this build accepts, for the §11
 // status block. A fresh slice each call.
-func Features() []string { return []string{FeatureDP1CallGz, FeaturePlayerStatusSummary} }
+func Features() []string {
+	return []string{FeatureDP1CallGz, FeaturePlayerStatusSummary, FeatureConfirmations}
+}
 
 // DisplayFeatures is the subset of Features a display grant (§5.7) can use,
 // for its getDeviceStatus reply: dp1_call_gz only. A display grant receives
@@ -979,6 +994,15 @@ func (a *Authority) admitCmd(adm *Admission, c RequestClaims, g Grant, now int64
 	if !Permits(p, c.Cmd, c.Req) && !isSelfRevoke(c, g.Ctl) {
 		return a.refuse(adm, g.Ctl, window, CodePermissionDenied)
 	}
+	answers := c.Cmd == CmdListConfirmations || c.Cmd == CmdAnswerConfirmation
+	if answers && !isPhoneOwner(g, now) {
+		return a.refuse(adm, g.Ctl, window, CodePermissionDenied)
+	}
+	if a.needsConfirmation(g, c, now) {
+		if out, ok, err := a.confirm(adm, c, g, window, now); !ok {
+			return out, err
+		}
+	}
 	adm.Command, adm.Request, adm.Principal = c.Cmd, c.Req, p
 
 	switch c.Cmd {
@@ -986,6 +1010,8 @@ func (a *Authority) admitCmd(adm *Admission, c RequestClaims, g Grant, now int64
 		return a.controlCommand(adm, c, window, now)
 	case CmdSetLanControl:
 		return a.setLanControl(adm, c, window)
+	case CmdListConfirmations, CmdAnswerConfirmation:
+		return a.answerCommand(adm, c, g, window, now)
 	}
 	// Step 6: durable before the caller executes anything.
 	if err := a.store.Update(setWindow(g.Ctl, window)); err != nil {
@@ -1097,6 +1123,9 @@ func (a *Authority) controlCommand(adm *Admission, c RequestClaims, window Windo
 	// sequence instead of restarting below what it already saw (§9).
 	adm.RevokedCtls = append(adm.RevokedCtls, revoked...)
 	adm.RevokedCtls = append(adm.RevokedCtls, releasedDisplay...)
+	for _, ctl := range revoked {
+		delete(a.confirmations, ctl)
+	}
 	if out.activated != "" {
 		adm.ReactivatedCtls = append(adm.ReactivatedCtls, out.activated)
 	}
@@ -1192,12 +1221,7 @@ func demotesLastOwner(gs []Grant, ctl string, role Role, now int64) bool {
 	if i < 0 || !gs[i].Active(now) || gs[i].Role != RoleOwner || role == RoleOwner {
 		return false
 	}
-	for _, g := range gs {
-		if g.Role == RoleOwner && g.Active(now) && g.Ctl != ctl {
-			return false
-		}
-	}
-	return true
+	return leavesNoOwner(gs, i, now)
 }
 
 // activeOthers counts the active grants other than ctl's.
@@ -1388,16 +1412,8 @@ func (a *Authority) revoke(gs []Grant, display []DisplayGrant, req json.RawMessa
 		}
 		return gs, controlResult{failure: "not_found"}, "", "", ""
 	}
-	if gs[i].Role == RoleOwner {
-		owners := 0
-		for _, g := range gs {
-			if g.Role == RoleOwner && g.Active(now) {
-				owners++
-			}
-		}
-		if owners <= 1 {
-			return gs, controlResult{failure: "last_owner"}, "", "", ""
-		}
+	if gs[i].Role == RoleOwner && leavesNoOwner(gs, i, now) {
+		return gs, controlResult{failure: "last_owner"}, "", "", ""
 	}
 	gs[i].RevokedAt = now
 	return gs, controlResult{res: struct{}{}}, "", ctl, ""

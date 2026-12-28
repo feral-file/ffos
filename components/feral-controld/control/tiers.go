@@ -81,6 +81,9 @@ var commandTiers = map[string]Tier{
 	CmdReleaseOwnership:   TierOwner,
 	CmdSetLanControl:      TierOwner,
 	CmdCaptureScreenshot:  TierOwner,
+	// Phone owners only; admitCmd checks the platform (§5.8).
+	CmdListConfirmations:  TierOwner,
+	CmdAnswerConfirmation: TierOwner,
 	// A player CastCommand name that reaches the player through the
 	// router's player fallthrough: disconnect tears down the player's command session.
 	"disconnect": TierOwner,
