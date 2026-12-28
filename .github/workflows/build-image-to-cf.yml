@@ -396,7 +396,12 @@ jobs:
           no_check_bucket = true
           EOF
 
+      # Only staging and release images are signed. The gate against a branch
+      # with its own copy of this file is outside it: the AWS role trusts only
+      # the Staging and Production environments, which accept only those two
+      # branches.
       - name: Configure AWS credentials (OIDC for KMS)
+        if: ${{ github.ref == 'refs/heads/staging' || github.ref == 'refs/heads/release' }}
         uses: aws-actions/configure-aws-credentials@v4
         with:
           role-to-assume: ${{ secrets.AWS_KMS_FF1_RELEASE_SIGNER_ROLE_ARN }}
@@ -468,6 +473,8 @@ jobs:
           exit 1
 
       - name: Build, sign and upload ISO Image
+        env:
+          SIGN_IMAGE: ${{ github.ref == 'refs/heads/staging' || github.ref == 'refs/heads/release' }}
         run: |
           cd /build
           mkarchiso -v -w /build/work -o /build/out /build/archiso-ff1
@@ -538,24 +545,26 @@ jobs:
             cd /build/out
             sha256sum "$NEW_NAME" | tee "$NEW_NAME.sha256"
 
-            openssl dgst -sha256 -binary "$NEW_NAME" > iso.sha256
+            if [ "$SIGN_IMAGE" = true ]; then
+              openssl dgst -sha256 -binary "$NEW_NAME" > iso.sha256
 
-            SIGNATURE_B64=$(aws kms sign \
-              --key-id "${{ secrets.AWS_KMS_FF1_RELEASE_SIGNING_KEY_ID }}" \
-              --message fileb://iso.sha256 \
-              --message-type DIGEST \
-              --signing-algorithm RSASSA_PKCS1_V1_5_SHA_256 \
-              --output text \
-              --query Signature) || {
-                echo "Error: AWS KMS signing failed"
+              SIGNATURE_B64=$(aws kms sign \
+                --key-id "${{ secrets.AWS_KMS_FF1_RELEASE_SIGNING_KEY_ID }}" \
+                --message fileb://iso.sha256 \
+                --message-type DIGEST \
+                --signing-algorithm RSASSA_PKCS1_V1_5_SHA_256 \
+                --output text \
+                --query Signature) || {
+                  echo "Error: AWS KMS signing failed"
+                  exit 1
+                }
+              if [ -z "$SIGNATURE_B64" ]; then
+                echo "Error: Empty signature output from AWS KMS"
                 exit 1
-              }
-            if [ -z "$SIGNATURE_B64" ]; then
-              echo "Error: Empty signature output from AWS KMS"
-              exit 1
+              fi
+              echo "$SIGNATURE_B64" | base64 --decode > "$NEW_NAME.sig"
+              echo "Signature written to $NEW_NAME.sig"
             fi
-            echo "$SIGNATURE_B64" | base64 --decode > "$NEW_NAME.sig"
-            echo "Signature written to $NEW_NAME.sig"
 
             rclone copyto "$NEW_NAME" \
               "r2:${{vars.CLOUDFLARE_R2_BUCKET_NAME}}/${{ github.ref_name }}/$NEW_NAME" \
@@ -567,10 +576,12 @@ jobs:
             rclone copyto "$NEW_NAME.sha256" "r2:${{vars.CLOUDFLARE_R2_BUCKET_NAME}}/${{ github.ref_name }}/$NEW_NAME.sha256"
             echo "Image successfully uploaded to R2: ${NEW_NAME}"
 
-            rclone copyto "$NEW_NAME.sig" \
-              "r2:${{vars.CLOUDFLARE_R2_BUCKET_NAME}}/${{ github.ref_name }}/$NEW_NAME.sig" \
-              --verbose
-            echo "Image signature successfully uploaded to R2: ${NEW_NAME}.sig"
+            if [ "$SIGN_IMAGE" = true ]; then
+              rclone copyto "$NEW_NAME.sig" \
+                "r2:${{vars.CLOUDFLARE_R2_BUCKET_NAME}}/${{ github.ref_name }}/$NEW_NAME.sig" \
+                --verbose
+              echo "Image signature successfully uploaded to R2: ${NEW_NAME}.sig"
+            fi
           else
             echo "Error: ISO file not found"
             exit 1

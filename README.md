@@ -32,9 +32,9 @@ Boot-time display and console behaviour (no console on the panel, plymouth, deve
 
 1. **Packages.** It calls `build-packages.yaml` for the five packages an image installs next to the Arch ones: `feral-controld`, `feral-sys-monitord`, `feral-watchdog`, `feral-display` and `amdgpu-vcn-h264-cap`. Each is a GitHub artifact named `pkg-<name>-<input hash>`. The hash covers the package's sources, its recipe, the packaging workflow, the pacman snapshot and the build container (`scripts/package-set.py`). A run reuses an artifact of the same name made by a `push` or `workflow_dispatch` run of this repository, on any branch, and builds what is missing. A build on the `latest` snapshot is never reused. The package version is `0.<hash>`; `amdgpu-vcn-h264-cap` keeps the kernel version its PKGBUILD pins.
 2. **Image.** The job copies `archiso-ff1/` and `users/feralfile/`, writes the configuration files from the environment's secrets, offers the five packages to `mkarchiso` through a local `file://` repository, and builds the ISO. `scripts/verify-native-iso.sh` checks that the ISO holds exactly the selected package versions.
-3. **Publish.** The ISO is signed with AWS KMS and uploaded to R2 with its `.sha256` and `.sig`, and `scripts/publish-version-info.sh` updates the branch's `version-info.json`.
+3. **Publish.** The ISO is uploaded to R2 with its `.sha256`. An image built on `staging` or `release` is signed with AWS KMS and gets a `.sig`; any other image is unsigned, and only a device already running a development image can take it as an update (USB install works on any device). Then `scripts/publish-version-info.sh` updates the branch's `version-info.json`.
 
-The packages are not signed and not uploaded to R2, and there is no package database: a package reaches a device only inside an image, and the image is what is signed. The image's `pacman.conf` lists the Arch repositories only.
+The packages are not signed and not uploaded to R2, and there is no package database: a package reaches a device only inside an image, and a staging or release image is signed as a whole. The image's `pacman.conf` lists the Arch repositories only.
 
 The recipes live in `packages/`: `packages/go-service/build.sh` for the three Go services, `packages/feral-display/` and `packages/amdgpu-vcn-h264-cap/`. Keep build flags and PKGBUILD fields there, not in workflow YAML, so that they are hashed.
 
@@ -52,7 +52,7 @@ for Claude Code, Codex, Cursor, Gemini CLI, and OpenCode; the rule itself is in
 ### Secrets
 
 - `CLOUDFLARE_ACCOUNT_ID`, `CLOUDFLARE_ACCESS_KEY_ID`, `CLOUDFLARE_SECRET_ACCESS_KEY`: R2 access.
-- `AWS_KMS_FF1_RELEASE_SIGNER_ROLE_ARN`, `AWS_KMS_FF1_RELEASE_SIGNING_KEY_ID`: ISO signing.
+- `AWS_KMS_FF1_RELEASE_SIGNER_ROLE_ARN`, `AWS_KMS_FF1_RELEASE_SIGNING_KEY_ID`: ISO signing, secrets of the `Staging` and `Production` environments only.
 - `FERAL_CONTROLD_CONFIG_JSON`, `FERAL_FF1_CONFIG_JSON`, `FERAL_SYS_MONITORD_CONFIG_JSON`, `FERAL_WATCHDOG_CONFIG_JSON`: per-environment configuration written into the image.
 - `ARCH_CACHE_TOKEN`: the private cache of pinned Arch snapshots.
 
@@ -75,7 +75,7 @@ one minute maximum duration rather than accepting image-time overrides.
 {branch}/
 ├── FF1-{branch}-{version}.iso
 ├── FF1-{branch}-{version}.iso.sha256
-├── FF1-{branch}-{version}.iso.sig
+├── FF1-{branch}-{version}.iso.sig   (staging and release only)
 └── version-info.json
 ```
 
