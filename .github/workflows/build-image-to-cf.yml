@@ -396,10 +396,7 @@ jobs:
           no_check_bucket = true
           EOF
 
-      # Only staging and release images are signed. The gate against a branch
-      # with its own copy of this file is outside it: the AWS role trusts only
-      # the Staging and Production environments, which accept only those two
-      # branches.
+      # Only staging and release images are signed.
       - name: Configure AWS credentials (OIDC for KMS)
         if: ${{ github.ref == 'refs/heads/staging' || github.ref == 'refs/heads/release' }}
         uses: aws-actions/configure-aws-credentials@v4
