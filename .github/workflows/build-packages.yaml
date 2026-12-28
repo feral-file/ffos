@@ -5,7 +5,8 @@ name: 🔒 Build packages
 #
 # Each package is uploaded as a GitHub artifact named pkg-<name>-<hash>, where
 # the hash covers everything that decides its bytes (scripts/package-set.py).
-# A run looks that name up first and builds only what is missing. Nothing here
+# A Development run looks that name up first and builds only what is missing;
+# a Staging run builds all five. Nothing here
 # is signed or uploaded to R2: a package reaches a device only inside an
 # image, and the image is what gets signed.
 #
@@ -29,7 +30,7 @@ on:
         required: true
         type: string
       environment:
-        description: 'Development and Staging build or reuse; Production takes the Staging image set'
+        description: 'Development builds or reuses; Staging builds; Production takes the Staging image set'
         required: true
         type: string
       version:

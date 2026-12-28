@@ -77,6 +77,10 @@ recorded, so both must come from the same source tree.
   - A playlist with a work at an address the FF1 cannot play (another scheme,
     or a malformed one) plays the other works and passes that one over, instead
     of showing nothing. It is refused only when no work in it can be played.
+  - A browser with full control asks the owner's phone before it resets the
+    FF1, opens SSH, changes its Wi-Fi or changes who has access
+    (`docs/ff1-control-v1.md` §5.8). The phone needs an app version that shows
+    the question.
 - **Contents, underneath.** `feralfile` is no longer in group `input`: cage gets
   its devices from seatd, and nothing else may open the keyboard (#303). The
   device calls neither loopback nor the LAN for a
@@ -118,6 +122,8 @@ recorded, so both must come from the same source tree.
     `/sys/module/ttm/parameters/pages_limit` reads 1073741824 after a cold boot;
   - a cast by `playlistUrl`, a dynamicQuery playlist, and the default playlist
     after a reboot;
+  - a browser paired as owner beside a phone: Factory reset waits, **Don't
+    allow** stops it, and **Allow** runs it once;
   - on the `cef-158.0.7-p1` SDK: a web work that loads media through blob URLs,
     live HTML/JS and WebGL works, 4K30 H.264 on the hardware decoder and the
     4096×4096 fallback. `/usr/share/feral-display/dependencies.json` must name

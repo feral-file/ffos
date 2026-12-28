@@ -307,14 +307,14 @@ func TestIPFSPriorityFollowsAReplacedList(t *testing.T) {
 	}
 	first := list("a", "b", "c", "d", "e", "f")
 	m.Ensure(t.Context(), first, 0)
-	m.Prioritize(first, 0, "")
+	// Selected before it has a slot, a would take the kept one: four reads.
 	require.Eventually(t, func() bool { return len(reader.fetched()) == 3 }, 5*time.Second, 5*time.Millisecond)
+	m.Prioritize(first, 0, "")
 	assert.ElementsMatch(t, []string{"a", "b", "c"}, reader.fetched())
 
 	second := list("f", "b", "c", "e", "d", "a")
 	m.Ensure(t.Context(), second, 0)
 	m.Prioritize(second, 0, "")
-	reader.gate <- struct{}{}
 	require.Eventually(t, func() bool { return len(reader.fetched()) == 4 }, 5*time.Second, 5*time.Millisecond)
 	assert.Equal(t, "f", reader.fetched()[3], "the work now first goes next")
 	close(reader.gate)
@@ -335,8 +335,9 @@ func TestIPFSRefusedCastKeepsTheListOnScreen(t *testing.T) {
 		m := newTestMaterializer(t, store, nil, offlinecache.DeviceLocalMaterializerConfig{IPFS: reader, StagingDir: t.TempDir()})
 		shown := list("a", "b", "c", "d", "e", "f")
 		m.Ensure(t.Context(), shown, 0)
-		m.Prioritize(shown, 0, "")
+		// Selected before it has a slot, a would take the kept one: four reads.
 		require.Eventually(t, func() bool { return len(reader.fetched()) == 3 }, 5*time.Second, 5*time.Millisecond)
+		m.Prioritize(shown, 0, "")
 		cast := []dp1playlist.PlaylistItem{{Source: "https://example.org/dead.png"}}
 		if taken {
 			cast = list("new")

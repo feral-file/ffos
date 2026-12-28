@@ -3,7 +3,7 @@
 set -euo pipefail
 
 WORKDIR="${HOME}/vmagent"
-HTTP_HOST="${HTTP_HOST:-0.0.0.0}"   # 0.0.0.0 so you can open UI from your laptop
+HTTP_HOST="${HTTP_HOST:-127.0.0.1}"   # loopback by default; set HTTP_HOST=0.0.0.0 to open the UI from another machine
 HTTP_PORT="${HTTP_PORT:-9431}"
 REMOTE_URL="${REMOTE_URL:-https://ingest-metrics.feralfile.com/api/v1/write}"
 # If set, will add Authorization: Bearer <token>
