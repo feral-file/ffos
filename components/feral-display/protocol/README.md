@@ -572,7 +572,9 @@ browser holds its cache directory until the worker retires.
 The production player advertises `artworkPermissions.v1`. Controld can call
 `artworkPermissions.set` with a partial object such as `{"autoplay":true}`.
 The historical offscreen CEF diagnostic cannot enforce these grants and rejects these methods. Unspecified fields keep their saved values. Playlists and artwork cannot set
-these grants. No external controller command is wired to this API.
+these grants. Controld's owner-only `getArtworkPermissions` and
+`setArtworkPermissions` commands reach only the `gamepad` grant; no external
+command reaches the others.
 
 | Field | Default | Effect |
 | --- | --- | --- |
@@ -583,6 +585,15 @@ these grants. No external controller command is wired to this API.
 | geolocation | false | Controls browser permission to request a position. |
 | camera, microphone | false | Controls browser capture permission. A grant still requires an available capture device inside the sandbox. |
 | notifications | false | Controls browser notification permission. Delivery depends on platform support. |
+| gamepad | false | Web works read connected gamepads through the Gamepad API, and see pads that connect, sleep or wake while they run without reloading. The snapshot always reports it; the file names it only when it is `true`, because players before this grant discard a file with a field they do not know. Nintendo Switch Pro controllers and Joy-Cons do not appear: Chromium reads them through hidraw, which the sandbox does not have. |
+
+With `gamepad` on, the browser sandbox sees `/dev/input`, `/sys/class/input` and
+udev's records, and a relay outside it repeats udev's gamepad events into its
+network namespace (`gamepad_events.hpp`). Names and records of other input
+devices are visible there, but not what they report: on an FF1 the player's user
+can open gamepad nodes only (`71-ff1-gamepad.rules`, checked by
+`scripts/verify.sh`). Do not turn it on where that user can open keyboards.
+Off means none of these mounts and no relay.
 
 This follows Firefox's autoplay and device-permission categories and Chromium's
 permission descriptors. On FF1 the decision applies across artworks. The browser

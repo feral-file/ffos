@@ -173,6 +173,8 @@ PublicBrowser::PublicBrowser(Playback& p, Presentation& ui, Occurrence o,
                     const_cast<char*>(permissions.at("autoplay") == true ? "auto" : "gesture"),
                     cache_key.data(), cache_bytes.data(), cache_days.data(), const_cast<char*>((capture_ ? capture_->root : bundle_root_).c_str()),
                     const_cast<char*>(software_video_ ? "software-video" : "hardware-video"),
+                    // Our own renderers and decorations read no gamepad.
+                    const_cast<char*>(permissions.at("gamepad") == true && !bundled_ ? "gamepad" : "no-gamepad"),
                     nullptr};
     int rc = posix_spawn(&pid_, launcher.c_str(), &actions, &attr, args, environ);
     posix_spawnattr_destroy(&attr);
