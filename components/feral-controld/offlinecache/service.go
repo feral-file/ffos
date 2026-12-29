@@ -660,10 +660,6 @@ type captureJob struct {
 	// second network round trip) or risking a different answer the
 	// second time around — see captureForClass's doc.
 	class MediaClass
-	// preempted marks a classUnsettled job that was queued when the owner took
-	// the screen back from a live batch. If it settles to software it fails
-	// like the rest of that batch did.
-	preempted bool
 	// queuedNotified is closed by enqueue once this job's
 	// state:"queued" notification has actually been emitted, and
 	// process() waits on it before emitting state:"downloading".
@@ -730,16 +726,6 @@ func (q *jobQueue) pushAheadOfUnsettled(j captureJob) {
 	select {
 	case q.wake <- struct{}{}:
 	default:
-	}
-}
-
-func (q *jobQueue) preemptUnsettled() {
-	q.mu.Lock()
-	defer q.mu.Unlock()
-	for i := range q.items {
-		if q.items[i].class == classUnsettled {
-			q.items[i].preempted = true
-		}
 	}
 }
 
@@ -861,10 +847,15 @@ type service struct {
 	// DownloadItem(A) promote A to a manual Keep even if B is also queued.
 	// automaticRunningKey/Intent/Cancel track only the single currently-executing
 	// automatic capture so playlist switches can cancel it.
-	automaticIntents       map[string]*atomic.Bool // guarded by mu
-	automaticRunningKey    string                  // guarded by mu
-	automaticRunningIntent *atomic.Bool            // guarded by mu
-	automaticCancel        context.CancelFunc      // guarded by mu; only cancels speculative work
+	automaticIntents map[string]*atomic.Bool // guarded by mu
+	// preemptedUnsettled holds the source keys of the classUnsettled jobs that
+	// were queued when the owner took the screen back from a live batch. One
+	// that settles to software fails like the rest of that batch did, unless
+	// the owner has asked for it again since.
+	preemptedUnsettled     sync.Map
+	automaticRunningKey    string             // guarded by mu
+	automaticRunningIntent *atomic.Bool       // guarded by mu
+	automaticCancel        context.CancelFunc // guarded by mu; only cancels speculative work
 	store                  Store
 	classifier             Classifier
 	capturer               Capturer
@@ -1933,7 +1924,9 @@ func (s *service) classifyForCommand(ctx context.Context, source string) (MediaC
 // settleClass classifies a dequeued classUnsettled job. It reports false when
 // there is nothing to process now: the item failed, or it is software and
 // went back to the queue, because software has its own admission limits and
-// its own live-player batch.
+// its own live-player batch. It goes to the tail, behind the sources still to
+// be classified, so that slow web works take the screen together, not one by
+// one.
 func (s *service) settleClass(ctx context.Context, j captureJob) (captureJob, bool) {
 	classifyCtx, cancel := context.WithTimeout(ctx, classifyQueuedTimeout)
 	defer cancel()
@@ -1945,8 +1938,10 @@ func (s *service) settleClass(ctx context.Context, j captureJob) (captureJob, bo
 	case err != nil:
 	case class == ClassStreaming:
 		err = ErrUnsupportedMediaClass
-	case class == ClassSoftware && j.preempted:
-		err = ErrLiveCapturePreempted
+	case class == ClassSoftware:
+		if _, preempted := s.preemptedUnsettled.LoadAndDelete(j.sourceKey); preempted {
+			err = ErrLiveCapturePreempted
+		}
 	}
 	if err != nil {
 		s.logger.Warn("offline cache: classify failed for a queued item",
@@ -2545,6 +2540,9 @@ func (s *service) enqueueCaptureWithObserved(item dp1playlist.PlaylistItem, epoc
 		return enqueueClearWon, ErrServiceNotStarted
 	}
 	key := SourceKey(item.Source)
+	if !automatic {
+		s.preemptedUnsettled.Delete(key)
+	}
 	s.mu.RLock()
 	st, tracked := s.state[key]
 	if !automatic && (st == StateQueued || st == StateDownloading) {
@@ -2997,9 +2995,11 @@ func (s *service) pendingLiveSoftwareCount() int {
 
 func (s *service) abortQueuedLiveSoftware(ctx context.Context, reason error) {
 	s.mu.Lock()
-	s.queue.preemptUnsettled()
 	var keys map[string]bool
 	s.queue.forEach(func(j captureJob) bool {
+		if j.class == classUnsettled {
+			s.preemptedUnsettled.Store(j.sourceKey, struct{}{})
+		}
 		if isLiveSoftwareJob(j) {
 			if keys == nil {
 				keys = make(map[string]bool)

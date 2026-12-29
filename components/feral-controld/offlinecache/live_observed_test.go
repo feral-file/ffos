@@ -727,16 +727,22 @@ func TestLiveSoftwareObserver_PromotesExistingFallbackAndCyclesUncachedBatch(t *
 }
 
 // slowOnceClassifier answers software, but lets the first question about slow
-// run out of time.
+// run out of time. If hold is set, the second one waits for it.
 type slowOnceClassifier struct {
 	slow  string
-	asked atomic.Bool
+	hold  chan struct{}
+	asked atomic.Int32
 }
 
 func (c *slowOnceClassifier) Classify(ctx context.Context, url string) (offlinecache.MediaClass, error) {
-	if strings.HasSuffix(url, c.slow) && !c.asked.Swap(true) {
-		<-ctx.Done()
-		return offlinecache.ClassUnknown, ctx.Err()
+	if strings.HasSuffix(url, c.slow) {
+		switch asked := c.asked.Add(1); {
+		case asked == 1:
+			<-ctx.Done()
+			return offlinecache.ClassUnknown, ctx.Err()
+		case asked == 2 && c.hold != nil:
+			<-c.hold
+		}
 	}
 	return offlinecache.ClassSoftware, nil
 }
@@ -807,6 +813,62 @@ func TestLiveSoftwareObserver_PreemptionAbortsRemainingQueuedSoftwareJobs(t *tes
 	stub.mu.Lock()
 	assert.Len(t, stub.calls, 1, "preempted batch must not invoke liveObserver for remaining queued software jobs")
 	stub.mu.Unlock()
+}
+
+// Asking again for a slow web work after the preemption is a new request, even
+// while the worker still holds the job the preemption marked.
+func TestLiveSoftwareObserver_RetryAfterPreemptionCapturesSlowSource(t *testing.T) {
+	store := offlinecache.NewStore(t.TempDir(), wrapper.NewOS(), wrapper.NewJSON(), zap.NewNop())
+	httpClient := wrapper.NewHTTPClient()
+	capturer := offlinecache.NewCapturer(
+		nil, nil, httpClient, httpClient, publicResolver{}, store,
+		wrapper.NewJSON(), wrapper.NewIO(), wrapper.NewClock(), 0, zap.NewNop(),
+	)
+	hold := make(chan struct{})
+	svc := offlinecache.NewService(
+		store, &slowOnceClassifier{slow: "/slow.html", hold: hold}, capturer, nil, wrapper.NewJSON(), 0, 0, nil,
+		offlinecache.AdmissionOptions{}, zap.NewNop(),
+	)
+	first := "https://example.com/first.html"
+	slow := "https://example.com/slow.html"
+	started := make(chan struct{})
+	release := make(chan struct{})
+	captured := make(chan struct{})
+	svc.(interface {
+		SetLiveSoftwareObserver(offlinecache.LiveSoftwareObserver)
+	}).SetLiveSoftwareObserver(&stubLiveSoftwareObserver{
+		handler: func(_ context.Context, item dp1playlist.PlaylistItem, _, _ int) (string, []offlinecache.ObservedResource, error) {
+			if item.Source == slow {
+				close(captured)
+				return "", nil, context.Canceled
+			}
+			close(started)
+			<-release
+			return "", nil, offlinecache.ErrLiveCapturePreempted
+		},
+	})
+	svc.(interface{ SetDisallowHeadless(bool) }).SetDisallowHeadless(true)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	require.NoError(t, svc.Start(ctx))
+	defer svc.Stop()
+
+	require.NoError(t, svc.DownloadItem(ctx, dp1playlist.PlaylistItem{Source: first}))
+	<-started
+	require.NoError(t, svc.DownloadItem(shortCommand(t), dp1playlist.PlaylistItem{Source: slow}))
+	close(release)
+	require.Eventually(t, func() bool {
+		st, err := svc.Status(offlinecache.StatusRequest{Sources: []string{slow}})
+		return err == nil && len(st.Items) == 1 && st.Items[0].State == offlinecache.StateDownloading
+	}, 5*time.Second, 5*time.Millisecond)
+
+	require.NoError(t, svc.DownloadItem(ctx, dp1playlist.PlaylistItem{Source: slow}))
+	close(hold)
+	select {
+	case <-captured:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the slow source was not captured after the owner asked for it again")
+	}
 }
 
 func TestLiveSoftwareObserver_FencesSubsequentItemsWhenPreemptedDuringHTTPDownload(t *testing.T) {

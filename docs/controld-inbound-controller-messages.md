@@ -2835,7 +2835,8 @@ Error cases: `invalid_request` (missing `source`), `not_found` (the device
 has no cached record, queued download, or other tracked state for `source`
 — nothing to clear), `busy` (retryable — `source` is the one item currently
 mid-capture; retry once its in-flight download finishes, typically within a
-few seconds up to the configured capture window), `offline_cache_error`.
+few seconds up to the configured capture window, or up to 35s more for a
+source that is slow to answer), `offline_cache_error`.
 
 ### clearPlaylistCache
 
