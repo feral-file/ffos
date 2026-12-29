@@ -126,12 +126,17 @@ public:
                              LIBINPUT_BUTTON_STATE_PRESSED},
                 {"clicks", 1}});
       } else if (type == LIBINPUT_EVENT_POINTER_SCROLL_WHEEL ||
-                 type == LIBINPUT_EVENT_POINTER_SCROLL_FINGER) {
+                 type == LIBINPUT_EVENT_POINTER_SCROLL_FINGER ||
+                 type == LIBINPUT_EVENT_POINTER_SCROLL_CONTINUOUS) {
         auto p = libinput_event_get_pointer_event(event);
-        auto axis = [p](libinput_pointer_axis axis) {
-          return libinput_event_pointer_has_axis(p, axis)
-                     ? libinput_event_pointer_get_scroll_value(p, axis)
-                     : 0.;
+        auto axis = [p, type](libinput_pointer_axis direction) {
+          if (!libinput_event_pointer_has_axis(p, direction))
+            return 0.0;
+          if (type == LIBINPUT_EVENT_POINTER_SCROLL_WHEEL)
+            return wheel_delta(
+                libinput_event_pointer_get_scroll_value_v120(p, direction));
+          return finger_delta(
+              libinput_event_pointer_get_scroll_value(p, direction));
         };
         emit({{"kind", "wheel"},
               {"dx", axis(LIBINPUT_POINTER_AXIS_SCROLL_HORIZONTAL)},

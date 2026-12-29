@@ -6,6 +6,9 @@ namespace {
 void check(bool condition,const char* message){if(!condition)throw std::runtime_error(message);}
 }
 int main(){
+  static_assert(ff::wheel_delta(120) == -40);
+  static_assert(ff::wheel_delta(-30) == 10);
+  static_assert(ff::finger_delta(0.5) == -0.5);
   try {
     auto raw=ff::browser_key({{"usage",4},{"down",true},{"shift",true}});
     check(raw["type"]=="rawKeyDown"&&raw["code"]=="KeyA"&&raw["key"]=="A"&&!raw.contains("text"),"Physical keys must not synthesize a duplicate phone character");

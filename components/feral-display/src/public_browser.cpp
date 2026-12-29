@@ -1485,7 +1485,8 @@ void PublicBrowser::input(const Json& p) {
   } else if (kind == "wheel")
     // Chromium converts Wayland axis units to 12 CSS pixels. The protocol
     // retains CSS-pixel deltas, matching the previous phone input adapter.
-    ff_browser_view_wheel(view_, -p.value("dx", 0) / 12.0, -p.value("dy", 0) / 12.0);
+    ff_browser_view_wheel(view_, -p.value("dx", 0.0) / 12.0,
+                          -p.value("dy", 0.0) / 12.0);
   else if (kind == "key" && !session_.empty()) {
     // Wayland key presses synthesize printable text. The player protocol keeps
     // raw physical keys separate, matching the phone's raw+text sequence.
