@@ -74,7 +74,7 @@ The default is native 60 Hz. `FF_FIXED_MHZ` selects a supported progressive
 mode by pixel clock and totals within 5 mHz, including fractional rates.
 It takes precedence over `FF_VRR=1`. Variable refresh requires the driver
 capability, CRTC property, valid range and suitable source cadence. Set
-`FF_VRR_RANGE` to a driver-reported narrower range where available.
+`FF_VRR_RANGE` to the active link range reported by the driver. Without this value the output stays fixed.
 For example, `40-60` intersects the EDID range with those limits. A generic
 EDID range alone never enables VRR. Confirm variable intervals with
 hardware timestamps. The owner returns to fixed refresh on idle and

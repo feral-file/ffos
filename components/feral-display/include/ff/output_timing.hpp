@@ -1,6 +1,8 @@
 #pragma once
 #include <algorithm>
+#include <charconv>
 #include <chrono>
+#include <string_view>
 #include <cstdint>
 namespace ff {
 inline int64_t mono_ns() {
@@ -36,6 +38,23 @@ struct Range {
   int low = 0, high = 0;
   bool active = false;
   int64_t span = 0, good = 0, last = 0;
+  // EDID vertical limits alone are insufficient. Intersect them with
+  // the active link limits reported by the driver to the launcher.
+  bool restrict_link(std::string_view link, int64_t mhz) {
+    int lo = 0, hi = 0;
+    if (link.empty() || low <= 0 || high <= low)
+      return false;
+    const auto end = link.data() + link.size();
+    const auto first = std::from_chars(link.data(), end, lo);
+    if (first.ec != std::errc{} || first.ptr == end || *first.ptr != '-')
+      return false;
+    const auto last = std::from_chars(first.ptr + 1, end, hi);
+    if (last.ec != std::errc{} || last.ptr != end || lo <= 0 || hi <= lo)
+      return false;
+    low = std::max(low, lo);
+    high = std::min(high, hi);
+    return low < high && mhz > low * 1000LL && mhz <= high * 1000LL + 5;
+  }
   void reset() {
     active = false;
     span = good = last = 0;

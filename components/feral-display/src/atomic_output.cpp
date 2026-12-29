@@ -95,18 +95,8 @@ struct AtomicOutput::State {
     }
     if (edid)
       drmModeFreePropertyBlob(edid);
-    // Optional tighter link-specific range from the seat launcher.
-    if (auto link = getenv("FF_VRR_RANGE")) {
-      int lo = 0, hi = 0;
-      if (sscanf(link, "%d-%d", &lo, &hi) == 2) {
-        range.low = std::max(lo, range.low);
-        range.high = std::min(hi, range.high);
-      } else
-        range.low = 0;
-    }
-    allow_vrr = capable && range.low > 0 && range.low < range.high &&
-                raster.mhz() > range.low * 1000 &&
-                raster.mhz() <= range.high * 1000 + 5 &&
+    const char *link = getenv("FF_VRR_RANGE");
+    allow_vrr = capable && link && range.restrict_link(link, raster.mhz()) &&
                 !getenv("FF_FIXED_MHZ") && getenv("FF_VRR") &&
                 !strcmp(getenv("FF_VRR"), "1");
     fprintf(stderr, "sink capable=%lu range=%d-%d original=%d allow=%d\n",

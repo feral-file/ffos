@@ -561,8 +561,7 @@ struct ff_use {
   struct ff_point order;
   struct ff_browser_view *view;
   struct wlr_buffer *buffer;
-  struct wlr_drm_syncobj_timeline *wait, *signal;
-  uint64_t point;
+  struct wlr_drm_syncobj_timeline *wait;
   int acquire;
 };
 void *ff_browser_view_lock_frame(struct ff_browser_view *v) {
@@ -575,8 +574,9 @@ void *ff_browser_view_lock_frame(struct ff_browser_view *v) {
   if (v->frame_state.wait_timeline)
     u->wait = wlr_drm_syncobj_timeline_ref(v->frame_state.wait_timeline);
   if (v->frame_state.signal_timeline) {
-    u->signal = wlr_drm_syncobj_timeline_ref(v->frame_state.signal_timeline);
-    u->point = v->frame_state.signal_point;
+    u->order.timeline =
+        wlr_drm_syncobj_timeline_ref(v->frame_state.signal_timeline);
+    u->order.value = v->frame_state.signal_point;
     ff_append(&v->releases, &u->order);
   }
   if (getenv("FF_KMS_CARD")) {
@@ -594,15 +594,21 @@ void ff_browser_frame_unlock(void *data) {
     close(u->acquire);
   wlr_drm_syncobj_timeline_unref(u->wait);
   u->order.retired = true;
-  if (!u->signal)
+  if (!u->order.timeline)
     free(u);
   struct ff_point *point;
   while ((point = ff_pop_retired(&v->releases))) {
     u = wl_container_of(point, u, order);
-    if (!wlr_drm_syncobj_timeline_signal(u->signal, u->point))
+    if (!wlr_drm_syncobj_timeline_signal(point->timeline, point->value))
       abort();
-    wlr_drm_syncobj_timeline_unref(u->signal);
-
+    wlr_drm_syncobj_timeline_unref(point->timeline);
+    free(u);
+  }
+  // A static front must not consume every admission credit when later
+  // commits are repeatedly invalidated before submission.
+  while ((point = ff_take_covered(&v->releases))) {
+    u = wl_container_of(point, u, order);
+    wlr_drm_syncobj_timeline_unref(point->timeline);
     free(u);
   }
   ff_browser_flush(v->server);

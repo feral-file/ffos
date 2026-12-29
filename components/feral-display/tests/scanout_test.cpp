@@ -41,6 +41,14 @@ static void scanout_lease() {
 }
 
 static void cadence() {
+  ff::Range panel{30, 75};
+  assert(!panel.restrict_link("", 60000));
+  assert(!panel.restrict_link("0-0", 60000));
+  assert(!panel.restrict_link("40-60x", 60000));
+  assert(!panel.restrict_link("40-60", 30000));
+  assert(panel.restrict_link("40-60", 59940));
+  assert(panel.low == 40 && panel.high == 60);
+  assert(!panel.restrict_link("40-60", 120000));
   ff::Raster native{4400 * 2250, 594000};
   assert(native.mhz() == 60000 && native.edge(0, 41666667) == 50000000);
   for (auto rate : {23976, 29970, 30000, 59940, 60000, 120000}) {
@@ -161,6 +169,25 @@ static void reservations() {
   r.input_until = 90 * tick;
   assert(r.replace(true, true, 80 * tick, 80 * tick, tick));
 }
+static void repeated_discard() {
+  ff_order q{};
+  ff_point front{}, discarded[100]{}, replacement{};
+  ff_append(&q, &front);
+  for (unsigned i = 0; i < 100; ++i) {
+    discarded[i].value = i + 1;
+    ff_append(&q, &discarded[i]);
+    discarded[i].retired = true;
+    assert(!ff_pop_retired(&q));
+    assert(ff_take_covered(&q) == (i ? &discarded[i - 1] : nullptr));
+    assert(q.count == 2 && q.first == &front && q.last == &discarded[i]);
+  }
+  ff_append(&q, &replacement);
+  front.retired = true;
+  assert(ff_pop_retired(&q) == &front);
+  assert(ff_pop_retired(&q) == &discarded[99]);
+  assert(!ff_pop_retired(&q) && q.first == &replacement);
+}
+
 static void release_gate() {
   ff_order q{};
   ff_point displayed{}, discarded{}, replacement{};
@@ -224,6 +251,7 @@ int main() {
   static_assert(rotated.width == 2160 && rotated.height == 3840 &&
                 rotated.rotated);
   static_assert(!ff::panel_layout(3840, 2160, true).rotated);
+  repeated_discard();
   release_gate();
   reservations();
   browser_events({0, 33334}, false);
