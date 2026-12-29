@@ -93,7 +93,7 @@ NO_STACK_PROTECTOR int main(int argc,char** argv){
       playback.set_input_handler(input);
       playback.set_seek_handler([&](const std::string& id,double seconds){
         auto it=media.find(id);ff::require(it!=media.end(),"unsupported","This artwork has no native media seek control");
-        ff::require(it->second->status.contains("seekable")&&it->second->status["seekable"]==true,"unsupported","This media source is not seekable");it->second->seek(seconds);
+        ff::require(seconds==0||(it->second->status.contains("seekable")&&it->second->status["seekable"]==true),"unsupported","This media source is not seekable");it->second->seek(seconds);
       });
       std::string displayed;
       std::string backdrop_id;
