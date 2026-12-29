@@ -4,4 +4,8 @@
 # and mice out of it (feral-file/ffos#303). Cage gets its devices from seatd.
 # udev's default lets everyone read js nodes, checked or not; close that first.
 SUBSYSTEM=="input", KERNEL=="js*", MODE="0660"
+# udev also tags every joystick, checked or not, so that logind opens it to
+# whoever is logged in on the screen, such as a developer on tty2. That user is
+# feralfile, and so is the artwork.
+SUBSYSTEM=="input", TAG-="uaccess"
 SUBSYSTEM=="input", KERNEL=="event*|js*", ENV{ID_INPUT_JOYSTICK}=="1", PROGRAM=="/usr/local/bin/ff1-is-gamepad %S%p", GROUP="gamepad"

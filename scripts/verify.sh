@@ -628,6 +628,10 @@ grep -qx 'SUBSYSTEM=="input", KERNEL=="js\*", MODE="0660"' "$AIROOTFS/etc/udev/r
   printf '71-ff1-gamepad.rules must close js nodes, which udev lets everyone read\n' >&2
   exit 1
 }
+grep -qx 'SUBSYSTEM=="input", TAG-="uaccess"' "$AIROOTFS/etc/udev/rules.d/71-ff1-gamepad.rules" || {
+  printf '71-ff1-gamepad.rules must keep logind from opening input nodes to a tty2 login\n' >&2
+  exit 1
+}
 for pkg in ddcutil i2c-tools; do
   grep -q "^$pkg$" archiso-ff1/packages.x86_64 || {
     printf 'packages.x86_64 must list %s (group i2c and the /dev/i2c-* udev rule come from i2c-tools)\n' "$pkg" >&2
