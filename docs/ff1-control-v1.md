@@ -815,6 +815,31 @@ that leaves `sshAccess`, `factoryReset`, `startWifiSetup`,
 own `ctl` excepted), `registerController`, `releaseOwnership`,
 `setArtworkPermissions` and `setLanControl`. A test pins the list.
 
+**What no yes allows.** A browser does not decide who owns the device beside
+an owner of another kind (a phone, ff-cli): the phone that would answer is
+not the owner removed, and after the last phone a browser would need no yes
+for anything. These are `permission_denied`, and no phone is asked:
+
+- `revokeController` of an active owner grant whose `platform` is not
+  `other`;
+- `approveController` or `registerController` naming any active owner grant,
+  the browser's own included: a grant's `platform` is what its request says,
+  and a browser that could rewrite it would stop being one;
+- `approveController` or `registerController` with `role` `owner` while an
+  owner of another kind exists: the key could be the browser's own;
+- `releaseOwnership` while an owner of another kind exists, and
+  `factoryReset` when none of them is a phone that could be asked.
+
+A browser still removes itself and other browsers, removes and adds
+controllers that are no owners (with a yes), and does all of the above on a
+device whose owners are all browsers.
+
+Accepted residuals: a grant's `platform` is what its request says, so a
+browser that is the only kind of owner can make an owner under any platform,
+and that grant is not a browser's afterwards. Beside ff-cli alone there is no
+phone to ask, and a browser's other sensitive commands (`sshAccess` among
+them) run as before this rule.
+
 **The question.** The device answers `confirmation_required` with
 `res` `{"id","expiresAt"}` and does not run the command. The browser sends the
 **identical** command (same `cmd`, byte-identical `req`, new `ctr`) again,
@@ -1481,6 +1506,18 @@ body at the bound.
 The `request` carrier is parsed strictly (§1): exactly the members `v` (the
 integer 1) and `jwe` (a non-empty string), no duplicate, case-variant or
 extra member; anything else is `bad_envelope`.
+
+The LAN hub refuses every request a browser marks as its own (`Origin` or
+`Sec-Fetch-Site`), with one exception: a request whose `Origin` begins with
+`chrome-extension://` and whose `Content-Type` is `application/json` reaches
+`POST /api/cast` for `ff1Envelope` alone. A page cannot set `Origin`, and a
+browser sends JSON across origins without a preflight (which the hub never
+answers) only for an extension the user gave access to that address. Such an
+extension stands where any native program on the LAN stands, `requestAccess`
+(§5.2) included, and the envelope proves its sender, so a paired extension
+is answered on the LAN as on the relay; its plaintext is refused like a page's
+(403, in plain text). An extension that gets that 403 for an envelope is
+talking to firmware without the exception and uses the relay.
 
 The LAN hub caps the whole request body at 4 MiB, so on the LAN the compact
 must leave room for the ~50-byte command wrapper. The v2 relay caps the whole

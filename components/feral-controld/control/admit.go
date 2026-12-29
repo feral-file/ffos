@@ -998,6 +998,9 @@ func (a *Authority) admitCmd(adm *Admission, c RequestClaims, g Grant, now int64
 	if answers && !isPhoneOwner(g, now) {
 		return a.refuse(adm, g.Ctl, window, CodePermissionDenied)
 	}
+	if a.browserChangesOwner(g, c, now) {
+		return a.refuse(adm, g.Ctl, window, CodePermissionDenied)
+	}
 	if a.needsConfirmation(g, c, now) {
 		if out, ok, err := a.confirm(adm, c, g, window, now); !ok {
 			return out, err

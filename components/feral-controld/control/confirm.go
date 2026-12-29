@@ -93,6 +93,72 @@ func (a *Authority) needsConfirmation(g Grant, c RequestClaims, now int64) bool 
 	return false
 }
 
+// browserChangesOwner reports whether g, a browser, asks to decide who owns
+// the device beside an owner of another kind (a phone, ff-cli). That is
+// decided where an owner can hold the decision, and a phone's yes is not
+// enough: the phone that answers is not the owner removed, and with the last
+// phone gone a browser would need no yes for anything. So, of a browser:
+//
+//   - revokeController of an owner of another kind is refused;
+//   - approveController and registerController never rewrite an owner, of
+//     any kind, itself included: a grant's platform is what its request says,
+//     and a browser that could rewrite it would stop being one;
+//   - neither makes an owner while an owner of another kind exists: the key
+//     could be the browser's own under another platform;
+//   - releaseOwnership is refused while an owner of another kind exists, and
+//     factoryReset, which ends ownership too, when none of them is a phone
+//     that could be asked.
+//
+// A browser still removes itself, other browsers and controllers that are no
+// owners, adds controllers that are no owners, and does all of this on a
+// device whose owners are all browsers.
+func (a *Authority) browserChangesOwner(g Grant, c RequestClaims, now int64) bool {
+	if g.Platform != platformOther {
+		return false
+	}
+	gs := a.store.Grants()
+	others, phones := false, false
+	for _, o := range gs {
+		if o.Role == RoleOwner && o.Active(now) && o.Platform != platformOther {
+			others = true
+			phones = phones || isPhoneOwner(o, now)
+		}
+	}
+	switch c.Cmd {
+	case CmdReleaseOwnership:
+		return others
+	case string(commands.CMD_FACTORY_RESET):
+		return others && !phones
+	case CmdRevokeController, CmdApproveController, CmdRegisterController:
+	default:
+		return false
+	}
+	// Read loosely: a request that does not parse is answered
+	// invalid_request where it is executed.
+	var m struct {
+		Ctl  string          `json:"ctl"`
+		Sig  json.RawMessage `json:"sig"`
+		Role string          `json:"role"`
+	}
+	if json.Unmarshal(c.Req, &m) != nil {
+		return false
+	}
+	target := m.Ctl
+	if c.Cmd == CmdRegisterController {
+		sig, err := ParsePublicJWK(m.Sig)
+		if err != nil {
+			return false
+		}
+		target = sig.Thumbprint()
+	}
+	i := indexOf(gs, target)
+	owner := i >= 0 && gs[i].Role == RoleOwner && gs[i].Active(now)
+	if c.Cmd == CmdRevokeController {
+		return owner && gs[i].Platform != platformOther
+	}
+	return owner || (others && Role(m.Role) == RoleOwner)
+}
+
 // leavesNoOwner is the last_owner rule (§5.5): whether owner gs[i] may not
 // stop being one. A browser owner does not count as the owner left behind by
 // any other kind, because it cannot answer its own confirmations.
