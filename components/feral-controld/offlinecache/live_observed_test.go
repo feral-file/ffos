@@ -4,6 +4,7 @@ import (
 	"context"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -725,6 +726,21 @@ func TestLiveSoftwareObserver_PromotesExistingFallbackAndCyclesUncachedBatch(t *
 	stub.mu.Unlock()
 }
 
+// slowOnceClassifier answers software, but lets the first question about slow
+// run out of time.
+type slowOnceClassifier struct {
+	slow  string
+	asked atomic.Bool
+}
+
+func (c *slowOnceClassifier) Classify(ctx context.Context, url string) (offlinecache.MediaClass, error) {
+	if strings.HasSuffix(url, c.slow) && !c.asked.Swap(true) {
+		<-ctx.Done()
+		return offlinecache.ClassUnknown, ctx.Err()
+	}
+	return offlinecache.ClassSoftware, nil
+}
+
 func TestLiveSoftwareObserver_PreemptionAbortsRemainingQueuedSoftwareJobs(t *testing.T) {
 	mux := http.NewServeMux()
 	mux.HandleFunc("/p1.html", func(w http.ResponseWriter, r *http.Request) {
@@ -745,7 +761,7 @@ func TestLiveSoftwareObserver_PreemptionAbortsRemainingQueuedSoftwareJobs(t *tes
 		wrapper.NewJSON(), wrapper.NewIO(), wrapper.NewClock(), 0, zap.NewNop(),
 	)
 	svc := offlinecache.NewService(
-		store, &fixedClassifier{class: offlinecache.ClassSoftware}, cap, nil, wrapper.NewJSON(), 0, 0, nil,
+		store, &slowOnceClassifier{slow: "/slow.html"}, cap, nil, wrapper.NewJSON(), 0, 0, nil,
 		offlinecache.AdmissionOptions{}, zap.NewNop(),
 	)
 	type liveConfigurable interface {
@@ -771,17 +787,21 @@ func TestLiveSoftwareObserver_PreemptionAbortsRemainingQueuedSoftwareJobs(t *tes
 
 	src1 := srv.URL + "/p1.html"
 	src2 := srv.URL + "/p2.html"
+	src3 := srv.URL + "/slow.html"
 	require.NoError(t, svc.DownloadItem(ctx, dp1playlist.PlaylistItem{Source: src1}))
 	<-started
 	// Queue p2 while p1 is running, then preempt p1.
 	require.NoError(t, svc.DownloadItem(ctx, dp1playlist.PlaylistItem{Source: src2}))
+	// Neither may one whose type is known only after the preemption.
+	require.NoError(t, svc.DownloadItem(shortCommand(t), dp1playlist.PlaylistItem{Source: src3}))
 	close(release)
 
 	require.Eventually(t, func() bool {
-		st, err := svc.Status(offlinecache.StatusRequest{Sources: []string{src1, src2}})
-		return err == nil && len(st.Items) == 2 &&
+		st, err := svc.Status(offlinecache.StatusRequest{Sources: []string{src1, src2, src3}})
+		return err == nil && len(st.Items) == 3 &&
 			st.Items[0].State == offlinecache.StateFailed &&
-			st.Items[1].State == offlinecache.StateFailed
+			st.Items[1].State == offlinecache.StateFailed &&
+			st.Items[2].State == offlinecache.StateFailed
 	}, 5*time.Second, 20*time.Millisecond)
 
 	stub.mu.Lock()

@@ -54,6 +54,11 @@ const (
 	ClassMedia     MediaClass = "media"
 	ClassStreaming MediaClass = "streaming"
 	ClassUnknown   MediaClass = "unknown"
+	// classUnsettled is a source whose type did not arrive within the
+	// command's budget. Classify never returns it: the service queues such
+	// an item, and the worker classifies it before any capture
+	// (settleClass).
+	classUnsettled MediaClass = "unsettled"
 	// ClassInline is a source that carries its own bytes in the URL
 	// itself — an RFC 2397 data: URI, which playlists use for inline
 	// cover art and small SVG/GIF items.
