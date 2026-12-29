@@ -170,11 +170,7 @@ void Presentation::activate() {
     require(SDL_GL_MakeCurrent(window_,nullptr)==0,"graphics_error",SDL_GetError());
   require(SDL_GL_MakeCurrent(window_,context_)==0,"graphics_error",SDL_GetError());
 }
-void Presentation::accelerated(Surface& surface, const DmaFrame& info, std::shared_ptr<void> producer_buffer, bool direct_import) {
-  activate();
-  const auto started = std::chrono::steady_clock::now();
-  require(!surface.copy_fence && !surface.copy_source, "graphics_error",
-          "Copy already in flight");
+static GLuint import_dma_texture(const DmaFrame& info) {
   require(info.count > 0 && info.count <= 4, "graphics_error", "Invalid DMA-BUF plane count");
   auto create = reinterpret_cast<PFNEGLCREATEIMAGEKHRPROC>(eglGetProcAddress("eglCreateImageKHR"));
   auto release = reinterpret_cast<PFNEGLDESTROYIMAGEKHRPROC>(eglGetProcAddress("eglDestroyImageKHR"));
@@ -198,8 +194,22 @@ void Presentation::accelerated(Surface& surface, const DmaFrame& info, std::shar
   attrs.push_back(EGL_NONE);
   auto display = eglGetCurrentDisplay(); auto image = create(display, EGL_NO_CONTEXT, EGL_LINUX_DMA_BUF_EXT, nullptr, attrs.data());
   require(image != EGL_NO_IMAGE_KHR, "graphics_error", "DMA-BUF format/modifier cannot be imported");
+  GLuint imported;
+  glGenTextures(1, &imported);
+  glBindTexture(GL_TEXTURE_2D, imported);
+  bind(GL_TEXTURE_2D, image);
+  release(display, image);
+  return imported;
+}
+void Presentation::accelerated(Surface& surface, const DmaFrame& info, std::shared_ptr<void> producer_buffer, bool direct_import) {
+  activate();
+  const auto started = std::chrono::steady_clock::now();
+  require(!surface.copy_fence && !surface.copy_source, "graphics_error",
+          "Copy already in flight");
   if (surface.producer_buffer) destroy(surface);
-  GLuint imported, framebuffers[2]; glGenTextures(1, &imported); glBindTexture(GL_TEXTURE_2D, imported); bind(GL_TEXTURE_2D, image);
+  int width = info.width, height = info.height;
+  auto format = info.format;
+  GLuint imported = import_dma_texture(info), framebuffers[2];
   // The private Wayland compositor gives us explicit ownership of RGB buffers.
   // Sample their full texture directly. CEF OSR and libmpv callback buffers
   // still require a copy before returning control to the producer.
@@ -210,7 +220,6 @@ void Presentation::accelerated(Surface& surface, const DmaFrame& info, std::shar
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
-    release(display, image);
     if (glGetError() != GL_NO_ERROR) {
       glDeleteTextures(1, &imported);
       throw Error("graphics_error", "Cannot sample the imported browser texture");
@@ -252,7 +261,7 @@ void Presentation::accelerated(Surface& surface, const DmaFrame& info, std::shar
     glFinish();
   }
   auto error = glGetError(); glBindFramebuffer(GL_FRAMEBUFFER, 0);
-  glDeleteFramebuffers(2, framebuffers); glDeleteTextures(1, &imported); release(display, image);
+  glDeleteFramebuffers(2, framebuffers); glDeleteTextures(1, &imported);
   require(source_ok && error == GL_NO_ERROR, "graphics_error", "DMA-BUF GPU copy failed");
   surface.accelerated = true; ++surface.frames; ++gpu_copies_;
   auto elapsed = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - started).count();
@@ -667,6 +676,41 @@ void Presentation::dispatch_output() {
   kms_->dispatch(*feedback_);
   if (pending && kms_->available())
     layout_record_.publish(pending_layout_, LayoutRecord::Clock::now());
+  kms_->capture([](const DmaFrame& art, const DmaFrame* ui, unsigned char* pixels) {
+    // Imported DMA-BUF row zero is the top logical row. Read only the
+    // completed front while both leases are held, never a queued page.
+    auto read_plane = [](const DmaFrame& dma, unsigned char* target) {
+      require(dma.count == 1 && !dma.visible.width &&
+              (dma.format == DRM_FORMAT_ARGB8888 || dma.format == DRM_FORMAT_XRGB8888 ||
+               dma.format == DRM_FORMAT_ABGR8888 || dma.format == DRM_FORMAT_XBGR8888),
+              "graphics_error", "Unsupported capture format");
+      const GLuint imported = import_dma_texture(dma);
+      GLuint fbo = 0;
+      glGenFramebuffers(1, &fbo);
+      glBindFramebuffer(GL_READ_FRAMEBUFFER, fbo);
+      glFramebufferTexture2D(GL_READ_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, imported, 0);
+      const bool complete = glCheckFramebufferStatus(GL_READ_FRAMEBUFFER) == GL_FRAMEBUFFER_COMPLETE;
+      if (complete)
+        glReadPixels(0, 0, dma.width, dma.height, GL_RGBA, GL_UNSIGNED_BYTE, target);
+      glBindFramebuffer(GL_READ_FRAMEBUFFER, 0);
+      glDeleteFramebuffers(1, &fbo);
+      glDeleteTextures(1, &imported);
+      require(complete && glGetError() == GL_NO_ERROR, "graphics_error", "KMS readback failed");
+    };
+    read_plane(art, pixels);
+    const size_t bytes = size_t(art.width) * art.height * 4;
+    std::vector<unsigned char> overlay;
+    if (ui) {
+      overlay.resize(bytes);
+      read_plane(*ui, overlay.data());
+    }
+    for (size_t i = 0; i < bytes; i += 4) {
+      if (ui)
+        for (size_t c = i; c < i + 3; ++c)
+          pixels[c] = std::min(255, overlay[c] + (pixels[c] * (255 - overlay[i + 3]) + 127) / 255);
+      pixels[i + 3] = 255;
+    }
+  });
 }
 bool Presentation::events(const std::function<void(const Json&)>& input) {
   activate();

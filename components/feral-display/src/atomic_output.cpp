@@ -11,6 +11,7 @@ extern "C" {
 }
 #include "ff/output_timing.hpp"
 #include "seat_input.hpp"
+#include "kms_session.hpp"
 #include <array>
 #include <charconv>
 #include <chrono>
@@ -43,6 +44,7 @@ struct FB {
   uint32_t id = 0;
   uint64_t inode = 0;
   int pinned = -1;
+  DmaFrame dma{};
   ~FB() {
     if (id)
       drmModeRmFB(fd, id);
@@ -108,7 +110,8 @@ struct AtomicOutput::State {
   bool enabled = false, lost = false, submitted = false;
   uint32_t connector = 0, crtc = 0, primary = 0, overlay = 0, blob = 0;
   int width = 0, height = 0, panel_w = 0, panel_h = 0;
-  bool portrait = false;
+  int rotation = 0;
+  KmsSession session;
   gbm_device *gbm = nullptr;
   gbm_surface *window = nullptr;
   EGLDisplay display = EGL_NO_DISPLAY;
@@ -117,7 +120,9 @@ struct AtomicOutput::State {
   Image candidate, prepared_ui;
   bool ui_rejected = false;
   uint64_t next_probe = 0;
-  Page front, next;
+  Page front, next, captured;
+  std::future<void> capture_job;
+  EGLConfig capture_config = nullptr;
   bool sync_enabled = false;
   uint64_t queued = 0;
   std::map<std::pair<uint32_t, std::string>, std::pair<uint32_t, uint64_t>>
@@ -161,8 +166,8 @@ struct AtomicOutput::State {
     put(r, id, "CRTC_Y", 0);
     put(r, id, "CRTC_W", panel_w);
     put(r, id, "CRTC_H", panel_h);
-    if (portrait || props.contains({id, "rotation"}))
-      put(r, id, "rotation", portrait ? DRM_MODE_ROTATE_90 : DRM_MODE_ROTATE_0);
+    if (rotation || props.contains({id, "rotation"}))
+      put(r, id, "rotation", DRM_MODE_ROTATE_0 << (rotation / 90));
   }
   int commit(const Page &p, bool test) {
     Request r;
@@ -322,14 +327,15 @@ struct AtomicOutput::State {
     drmModeFreePlaneResources(planes);
     check(primary, "primary");
     sync_enabled = props.contains({primary, "IN_FENCE_FD"});
-    auto layout =
-        ff::panel_layout(panel_w, panel_h, getenv("FF_KMS_LANDSCAPE"));
+    const char *saved = getenv("FF_KMS_ROTATION");
+    rotation = saved ? panel_degrees(saved)
+                     : (panel_layout(panel_w, panel_h, getenv("FF_KMS_LANDSCAPE")).rotated ? 90 : 0);
+    auto layout = oriented_panel(panel_w, panel_h, rotation);
     width = layout.width;
     height = layout.height;
-    portrait = layout.rotated;
-    fprintf(stderr, "sink native=%dx%d logical=%dx%d rotated=%d\n", panel_w,
-            panel_h, width, height, portrait);
-    input = std::make_unique<SeatInput>(seat, portrait, panel_w, panel_h);
+    fprintf(stderr, "sink native=%dx%d logical=%dx%d rotated=%d degrees=%d\n",
+            panel_w, panel_h, width, height, layout.rotated, rotation);
+    input = std::make_unique<SeatInput>(seat, rotation, panel_w, panel_h);
     gbm = gbm_create_device(card);
     check(gbm, "GBM");
     display = eglGetPlatformDisplay(EGL_PLATFORM_GBM_KHR, gbm, nullptr);
@@ -351,6 +357,7 @@ struct AtomicOutput::State {
         chosen = configs[i];
     }
     check(chosen, "ARGB");
+    capture_config = chosen;
     window = gbm_surface_create(gbm, width, height, GBM_FORMAT_ARGB8888,
                                 GBM_BO_USE_SCANOUT | GBM_BO_USE_RENDERING);
     check(window, "swapchain");
@@ -415,6 +422,8 @@ struct AtomicOutput::State {
     fb->pinned = fcntl(d.planes[0].fd, F_DUPFD_CLOEXEC, 3);
     if (fb->pinned < 0)
       return {};
+    fb->dma = d;
+    fb->dma.planes[0].fd = fb->pinned;
     cache[cursor++ % cache.size()] = {d, fb};
     return fb;
   }
@@ -445,10 +454,20 @@ struct AtomicOutput::State {
     check(libseat_dispatch(seat, 0) >= 0 && !lost, "seat revoked");
     if (now_us() >= next_probe) {
       next_probe = now_us() + 1000000;
+      session.check_rotation();
       auto output = drmModeGetConnectorCurrent(card, connector);
       bool connected = output && output->connection == DRM_MODE_CONNECTED;
-      if (output)
+      if (output) {
+        for (int i = 0; i < output->count_props; ++i) {
+          for (const char *key : {"EDID", "link-status"}) {
+            auto property = props.find({connector, key});
+            if (property != props.end() && output->props[i] == property->second.first &&
+                output->prop_values[i] != property->second.second)
+              connected = false;
+          }
+        }
         drmModeFreeConnector(output);
+      }
       check(connected, "output disconnected");
     }
     pollfd event{card, POLLIN, 0};
@@ -467,6 +486,8 @@ struct AtomicOutput::State {
       check(submitted, "unexpected flip");
       auto old = front.art.fb ? front.art.fb->id : 0;
       front = std::move(next);
+      if (!old)
+        session.online(panel_w, panel_h, rotation, raster.mhz());
       next = {};
       submitted = false;
       feedback.hardware(front.serial, front.swap, flip * 1000, front.art.client,
@@ -555,6 +576,9 @@ struct AtomicOutput::State {
         std::terminate(); // Do not return live leases to a producer on failed
                           // disable.
     }
+    if (capture_job.valid())
+      capture_job.wait();
+    captured = {};
     prepared_ui = {};
     candidate = {};
     front = {};
@@ -596,6 +620,34 @@ void AtomicOutput::activate() {
                        state->context),
         "current");
 }
+void AtomicOutput::capture(const std::function<void(
+    const DmaFrame &, const DmaFrame *, unsigned char *)> &read) {
+  auto &s = *state;
+  // Only the host thread may drop producer leases. Keep the exact front
+  // until the single readback worker has finished, even across replacements.
+  if (s.capture_job.valid()) {
+    if (s.capture_job.wait_for(std::chrono::seconds(0)) != std::future_status::ready)
+      return;
+    s.capture_job.get();
+    s.captured = {};
+  }
+  int peer = s.session.accept_request();
+  if (peer < 0)
+    return;
+  s.captured = s.front;
+  try {
+    s.capture_job = std::async(std::launch::async, [&s, read, peer]() {
+      const auto &page = s.captured;
+      KmsSession::serve(peer, s.display, s.capture_config, s.width, s.height,
+                        [&](unsigned char *pixels) {
+        read(page.art.fb->dma, page.ui.fb ? &page.ui.fb->dma : nullptr, pixels);
+      });
+    });
+  } catch (const std::system_error &) {
+    close(peer);
+    s.captured = {};
+  }
+}
 void AtomicOutput::input(const std::function<void(const Json &)> &emit) {
   state->input->poll(emit);
 }
@@ -604,6 +656,8 @@ bool AtomicOutput::available() const { return !state->next.art.fb; }
 int64_t AtomicOutput::wake(std::vector<int> &fds) const {
   auto &s = *state;
   fds.insert(fds.end(), {s.card, libseat_get_fd(s.seat), s.input->fd()});
+  if (!s.capture_job.valid() && s.session.fd() >= 0)
+    fds.push_back(s.session.fd());
   if (s.retry)
     return s.retry;
   if (s.next.art.fb && !s.submitted)

@@ -2010,45 +2010,52 @@ func (e *executor) handleScreenRotation(ctx context.Context, args []byte) (inter
 	e.rotationMu.Lock()
 	defer e.rotationMu.Unlock()
 
-	// Execute wlr-randr command
-	cmd := e.exec.CommandContext(ctx, "wlr-randr")
-
-	// Get current outputs
-	output, err := cmd.Output()
-	if err != nil {
-		e.logger.Error("Failed to execute wlr-randr", zap.Error(err))
-		return nil, fmt.Errorf("failed to get display info: %w", err)
-	}
-
-	// Find the active output name
+	// The atomic host observes the saved transform and reopens the seat
+	// through systemd. Only the Cage recovery backend needs wlr-randr.
+	_, statusErr := os.Stat("/run/user/1000/ff-kms/atomic")
+	atomicOutput := statusErr == nil
 	outputName := ""
-	lines := strings.Split(string(output), "\n")
-	for i, line := range lines {
-		line = strings.TrimSpace(line)
-		if strings.Contains(line, "Output") {
-			parts := strings.Split(line, " ")
-			if len(parts) > 1 {
-				outputName = parts[1]
-				break
-			}
-		} else if i == 0 && len(line) > 0 {
-			// First line might directly contain the output name
-			parts := strings.Split(line, " ")
-			if len(parts) > 0 {
-				outputName = parts[0]
-				break
+	if !atomicOutput {
+		// Execute wlr-randr command
+		cmd := e.exec.CommandContext(ctx, "wlr-randr")
+
+		// Get current outputs
+		output, err := cmd.Output()
+		if err != nil {
+			e.logger.Error("Failed to execute wlr-randr", zap.Error(err))
+			return nil, fmt.Errorf("failed to get display info: %w", err)
+		}
+
+		// Find the active output name
+
+		lines := strings.Split(string(output), "\n")
+		for i, line := range lines {
+			line = strings.TrimSpace(line)
+			if strings.Contains(line, "Output") {
+				parts := strings.Split(line, " ")
+				if len(parts) > 1 {
+					outputName = parts[1]
+					break
+				}
+			} else if i == 0 && len(line) > 0 {
+				// First line might directly contain the output name
+				parts := strings.Split(line, " ")
+				if len(parts) > 0 {
+					outputName = parts[0]
+					break
+				}
 			}
 		}
+
+		if outputName == "" {
+			e.logger.Error("Screen rotation: Could not find active output")
+			return nil, fmt.Errorf("could not find active output")
+		}
+
+		e.logger.Info("Screen rotation: Found active output",
+			zap.String("output_name", outputName))
+
 	}
-
-	if outputName == "" {
-		e.logger.Error("Screen rotation: Could not find active output")
-		return nil, fmt.Errorf("could not find active output")
-	}
-
-	e.logger.Info("Screen rotation: Found active output",
-		zap.String("output_name", outputName))
-
 	// Determine rotation
 	// Assume normal is 0, then 90, 180, 270 degrees
 	rotations := []string{"normal", "90", "180", "270"}
@@ -2079,25 +2086,30 @@ func (e *executor) handleScreenRotation(ctx context.Context, args []byte) (inter
 
 	newRotation := rotations[newIndex]
 
-	// Apply with wlr-randr (force absolute orientation)
-	// This makes wlr-randr and config file stay in sync
-	//nolint:gosec
-	rotateCmd := e.exec.CommandContext(ctx, "wlr-randr", "--output", outputName, "--transform", newRotation)
-	e.logger.Info("Screen rotation: Applying rotation command",
-		zap.String("output", outputName),
-		zap.String("transform", newRotation))
-	err = rotateCmd.Run()
-	if err != nil {
-		e.logger.Error("Failed to rotate screen", zap.Error(err))
-		return nil, fmt.Errorf("failed to rotate screen: %w", err)
+	if !atomicOutput {
+		// Apply with wlr-randr (force absolute orientation)
+		// This makes wlr-randr and config file stay in sync
+		//nolint:gosec
+		rotateCmd := e.exec.CommandContext(ctx, "wlr-randr", "--output", outputName, "--transform", newRotation)
+		e.logger.Info("Screen rotation: Applying rotation command",
+			zap.String("output", outputName),
+			zap.String("transform", newRotation))
+		err = rotateCmd.Run()
+		if err != nil {
+			e.logger.Error("Failed to rotate screen", zap.Error(err))
+			return nil, fmt.Errorf("failed to rotate screen: %w", err)
+		}
+
+		e.logger.Info("Screen rotation: Successfully applied rotation",
+			zap.String("output", outputName),
+			zap.String("transform", newRotation))
+
 	}
-
-	e.logger.Info("Screen rotation: Successfully applied rotation",
-		zap.String("output", outputName),
-		zap.String("transform", newRotation))
-
 	// Write rotation value to file
 	if err := e.os.WriteFile(constants.SCREEN_ORIENTATION_FILE, []byte(newRotation), 0600); err != nil {
+		if atomicOutput {
+			return nil, fmt.Errorf("save atomic screen orientation: %w", err)
+		}
 		e.logger.Warn("Failed to save screen orientation", zap.Error(err))
 	} else {
 		e.logger.Info("Screen rotation: Saved rotation to config file",

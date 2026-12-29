@@ -504,6 +504,20 @@ func (p *SysResMonitor) monitorUptime(_ context.Context) error {
 }
 
 func (p *SysResMonitor) monitorScreen(ctx context.Context) error {
+	// The atomic player publishes physical pixels and millihertz on its
+	// first page flip. A Cage recovery session has no such runtime file.
+	if status, err := os.ReadFile("/run/user/1000/ff-kms/output"); err == nil {
+		var w, h, rotation, mhz int
+		if _, err := fmt.Sscan(string(status), &w, &h, &rotation, &mhz); err != nil || w <= 0 || h <= 0 || mhz <= 0 {
+			return errBestEffortMetricUnavailable
+		}
+		p.Lock()
+		p.lastMetrics.Screen.Width = w
+		p.lastMetrics.Screen.Height = h
+		p.lastMetrics.Screen.RefreshRate = float64(mhz) / 1000
+		p.Unlock()
+		return nil
+	}
 	// Resolution and refresh rate
 	cmd := exec.CommandContext(ctx, "wlr-randr")
 	var stderr bytes.Buffer

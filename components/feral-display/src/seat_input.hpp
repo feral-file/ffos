@@ -1,5 +1,6 @@
 #pragma once
 #include "ff/input.hpp"
+#include "ff/scanout.hpp"
 #include <cerrno>
 #include <libinput.h>
 #include <libudev.h>
@@ -18,7 +19,7 @@ class SeatInput {
   xkb_context *xkb = xkb_context_new(XKB_CONTEXT_NO_FLAGS);
   xkb_state *keys = nullptr;
   std::map<int, int> usages;
-  bool portrait;
+  int rotation;
   int panel_w, panel_h;
   static int open_device(const char *path, int, void *data) {
     auto &self = *static_cast<SeatInput *>(data);
@@ -41,8 +42,8 @@ class SeatInput {
 
 public:
   int fd() const { return context ? libinput_get_fd(context) : -1; }
-  SeatInput(libseat *owner, bool rotated, int w, int h)
-      : seat(owner), portrait(rotated), panel_w(w), panel_h(h) {
+  SeatInput(libseat *owner, int degrees, int w, int h)
+      : seat(owner), rotation(degrees), panel_w(w), panel_h(h) {
     static constexpr libinput_interface api = {open_device, close_device};
     auto u = udev_new();
     if (!u)
@@ -92,6 +93,13 @@ public:
         const int code = libinput_event_keyboard_get_key(key) + 8;
         bool down = libinput_event_keyboard_get_key_state(key) ==
                     LIBINPUT_KEY_STATE_PRESSED;
+        if (down && code == KEY_F2 + 8 && keys &&
+            xkb_state_mod_name_is_active(keys, XKB_MOD_NAME_CTRL, XKB_STATE_MODS_EFFECTIVE) > 0 &&
+            xkb_state_mod_name_is_active(keys, XKB_MOD_NAME_ALT, XKB_STATE_MODS_EFFECTIVE) > 0) {
+          libseat_switch_session(seat, 2);
+          libinput_event_destroy(event);
+          continue;
+        }
         if (usages.contains(code))
           emit({{"kind", "key"}, {"usage", usages.at(code)}, {"down", down}});
         if (keys) {
@@ -111,9 +119,8 @@ public:
         auto p = libinput_event_get_pointer_event(event);
         auto x = libinput_event_pointer_get_absolute_x_transformed(p, panel_w);
         auto y = libinput_event_pointer_get_absolute_y_transformed(p, panel_h);
-        emit({{"kind", "move"},
-              {"x", portrait ? panel_h - 1 - y : x},
-              {"y", portrait ? x : y}});
+        auto [u, v] = panel_point(x, y, panel_w, panel_h, rotation);
+        emit({{"kind", "move"}, {"x", u}, {"y", v}});
       } else if (type == LIBINPUT_EVENT_POINTER_BUTTON) {
         auto p = libinput_event_get_pointer_event(event);
         auto code = libinput_event_pointer_get_button(p);

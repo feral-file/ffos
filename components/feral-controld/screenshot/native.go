@@ -66,6 +66,7 @@ func (b *boundedOutput) Write(p []byte) (int, error) {
 // size in physical pixels as the player sees it (rotation applied) and the
 // scale between those pixels and the compositor's logical coordinates.
 type output struct {
+	kms           bool
 	name          string
 	width, height int
 	scale         float64
@@ -81,6 +82,9 @@ func (n *Native) acquire() (func(), error) {
 }
 
 func queryOutput(ctx context.Context) (output, error) {
+	if screen, active, err := activeKMS(); active {
+		return screen, err
+	}
 	var outputs boundedOutput
 	query := exec.CommandContext(ctx, "wlr-randr", "--json")
 	query.Stdout = &outputs
@@ -121,6 +125,13 @@ func queryOutput(ctx context.Context) (output, error) {
 
 // grab captures the whole output at factor image pixels per output pixel.
 func grab(ctx context.Context, out output, factor float64) ([]byte, error) {
+	if out.kms {
+		data, err := captureKMS(ctx, kmsDir+"/capture.sock", out, factor)
+		if err != nil {
+			return nil, fmt.Errorf("%w: KMS capture: %w", ErrUnavailable, err)
+		}
+		return data, nil
+	}
 	// grim scales logical output coordinates; the mode is in physical pixels.
 	if out.scale > 0 {
 		factor *= out.scale

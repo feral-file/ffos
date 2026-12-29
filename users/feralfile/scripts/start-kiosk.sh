@@ -1,19 +1,6 @@
 #!/bin/bash
 
-# Read saved rotation. The state file may exist but be empty or corrupt; an
-# invalid --transform value makes wlr-randr fail, which short-circuits the &&
-# chain below and Chromium never starts. Only accept the values wlr-randr
-# supports (same whitelist as display-restore.sh), otherwise fall back.
-ROTATION="normal"
-if [ -f /home/feralfile/.state/screen-orientation ]; then
-    ROTATION=$(cat /home/feralfile/.state/screen-orientation)
-fi
-case "$ROTATION" in
-    normal|90|180|270) ;;
-    *) ROTATION="normal" ;;
-esac
-
-# Block until a display is physically connected before launching cage/Chromium.
+# Block until a display is physically connected before opening the seat.
 # On a headless boot there is no output for wlr-randr to configure and cage would
 # exit immediately; with chromium-kiosk.service Restart=always that turns into a
 # relaunch storm. sysfs DRM status is readable without a running compositor, unlike
@@ -34,7 +21,7 @@ esac
 #
 # The only fail-open left is NO readable connector status at all: on an
 # environment without DRM sysfs the wait could never resolve, so fall through
-# to cage and its Restart=always recovery, mirroring the watchdog display gate.
+# to the kiosk and its Restart=always recovery, mirroring the watchdog display gate.
 wait_for_display() {
     local announced=0 f status saw_status conn readings
     while true; do
@@ -93,6 +80,52 @@ wait_for_vt1() {
 
 wait_for_vt1
 
+# Read after both waits so reconnect also picks up a rotation saved offline.
+ROTATION=normal
+if [ -f /home/feralfile/.state/screen-orientation ]; then
+    ROTATION=$(cat /home/feralfile/.state/screen-orientation)
+fi
+case "$ROTATION" in
+    normal|90|180|270) ;;
+    *) ROTATION=normal ;;
+esac
+
+# A boot may have several DRM nodes. Only a connected physical connector
+# identifies a scanout device. Never infer it from card numbering.
+display_card() {
+    local path node
+    for path in /sys/class/drm/card*-*/status; do
+        [ "$(cat "$path" 2>/dev/null)" = connected ] || continue
+        node=${path%/status}
+        node=${node##*/}
+        case "$node" in *-Writeback-*) continue ;; esac
+        printf '/dev/dri/%s\n' "${node%%-*}"
+        return
+    done
+    return 1
+}
+
+# systemd preserves this private directory across automatic retries only.
+# If the driver fails before the first real flip, recover on the next start
+# without running two seat owners or touching persistent configuration.
+session="$XDG_RUNTIME_DIR/ff-kms"
+unset FF_KMS_CARD FF_KMS_SESSION FF_KMS_ROTATION
+if [ "${FF_DISPLAY_BACKEND:-kms}" != cage ] && [ -d "$session" ] &&
+   [ ! -e "$session/starting" ] && card=$(display_card) && [ -c "$card" ]; then
+    : > "$session/atomic" || exit 1
+    : > "$session/starting" || exit 1
+    export FF_KMS_CARD="$card" FF_KMS_SESSION="$session" FF_KMS_ROTATION="$ROTATION"
+    export LIBSEAT_BACKEND=seatd AMD_DEBUG=nodcc WLR_RENDERER=gles2
+    unset DBUS_SESSION_BUS_ADDRESS WAYLAND_DISPLAY DISPLAY SDL_VIDEODRIVER
+    echo "Starting atomic kiosk on $card, transform=$ROTATION"
+    exec /usr/lib/feral-display/feral-display \
+      --state-dir=/home/feralfile/.state/player \
+      --socket=/run/user/1000/ff-player/player.sock \
+      --renderer-dir=/usr/share/feral-display/renderers
+fi
+
+rm -f "$session/atomic"
+echo "Using Cage recovery backend"
 # Start cage with bash, which auto-detects the active output, applies the saved
 # rotation, and starts Chromium. -s allows VT switching (developer console on
 # tty2, see wait_for_vt1 above); cage forbids it by default.

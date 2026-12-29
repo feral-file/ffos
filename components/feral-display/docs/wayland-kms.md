@@ -1,12 +1,20 @@
 # FF1 atomic display output
 
-The shipping launcher remains unchanged. Only an isolated session with
-FF_KMS_CARD set to a primary node uses the new path. It needs exclusive
-seatd access and a progressive mode matching the preferred native dimensions.
-Wide panels default to portrait unless FF_KMS_LANDSCAPE is set. Square
-panels use native coordinates without rotation.
-The plane is responsible for the portrait transform. Neither case requests
-HDR, ten-bit output, a custom clock or an unsupported refresh.
+The kiosk opens the primary DRM node for the first connected physical
+display through seatd. CEF still connects to a private Wayland server.
+The launcher uses the saved orientation, defaulting to normal. The KMS
+planes apply the rotation once. A changed transform, disconnected sink
+or changed EDID reopens the display through systemd. Explicit lab launches
+without FF_KMS_ROTATION retain the wide-panel portrait convention.
+The default requires a native progressive 60 Hz mode.
+
+The user service owns a private %t/ff-kms runtime directory. The first
+completed page flip publishes output (physical width, height, degrees,
+millihertz) for metrics and capture. A single capture worker holds the
+displayed leases, reads the planes in a separate EGL context and sends
+a flattened logical RGBA snapshot by memfd to controld. The host thread
+retires the leases after the worker finishes. Authorization, setup QR
+protection, image bounds, scaling and PNG encoding stay in controld.
 
 ## Binary boundary
 
@@ -96,11 +104,10 @@ access. It exercises overlay rejection, late readiness and real flips.
 buffer identity, explicit acquire when negotiated, and the flip
 sequence separately from UI changes. Leave tracing off during playback.
 
-The default service still runs under Cage. Do not change the boot path
-until full-screen capture (including the UI plane), cable recovery and
-the display restore service are qualified together. Seat loss and output
-disconnect require process recovery. To roll back an isolated session,
-stop the KMS owner before restarting the normal service without
-`FF_KMS_CARD`. Check the selected mode, transform, watchdog, display
-restore and playback. No engine override or persistent mode change is
-required.
+The launcher marks an atomic attempt until its first flip. If startup
+fails, the automatic systemd retry sees the marker and selects Cage for
+recovery. An explicit stop followed by a start clears the runtime directory.
+For a manual rollback set FF_DISPLAY_BACKEND=cage in the user service
+environment and restart chromium-kiosk. Clear that override before the
+next atomic launch. Check the active backend, display geometry, screenshot,
+watchdog and advancing playback after changing the backend.

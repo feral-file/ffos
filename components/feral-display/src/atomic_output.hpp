@@ -14,6 +14,8 @@ public:
   AtomicOutput(const char *card, int &width, int &height);
   ~AtomicOutput();
   void activate();
+  void capture(const std::function<void(const DmaFrame &, const DmaFrame *,
+                                        unsigned char *)> &read);
   void input(const std::function<void(const Json &)> &);
   bool sync_capable() const;
   bool available() const;

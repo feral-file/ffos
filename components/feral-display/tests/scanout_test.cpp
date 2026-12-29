@@ -244,6 +244,15 @@ static void worker_replacement() {
 int main() {
   worker_replacement();
   fallback_copy_lease();
+  static_assert(ff::oriented_panel(1920, 1920, 90).rotated);
+  static_assert(ff::oriented_panel(3840, 2160, 270).width == 2160);
+  static_assert(ff::oriented_panel(3840, 2160, 180).height == 2160);
+  static_assert(ff::panel_degrees("90 junk") == 0);
+  static_assert(ff::panel_degrees("90\r") == 0);
+  static_assert(ff::panel_degrees("corrupt") == 0);
+  static_assert(ff::panel_point(0, 0, 3840, 2160, 90).first == 2159);
+  static_assert(ff::panel_point(0, 0, 3840, 2160, 180).second == 2159);
+  static_assert(ff::panel_point(0, 0, 3840, 2160, 270).second == 3839);
   constexpr auto square = ff::panel_layout(1920, 1920, false);
   static_assert(square.width == 1920 && square.height == 1920 &&
                 !square.rotated);
