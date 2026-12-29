@@ -31,6 +31,7 @@ Json FrameTiming::json() const {
 }
 
 struct PresentationFeedback::Impl {
+  bool kms = false;
   wl_display* display = nullptr;
   wl_event_queue* queue = nullptr;
   wl_surface* surface = nullptr;
@@ -99,6 +100,11 @@ struct PresentationFeedback::Impl {
 };
 PresentationFeedback::PresentationFeedback(SDL_Window* window, bool timing_samples):impl_(std::make_unique<Impl>()) {
   impl_->timing_samples=timing_samples;
+  if (!window) {
+    impl_->kms = true;
+    impl_->clock = CLOCK_MONOTONIC;
+    return;
+  }
   SDL_SysWMinfo info{}; SDL_VERSION(&info.version);
   if (!SDL_GetWindowWMInfo(window,&info) || info.subsystem != SDL_SYSWM_WAYLAND) return;
   auto& self=*impl_; self.display=info.info.wl.display; self.surface=info.info.wl.surface;
@@ -125,6 +131,33 @@ void PresentationFeedback::before_swap(uint64_t serial, uint64_t swap) {
   };
   wp_presentation_feedback_add_listener(p->feedback,&listener,p);
 }
+void PresentationFeedback::hardware(uint64_t artwork, uint64_t swap,
+                                    uint64_t ns, bool direct, uint32_t refresh,
+                                    uint64_t sequence) {
+  auto &s = *impl_;
+  ++s.presented;
+  s.last_flags = 1u | 2u | 4u | (direct ? 8u : 0u);
+  s.refresh_ns = refresh;
+  if (artwork && artwork != s.last_serial) {
+    ++s.changed_count;
+    if (s.last_ns && ns > s.last_ns)
+      s.intervals.add((ns - s.last_ns) / 1e6);
+    s.last_ns = ns;
+    s.last_serial = artwork;
+    if (s.timing_samples) {
+      if (s.changed_timestamps.size() == 8192) {
+        s.changed_timestamps.pop_front();
+        ++s.truncated;
+      }
+      s.changed_timestamps.push_back(ns);
+    }
+  }
+  s.remember({swap, ns, s.refresh_ns, s.last_flags, s.clock, s.changed_count,
+              sequence});
+  if (artwork)
+    s.latest = {artwork,         ns,      s.refresh_ns, s.last_flags, s.clock,
+                s.changed_count, sequence};
+}
 void PresentationFeedback::poll() {
   auto& self=*impl_;
   if (self.display && self.queue) wl_display_dispatch_queue_pending(self.display,self.queue);
@@ -140,12 +173,21 @@ Json PresentationFeedback::metrics() const {
   timespec clock_now{}, realtime_now{};
   const bool clock_valid = clock_gettime(static_cast<clockid_t>(s.clock), &clock_now)==0 &&
                            clock_gettime(CLOCK_REALTIME,&realtime_now)==0;
-  return {{"clockSampleValid",clock_valid},
-    {"clockSampleNs",uint64_t(clock_now.tv_sec)*1000000000+clock_now.tv_nsec},
-    {"realtimeSampleNs",uint64_t(realtime_now.tv_sec)*1000000000+realtime_now.tv_nsec},
-    {"changedTimestampsNs",s.changed_timestamps},{"truncatedTimestamps",s.truncated},
-    {"available",s.presentation!=nullptr&&s.surface!=nullptr},{"clockId",s.clock},
-    {"presented",s.presented},{"discarded",s.discarded},{"omitted",s.omitted},
-    {"lastFlags",s.last_flags},{"refreshNanoseconds",s.refresh_ns},{"changedFrameIntervals",s.intervals.json()}};
+  return {{"clockSampleValid", clock_valid},
+          {"clockSampleNs",
+           uint64_t(clock_now.tv_sec) * 1000000000 + clock_now.tv_nsec},
+          {"realtimeSampleNs",
+           uint64_t(realtime_now.tv_sec) * 1000000000 + realtime_now.tv_nsec},
+          {"changedTimestampsNs", s.changed_timestamps},
+          {"truncatedTimestamps", s.truncated},
+          {"available",
+           s.kms || (s.presentation != nullptr && s.surface != nullptr)},
+          {"clockId", s.clock},
+          {"presented", s.presented},
+          {"discarded", s.discarded},
+          {"omitted", s.omitted},
+          {"lastFlags", s.last_flags},
+          {"refreshNanoseconds", s.refresh_ns},
+          {"changedFrameIntervals", s.intervals.json()}};
 }
 }

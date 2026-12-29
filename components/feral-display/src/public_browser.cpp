@@ -1,9 +1,14 @@
 #include "ff/public_browser.hpp"
 #include "ff/plain_text_layout.hpp"
-#include "ff/webgl_texture_ceiling.hpp"
-#include "ff/webgl_video_upload.hpp"
+#include "ff/scanout_sync.hpp"
 #include "ff/sketch_startup.hpp"
 #include "ff/video_decode_fallback.hpp"
+#include "ff/webgl_texture_ceiling.hpp"
+#include "ff/webgl_video_upload.hpp"
+#include <drm_fourcc.h>
+#include <linux/sync_file.h>
+#include <poll.h>
+#include <sys/ioctl.h>
 
 #include <fcntl.h>
 #include <glib.h>
@@ -51,21 +56,23 @@ void reap_public_browsers() {
       ++it;
   }
 }
-PublicBrowser::PublicBrowser(Playback& p, Presentation& ui, Occurrence o,
-                             const std::string& launcher, const std::string& profile,
-                             const std::string& bundle_root, const std::string& resources,
-                             const std::string& state_path, bool decoration, bool debugger, const std::string& cache_mode,
-                             bool render_ahead, Json streams, std::shared_ptr<const CaptureSnapshot> capture,
-                             bool software_video, WorkFilesCommitter* work_files_committer)
+PublicBrowser::PublicBrowser(
+    Playback &p, Presentation &ui, Occurrence o, const std::string &launcher,
+    const std::string &profile, const std::string &bundle_root,
+    const std::string &resources, const std::string &state_path,
+    bool decoration, bool debugger, const std::string &cache_mode,
+    bool render_ahead, Json streams,
+    std::shared_ptr<const CaptureSnapshot> capture, bool software_video,
+    WorkFilesCommitter *work_files_committer)
     : id(o.id),
-      max_submissions_(render_ahead ? 2 : 1),
-      playback_(p),
-      presentation_(ui),
-      occurrence_(std::move(o)),
+      // KMS holds one page until its flip. Allow the spare capture to
+      // lock the next client commit while that page waits for its fence.
+      max_submissions_((getenv("FF_KMS_CARD") || render_ahead) ? 2 : 1),
+      playback_(p), presentation_(ui), occurrence_(std::move(o)),
       profile_(profile),
-      offline_(!p.online() || cache_mode == "isolated" || isolated_source(occurrence_.item.at("source"))),
-      bundle_root_(bundle_root),
-      work_files_committer_(work_files_committer) {
+      offline_(!p.online() || cache_mode == "isolated" ||
+               isolated_source(occurrence_.item.at("source"))),
+      bundle_root_(bundle_root), work_files_committer_(work_files_committer) {
   resources_ = resources;
   mixed_cache_ = cache_mode == "mixed";
   capture_replay_ = cache_mode == "isolated";
@@ -136,7 +143,12 @@ PublicBrowser::PublicBrowser(Playback& p, Presentation& ui, Occurrence o,
     }
     bundle_prefix_ = "https://ff-player.internal/" + uuid() + "/";
     auto bounds = presentation_.bounds(occurrence_.display);
-    server_ = ff_browser_server_create();
+    server_owner_.reset(
+        ff_browser_server_for_output(
+            getenv("FF_KMS_CARD") ? presentation_.wake_fd() : -1,
+            presentation_.sync_capable()),
+        ff_browser_server_destroy);
+    server_ = server_owner_.get();
     require(server_, "browser_compositor", "Cannot initialize private Wayland compositor");
     require(ff_browser_server_listen(server_, (profile_ + "/wayland").c_str()) == 0,
             "browser_compositor", "Cannot bind private Wayland socket");
@@ -215,12 +227,201 @@ PublicBrowser::PublicBrowser(Playback& p, Presentation& ui, Occurrence o,
     }
     if (writer_ >= 0) close(writer_);
     if (reader_ >= 0) close(reader_);
-    if (server_) ff_browser_server_destroy(server_);
+    server_owner_.reset();
     if (pid_ <= 0) retire_browser_profile(profile_);
     throw;
   }
 }
+void PublicBrowser::watch(std::vector<int> &fds) {
+  if (!server_ || failed_)
+    return;
+  ff_browser_flush(server_);
+  fds.push_back(wake_fd());
+  fds.push_back(reader_);
+  for (auto &q : queue_)
+    if (!q.ready)
+      fds.push_back(q.watch_fd());
+}
+void PublicBrowser::discard(uint32_t id, const char *reason) {
+  if (!id)
+    return;
+  if (getenv("FF_KMS_TRACE"))
+    fprintf(stderr, "discard commit=%u reason=%s ns=%ld\n", id, reason,
+            mono_ns());
+  ++superseded_;
+  ff_browser_view_complete(view_, id, 0, 0, 0, 0);
+  presentation_.coalesced_frame();
+}
+void PublicBrowser::reset_reservation() {
+  ++epoch_;
+  confirmed_ = false;
+  reservation_ = {};
+}
+void PublicBrowser::collect() {
+  if (queue_.size() + submissions_.size() + unsigned(frames.pending) <
+      max_submissions_) {
+    ff_browser_frame frame{};
+    auto result = ff_browser_view_frame(view_, &frame);
+    require(result >= 0, "browser_acceleration", "Missing accelerated scene");
+    if (result) {
+      require(frame.count > 0 && frame.count <= 4, "browser_acceleration",
+              "Invalid DMA plane count");
+      auto lease = std::shared_ptr<void>(
+          ff_browser_view_lock_frame(view_),
+          BrowserUse{server_owner_, ff_browser_frame_unlock, frame.acquire});
+      ++produced_;
+      queue_.push_back({frame, lease, ff_browser_view_take_commit(view_),
+                        occurrence_.display_revision, epoch_, mono_ns()});
+      ff_browser_view_frame_requested(view_);
+      ff_browser_flush(server_);
+    }
+  }
+  for (auto it = queue_.begin(); it != queue_.end();) {
+    if ((it->revision != occurrence_.display_revision || it->epoch != epoch_)) {
+      discard(it->commit, "revision");
+      it = queue_.erase(it);
+      continue;
+    }
+    // A sync_file is a snapshot. A later reservation fence can appear on
+    // the same allocation before the output opens. Keep that wait outside
+    // the immutable KMS slot so a safe UI-only change can still proceed.
+    if (it->ready && it->frame.acquire < 0 && presentation_.admission_open()) {
+      pollfd latest{it->frame.fd[0], POLLIN, 0};
+      const int result = ::poll(&latest, 1, 0);
+      require(result == 0 || (result > 0 && (latest.revents & POLLIN)) ||
+                  (result < 0 && errno == EINTR),
+              "browser_acceleration", "Lost client allocation");
+      if (result <= 0) {
+        if (getenv("FF_KMS_TRACE"))
+          fprintf(stderr, "writer late=%u ns=%ld\n", it->commit, mono_ns());
+        it->ready = false;
+        it->recheck = true;
+      }
+    }
+    if (!it->ready) {
+      require(mono_ns() - it->captured < 3000000000LL, "browser_acceleration",
+              "Producer fence stalled");
+      pollfd p{it->watch_fd(), POLLIN, 0};
+      if (::poll(&p, 1, 0) > 0) {
+        require(p.revents & POLLIN, "browser_acceleration", "Lost DMA buffer");
+        if (it->recheck) {
+          it->recheck = false;
+          it->ready_ns = mono_ns();
+          if (getenv("FF_KMS_TRACE"))
+            fprintf(stderr, "writer resumed=%u ns=%ld\n", it->commit,
+                    mono_ns());
+        } else {
+          if (it->frame.acquire >= 0) {
+            sync_file_info info{};
+            require(!ioctl(it->frame.acquire, SYNC_IOC_FILE_INFO, &info) &&
+                        info.status > 0,
+                    "browser_acceleration", "Explicit acquire failed");
+          }
+          ++ready_;
+          it->ready_ns = mono_ns();
+          reservation_.observe(it->ready_ns, presentation_.period());
+          if (getenv("FF_KMS_TRACE"))
+            fprintf(stderr, "observed commit=%u ns=%ld\n", it->commit,
+                    it->ready_ns);
+          presentation_.source(occurrence_.id, it->ready_ns);
+        }
+        it->ready = true;
+        if (getenv("FF_KMS_TRACE"))
+          fprintf(stderr, "ready commit=%u ns=%ld wait=%ld\n", it->commit,
+                  mono_ns(), mono_ns() - it->captured);
+      }
+    }
+    ++it;
+  }
+  if (queue_.empty() || (confirmed_ && !presentation_.admission_open()))
+    return;
+  if (queue_.size() > 1) {
+    if (auto reason = reservation_.replace(
+            confirmed_, queue_.back().ready,
+            queue_.front().ready ? queue_.front().ready_ns : 0, mono_ns(),
+            presentation_.period())) {
+      discard(queue_.front().commit, reason);
+      queue_.pop_front();
+    }
+  }
+  auto &q = queue_.front();
+  if (!q.ready)
+    return;
+  if (!presentation_.import_read_complete(frames.capture))
+    return;
+  if (frames.pending) {
+    if (loaded_ && frames.count > load_frame_ && latch_epoch_ == epoch_ &&
+        frames.capture.display_revision == occurrence_.display_revision) {
+      auto reason =
+          reservation_.replace(confirmed_, true, frames.capture.ready_ns,
+                               mono_ns(), presentation_.period());
+      if (!reason)
+        return;
+      discard(latched_, reason);
+      latched_ = 0;
+    }
+    discard(latched_);
+    latched_ = 0;
+  }
+  presentation_.destroy(frames.capture);
+  auto &f = q.frame;
+  auto &s = frames.capture;
+  DmaFrame d{};
+  d.width = f.width;
+  d.height = f.height;
+  d.count = f.count;
+  d.format = f.format;
+  d.modifier = f.modifier;
+  for (int i = 0; i < f.count; ++i)
+    d.planes[i] = {f.fd[i], f.stride[i], f.offset[i]};
+  auto bounds = presentation_.bounds(occurrence_.display);
+  bool rgb = d.format == DRM_FORMAT_ABGR8888 ||
+             d.format == DRM_FORMAT_ARGB8888 ||
+             d.format == DRM_FORMAT_XBGR8888 || d.format == DRM_FORMAT_XRGB8888;
+  if (rgb && f.count == 1) {
+    s.producer_buffer = q.lease;
+    s.width = f.width;
+    s.height = f.height;
+    s.dma = d;
+    s.accelerated = true;
+  } else
+    presentation_.accelerated(s, d, q.lease, true);
+  s.ready_ns = q.ready_ns;
+  s.client = f.compositor_copies == 0;
+  s.opaque = f.compositor_copies || f.opaque ||
+             d.format == DRM_FORMAT_XRGB8888 || d.format == DRM_FORMAT_XBGR8888;
+  s.display_revision =
+      f.layout_ready && f.width == bounds.width && f.height == bounds.height &&
+              (!bundled_ || decoration_ ||
+               (configured_revision_ == occurrence_.display_revision &&
+                frames.count + 1 > configuration_frame_))
+          ? occurrence_.display_revision
+          : 0;
+  compositor_gpu_passes_ += f.compositor_copies;
+  latch_epoch_ = q.epoch;
+  if (getenv("FF_KMS_TRACE"))
+    fprintf(stderr, "selected commit=%u ns=%ld\n", q.commit, mono_ns());
+  latched_ = q.commit;
+  queue_.pop_front();
+  frames.captured();
+  if (!loaded_ || frames.count <= load_frame_ || !s.display_revision) {
+    discard(latched_);
+    latched_ = 0;
+  }
+}
 PublicBrowser::~PublicBrowser() {
+  if (server_) {
+    discard(latched_, "teardown");
+    for (auto &q : queue_) {
+      discard(q.commit, "teardown");
+    }
+    queue_.clear();
+    if (getenv("FF_KMS_CARD"))
+      fprintf(stderr,
+              "stats produced=%lu ready=%lu discarded=%lu "
+              "submitted=%lu displayed=%lu\n",
+              produced_, ready_, superseded_, submitted_, displayed_);
+  }
   cache_->active = false;
   if (watchdog_.pid > 0) {
     retiring.push_back({watchdog_.pid, {}});
@@ -234,7 +435,7 @@ PublicBrowser::~PublicBrowser() {
   if (reader_ >= 0) close(reader_);
   presentation_.destroy(frames.capture);
   presentation_.destroy(frames.shown);
-  if (server_) ff_browser_server_destroy(server_);
+  server_owner_.reset();
   // Profiles contain only this occurrence's browser state, no application data.
   // Garbage collection belongs off the presentation loop; leave them for the
   // bounded startup sweeper rather than synchronously deleting a large cache.
@@ -835,6 +1036,7 @@ void PublicBrowser::message(const Json& m) {
            });
     }
     loaded_at_=std::chrono::steady_clock::now();
+    reset_reservation();
     load_frame_ = frames.count;
     ff_browser_view_redraw(view_);
     if (!decoration_) playback_.committed(id);
@@ -872,6 +1074,7 @@ bool PublicBrowser::bundled_request(const Json& p, const std::string& session) {
     auto event = path.substr(7);
     if (event == "ready") {
       loaded_ = true;
+      reset_reservation();
       load_frame_ = frames.count;
       ff_browser_view_redraw(view_);
       if (!decoration_) playback_.committed(id);
@@ -879,6 +1082,7 @@ bool PublicBrowser::bundled_request(const Json& p, const std::string& session) {
       auto revision = std::to_string(occurrence_.display_revision);
       if (event.substr(11) == revision && configured_revision_ != occurrence_.display_revision) {
         configured_revision_ = occurrence_.display_revision;
+        reset_reservation();
         configuration_frame_ = frames.count;
       }
     } else if (event == "error")
@@ -1089,13 +1293,21 @@ void PublicBrowser::poll() {
       const auto sample = presentation_.outcome(frame.host_serial);
       const auto elapsed = std::chrono::steady_clock::now() - frame.submitted;
       const bool confirmed = sample.serial && (!sample.timestamp_ns || sample.clock == CLOCK_MONOTONIC);
-      if (!confirmed && elapsed < std::chrono::milliseconds(500)) break;
+      if (!confirmed &&
+          (getenv("FF_KMS_CARD") || elapsed < std::chrono::milliseconds(500)))
+        break;
       // Only a matching presentation gets a timestamp. Explicit discard and
       // timeout both release this commit without reporting fictitious scanout.
-      ff_browser_view_complete(view_, frame.nested_commit, confirmed ? sample.timestamp_ns : 0,
-                               sample.refresh_ns, sample.flags);
+      ff_browser_view_complete(
+          view_, frame.nested_commit, confirmed ? sample.timestamp_ns : 0,
+          sample.refresh_ns, sample.flags, sample.sequence);
       presentation_.browser_feedback(std::chrono::duration<double, std::milli>(elapsed).count(),
                                      !confirmed);
+      if (sample.timestamp_ns) {
+        if (frame.epoch == epoch_)
+          confirmed_ = true;
+        ++displayed_;
+      }
       submissions_.pop_front();
     }
     ff_browser_server_poll(server_);
@@ -1109,9 +1321,14 @@ void PublicBrowser::poll() {
     const bool writable = presentation_.import_read_complete(frames.capture);
     if (!frames.pending && writable && frames.capture.producer_buffer)
       presentation_.destroy(frames.capture);
-    if (writable && source_released && submissions_.size() < max_submissions_ &&
-        (!frames.pending || !loaded_ || frames.count <= load_frame_ ||
-         frames.capture.display_revision != occurrence_.display_revision)) {
+    if (getenv("FF_KMS_CARD")) {
+      if (source_released)
+        collect();
+    } else if (writable && source_released &&
+               submissions_.size() < max_submissions_ &&
+               (!frames.pending || !loaded_ || frames.count <= load_frame_ ||
+                frames.capture.display_revision !=
+                    occurrence_.display_revision)) {
       ff_browser_frame frame{};
       auto result = ff_browser_view_frame(view_, &frame);
       require(result >= 0, "browser_acceleration",
@@ -1132,11 +1349,18 @@ void PublicBrowser::poll() {
         // draws. Non-RGB exports use the existing fenced blit fallback.
         if (frames.pending) presentation_.coalesced_frame();
         frames.pending = false;
-        std::shared_ptr<void> producer(ff_browser_view_lock_frame(view_), ff_browser_frame_unlock);
+        std::shared_ptr<void> producer(ff_browser_view_lock_frame(view_),
+                                       [server = server_owner_](void *buffer) {
+                                         ff_browser_frame_unlock(buffer);
+                                       });
         // Chromium 158 drops embedded 4K H.264 frames when its buffers stay
         // locked through display. The fenced blit releases them sooner. CEF
         // Views 156 sustained the same clip with direct RGB sampling on FF1.
         presentation_.accelerated(frames.capture, dma, std::move(producer), true);
+        frames.capture.client = frame.compositor_copies == 0;
+        frames.capture.opaque = !frames.capture.client || frame.opaque ||
+                                dma.format == DRM_FORMAT_XRGB8888 ||
+                                dma.format == DRM_FORMAT_XBGR8888;
         ff_browser_view_frame_requested(view_);
         auto b = presentation_.bounds(occurrence_.display);
         frames.capture.display_revision =
@@ -1170,14 +1394,34 @@ bool PublicBrowser::has_ready_frame() const {
          frames.latest().display_revision == occurrence_.display_revision;
 }
 void PublicBrowser::did_present() {
-  if (!frames.pending) return;
+  if (!frames.pending)
+    return;
   frames.submitted();
+  if (getenv("FF_KMS_CARD")) {
+    if (auto use = browser_use(frames.capture.producer_buffer);
+        use && use->acquire >= 0 &&
+        presentation_.import_read_complete(frames.capture))
+      presentation_.destroy(frames.capture);
+    if (decoration_ || !presentation_.frame_serial())
+      discard(latched_);
+    else if (latched_) {
+      ++submitted_;
+      if (getenv("FF_KMS_TRACE"))
+        fprintf(stderr, "submitted commit=%u serial=%lu ns=%ld\n", latched_,
+                presentation_.swap_serial(), mono_ns());
+      submissions_.push_back({presentation_.swap_serial(), latched_,
+                              latch_epoch_, std::chrono::steady_clock::now()});
+    }
+    latched_ = 0;
+    return;
+  }
   if (decoration_ || !presentation_.frame_serial()) {
     ff_browser_view_presented(view_);
     return;
   }
   if (auto commit = ff_browser_view_take_commit(view_))
-    submissions_.push_back({presentation_.swap_serial(), commit, std::chrono::steady_clock::now()});
+    submissions_.push_back({presentation_.swap_serial(), commit, 0,
+                            std::chrono::steady_clock::now()});
 }
 void PublicBrowser::apply_page_background() {
   const auto stage = display_color(occurrence_.display.value("background", "#000000"));
@@ -1219,6 +1463,8 @@ void PublicBrowser::update() {
      b.width==old_bounds.width && b.height==old_bounds.height)ff_browser_view_redraw(view_);
 }
 void PublicBrowser::input(const Json& p) {
+  if (getenv("FF_KMS_CARD"))
+    reservation_.input_until = mono_ns() + 4 * presentation_.period();
   if (failed_) return;
   auto kind = p.value("kind", "");
   if (kind == "blur") {

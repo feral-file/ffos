@@ -123,6 +123,7 @@ void MediaClient::start(int cached_fd) {
   require(socketpair(AF_UNIX, SOCK_SEQPACKET | SOCK_CLOEXEC | SOCK_NONBLOCK, 0, sockets) == 0,
           "media_spawn", "Cannot create private media channel");
   socket_ = sockets[0];
+  endpoint_ = std::make_shared<int>(socket_);
   posix_spawn_file_actions_t actions;
   posix_spawn_file_actions_init(&actions);
   posix_spawn_file_actions_addclose(&actions, sockets[0]);
@@ -212,6 +213,13 @@ void MediaClient::poll(bool hold, const Json* stage,bool allow_direct) {
       close(fd);
       received_ = std::chrono::steady_clock::now();
     }
+    const bool leased = getenv("FF_KMS_CARD");
+    if (retiring_read_.producer_buffer &&
+        presentation_.import_read_complete(retiring_read_))
+      presentation_.destroy(retiring_read_);
+    if (leased && !frames.pending && frames.capture.producer_buffer &&
+        presentation_.import_read_complete(frames.capture))
+      presentation_.destroy(frames.capture);
     for (int n = 0; n < 64; ++n) {
       auto packet = receive_media(socket_);
       if (!packet) break;
@@ -243,6 +251,45 @@ void MediaClient::poll(bool hold, const Json* stage,bool allow_direct) {
                 "Invalid frame size");
         info.width = width;
         info.height = height;
+        if (leased) {
+          // Keep draining controls while the previous GPU read completes.
+          // At most three worker slots can be live (retiring, shown, new).
+          require(!frames.pending, "media_protocol", "Frame without admission");
+          if (frames.capture.producer_buffer) {
+            require(!retiring_read_.producer_buffer, "media_protocol",
+                    "Worker exceeded its slot budget");
+            std::swap(retiring_read_, frames.capture);
+          }
+          require(info.count == 1, "media_protocol",
+                  "Only single-plane RGBA media is supported");
+          auto seq = p.at("sequence").get<uint64_t>();
+          std::weak_ptr<int> endpoint = endpoint_;
+          auto owned = new MediaPacket(std::move(*packet));
+          std::shared_ptr<void> lease(owned, [endpoint, seq](void *ptr) {
+            delete static_cast<MediaPacket *>(ptr);
+            if (auto fd = endpoint.lock()) {
+              try {
+                send_media(*fd, {{"method", "release"}, {"sequence", seq}});
+              } catch (...) {
+                shutdown(*fd, SHUT_RDWR);
+              }
+            }
+          });
+          presentation_.accelerated(frames.capture, info, std::move(lease),
+                                    true);
+          frames.capture.target_ns = owned->body.value("targetNs", int64_t{0});
+          if (frames.capture.target_ns)
+            presentation_.source(id, frames.capture.target_ns);
+          frames.capture.opaque =
+              false; // Transparent letterboxes and alpha media need the matte.
+          frames.capture.display_revision =
+              owned->body.at("displayRevision").get<uint64_t>();
+          received_sequence_ = seq;
+          frames.captured();
+          // Admission resumes at submission. Continue polling worker status
+          // meanwhile, including the initial file-loaded event.
+          break;
+        }
         presentation_.accelerated(frames.capture, info);
         frames.captured();
         frames.capture.display_revision = p.at("displayRevision").get<uint64_t>();
@@ -280,6 +327,15 @@ void MediaClient::poll(bool hold, const Json* stage,bool allow_direct) {
       }
     }
     controls(hold, stage,allow_direct);
+    if (leased && frames.pending &&
+        frames.capture.display_revision != render_revision_) {
+      // A superseded geometry cannot be submitted. Return its credit after
+      // sending the new controls, with no mpv presentation notification.
+      send_media(socket_,
+                 {{"method", "ack"}, {"sequence", received_sequence_}});
+      presentation_.destroy(frames.capture);
+      frames.pending = false;
+    }
     const auto& surface = frames.latest();
     ready =
         loaded_ && surface.frames > 0 && surface.display_revision == render_revision_;
@@ -308,6 +364,9 @@ void MediaClient::stop_worker() {
     retiring.push_back(pid_);
     pid_ = -1;
   }
+  endpoint_.reset();
+  if (retiring_read_.producer_buffer)
+    presentation_.destroy(retiring_read_);
   if (socket_ >= 0) {
     close(socket_);
     socket_ = -1;
@@ -360,7 +419,9 @@ void MediaClient::controls(bool hold, const Json* stage,bool allow_direct) {
   render_revision_ = occurrence_.display_revision | (stage ? (uint64_t{1} << 63) : 0);
   auto bounds = presentation_.bounds(display);
   Json value = {{"method", "controls"},
-                {"directOutput", allow_direct && !hold && !stage && presentation_.can_present_direct(occurrence_,playback_)},
+                {"directOutput",
+                 !getenv("FF_KMS_CARD") && allow_direct && !hold && !stage &&
+                     presentation_.can_present_direct(occurrence_, playback_)},
                 {"paused", hold || playback_.media_paused(id)},
                 {"volume", playback_.state()["settings"].value("volume", 1.0)},
                 {"muted", playback_.state()["settings"].value("muted", false)},
@@ -378,12 +439,33 @@ void MediaClient::seek(double seconds) {
   require(!failed_, "media_unavailable", "Media worker has failed");
   send_media(socket_, {{"method", "controls"}, {"seekSeconds", seconds}});
 }
-void MediaClient::did_present() {
-  if (failed_ || received_sequence_ == presented_sequence_) return;
+MediaReceipt MediaClient::submitted() {
+  // Repainting the held texture does not present an obsolete capture.
+  if (!frames.pending || failed_)
+    return {};
+  if (getenv("FF_KMS_CARD")) {
+    try {
+      send_media(socket_,
+                 {{"method", "ack"}, {"sequence", received_sequence_}});
+    } catch (const std::exception &e) {
+      fail(e.what());
+      return {};
+    }
+  }
+  frames.submitted();
+  frames.shown.target_ns = 0;
+  return {received_sequence_, endpoint_};
+}
+void MediaClient::did_present(const MediaReceipt &receipt) {
+  if (!receipt.matches(endpoint_))
+    return;
+  const auto sequence = receipt.sequence;
+  if (failed_ || sequence <= presented_sequence_ ||
+      sequence > received_sequence_)
+    return;
   try {
-    send_media(socket_, {{"method", "presented"}, {"sequence", received_sequence_}});
-    presented_sequence_ = received_sequence_;
-    frames.submitted();
+    send_media(socket_, {{"method", "presented"}, {"sequence", sequence}});
+    presented_sequence_ = sequence;
     if (warm_request_ && playback_.online() && playback_.desired() && playback_.desired()->id == id) {
       artwork_cache_->warm(id, *warm_request_);
       warm_request_.reset();

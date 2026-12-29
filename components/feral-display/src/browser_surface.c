@@ -1,7 +1,10 @@
 #define WLR_USE_UNSTABLE
 #include "ff/browser_surface.h"
+#include "ff/retire_order.h"
 
+#include <fcntl.h>
 #include <linux/input-event-codes.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/socket.h>
@@ -10,16 +13,19 @@
 #include <wayland-server-core.h>
 #include <wlr/backend.h>
 #include <wlr/backend/headless.h>
+#include <wlr/backend/interface.h>
 #include <wlr/interfaces/wlr_keyboard.h>
 #include <wlr/interfaces/wlr_output.h>
 #include <wlr/render/allocator.h>
 #include <wlr/render/dmabuf.h>
+#include <wlr/render/drm_syncobj.h>
 #include <wlr/render/wlr_renderer.h>
 #include <wlr/types/wlr_buffer.h>
 #include <wlr/types/wlr_compositor.h>
 #include <wlr/types/wlr_data_device.h>
 #include <wlr/types/wlr_keyboard.h>
 #include <wlr/types/wlr_linux_dmabuf_v1.h>
+#include <wlr/types/wlr_linux_drm_syncobj_v1.h>
 #include <wlr/types/wlr_output_layout.h>
 #include <wlr/types/wlr_presentation_time.h>
 #include <wlr/types/wlr_scene.h>
@@ -30,6 +36,7 @@
 #include <wlr/types/wlr_xdg_output_v1.h>
 #include <wlr/types/wlr_xdg_shell.h>
 #include <wlr/util/box.h>
+#include <xf86drm.h>
 #include <xkbcommon/xkbcommon.h>
 
 struct ff_browser_server {
@@ -53,7 +60,8 @@ struct ff_browser_view {
   struct wlr_scene *scene;
   struct wlr_scene_output *scene_output;
   struct wlr_output_state frame_state;
-  int frame_pending;
+  int frame_pending, acquire;
+  struct ff_order releases;
   int compositor_copies;
   uint32_t pending_present_seq, resize_serial;
   struct wl_listener commit, destroy, client_destroy;
@@ -174,16 +182,67 @@ static void on_modifiers(struct wl_listener *listener, void *data) {
   struct ff_browser_server *s = wl_container_of(listener, s, modifiers);
   wlr_seat_keyboard_notify_modifiers(s->seat, &s->keyboard.modifiers);
 }
+// This backend owns only a render node on the physical output's GPU.
+// AtomicOutput alone holds master and completes output commits from flips.
+struct ff_backend {
+  struct wlr_backend base;
+  int render;
+};
+static int render_fd(struct wlr_backend *base) {
+  return ((struct ff_backend *)base)->render;
+}
+static bool start_backend(struct wlr_backend *base) {
+  (void)base;
+  return true;
+}
+static void destroy_backend(struct wlr_backend *base) {
+  wlr_backend_finish(base);
+  close(render_fd(base));
+  free(base);
+}
+static struct wlr_backend *output_backend(int card) {
+  static const struct wlr_backend_impl impl = {.start = start_backend,
+                                               .destroy = destroy_backend,
+                                               .get_drm_fd = render_fd};
+  char *node = drmGetRenderDeviceNameFromFd(card);
+  if (!node)
+    return NULL;
+  int fd = open(node, O_RDWR | O_CLOEXEC);
+  free(node);
+  if (fd < 0)
+    return NULL;
+  struct ff_backend *backend = calloc(1, sizeof(*backend));
+  if (!backend) {
+    close(fd);
+    return NULL;
+  }
+  backend->render = fd;
+  wlr_backend_init(&backend->base, &impl);
+  backend->base.buffer_caps = WLR_BUFFER_CAP_DMABUF;
+  return &backend->base;
+}
 struct ff_browser_server *ff_browser_server_create(void) {
+  return ff_browser_server_for_output(-1, 0);
+}
+struct ff_browser_server *ff_browser_server_for_output(int card, int fences) {
   struct ff_browser_server *s = calloc(1, sizeof(*s));
   if (!s) return NULL;
   wl_list_init(&s->views);
   s->display = wl_display_create();
   if (!s->display) goto fail;
-  s->backend = wlr_headless_backend_create(wl_display_get_event_loop(s->display));
+  s->backend =
+      card >= 0
+          ? output_backend(card)
+          : wlr_headless_backend_create(wl_display_get_event_loop(s->display));
   if (!s->backend) goto fail;
   s->renderer = wlr_renderer_autocreate(s->backend);
   if (!s->renderer) goto fail;
+  if (card >= 0 && fences) {
+    int fd = render_fd(s->backend);
+    if (s->renderer->features.timeline &&
+        wlr_linux_drm_syncobj_manager_v1_create(s->display, 1, fd))
+      s->backend->features.timeline = true;
+  }
   s->allocator = wlr_allocator_autocreate(s->backend, s->renderer);
   if (!s->allocator) goto fail;
   if (!wlr_renderer_init_wl_shm(s->renderer, s->display)) goto fail;
@@ -238,6 +297,13 @@ int ff_browser_server_listen(struct ff_browser_server *s, const char *path) {
 int ff_browser_server_fd(struct ff_browser_server *s) {
   return wl_event_loop_get_fd(wl_display_get_event_loop(s->display));
 }
+static int output_rate(void) {
+  const char *mode = getenv("FF_ACTIVE_MHZ");
+  return getenv("FF_KMS_CARD") && mode ? atoi(mode) : 60000;
+}
+void ff_browser_flush(struct ff_browser_server *s) {
+  wl_display_flush_clients(s->display);
+}
 void ff_browser_server_poll(struct ff_browser_server *s) {
   wl_event_loop_dispatch(wl_display_get_event_loop(s->display), 0);
   wl_display_flush_clients(s->display);
@@ -246,16 +312,36 @@ void ff_browser_server_poll(struct ff_browser_server *s) {
 // That is premature for a nested host and makes Chromium queue GPU work ahead
 // of native composition. This output acknowledges only after host submission.
 static bool output_test(struct wlr_output *output, const struct wlr_output_state *state) {
-  (void)output;
-  return !(state->committed & ~(WLR_OUTPUT_STATE_BACKEND_OPTIONAL | WLR_OUTPUT_STATE_BUFFER |
-                                WLR_OUTPUT_STATE_ENABLED | WLR_OUTPUT_STATE_MODE));
+  if (getenv("FF_KMS_CARD") && state->buffer) {
+    // The plane consumes the complete native image. Never drop viewport
+    // semantics when a scene entry carries a crop or non-native destination.
+    struct ff_browser_view *view = output->data;
+    if (!wlr_fbox_empty(&state->buffer_src_box) ||
+        (!wlr_box_empty(&state->buffer_dst_box) &&
+         (state->buffer_dst_box.x || state->buffer_dst_box.y ||
+          state->buffer_dst_box.width != view->width ||
+          state->buffer_dst_box.height != view->height)) ||
+        state->buffer->width != view->width ||
+        state->buffer->height != view->height ||
+        ((state->wait_timeline || state->signal_timeline) &&
+         !output->backend->features.timeline))
+      return false;
+    struct wlr_dmabuf_attributes dma;
+    if (!wlr_buffer_get_dmabuf(state->buffer, &dma))
+      return false;
+  }
+  return !(state->committed &
+           ~(WLR_OUTPUT_STATE_BACKEND_OPTIONAL | WLR_OUTPUT_STATE_BUFFER |
+             WLR_OUTPUT_STATE_WAIT_TIMELINE | WLR_OUTPUT_STATE_SIGNAL_TIMELINE |
+             WLR_OUTPUT_STATE_ENABLED | WLR_OUTPUT_STATE_MODE));
 }
 static bool output_commit(struct wlr_output *output, const struct wlr_output_state *state) {
   if (!output_test(output, state)) return false;
   struct ff_browser_view *view = output->data;
   if (state->committed & WLR_OUTPUT_STATE_BUFFER) {
     // A superseded startup or resize frame may never reach host submission.
-    ff_browser_view_complete(view, ff_browser_view_take_commit(view), 0, 0, 0);
+    ff_browser_view_complete(view, ff_browser_view_take_commit(view), 0, 0, 0,
+                             0);
     view->pending_present_seq = output->commit_seq + 1;
   }
   return true;
@@ -297,7 +383,7 @@ struct ff_browser_view *ff_browser_view_create(struct ff_browser_server *s, int 
   if (v->output) {
     struct wlr_output_state initial;
     wlr_output_state_init(&initial);
-    wlr_output_state_set_custom_mode(&initial, width, height, 60000);
+    wlr_output_state_set_custom_mode(&initial, width, height, output_rate());
     wlr_output_init(v->output, s->backend, &output_impl, wl_display_get_event_loop(s->display),
                     &initial);
     wlr_output_state_finish(&initial);
@@ -314,7 +400,7 @@ struct ff_browser_view *ff_browser_view_create(struct ff_browser_server *s, int 
   struct wlr_output_state state;
   wlr_output_state_init(&state);
   wlr_output_state_set_enabled(&state, true);
-  wlr_output_state_set_custom_mode(&state, width, height, 60000);
+  wlr_output_state_set_custom_mode(&state, width, height, output_rate());
   bool ok = wlr_output_commit_state(v->output, &state);
   wlr_output_state_finish(&state);
   if (!ok) {
@@ -325,8 +411,13 @@ struct ff_browser_view *ff_browser_view_create(struct ff_browser_server *s, int 
     return NULL;
   }
   v->scene = wlr_scene_create();
-  wlr_scene_set_linux_dmabuf_v1(v->scene, s->dmabuf);
+  // The default renderer feedback remains available. Advertising arbitrary
+  // renderable modifiers as primary-plane support would be incorrect.
+  if (!getenv("FF_KMS_CARD"))
+    wlr_scene_set_linux_dmabuf_v1(v->scene, s->dmabuf);
   v->scene_output = wlr_scene_output_create(v->scene, v->output);
+  if (!v->scene_output)
+    abort();
   wlr_output_create_global(v->output, s->display);
   wl_list_insert(&s->views, &v->link);
   if (fd) *fd = pair[1];
@@ -334,6 +425,8 @@ struct ff_browser_view *ff_browser_view_create(struct ff_browser_server *s, int 
 }
 void ff_browser_view_destroy(struct ff_browser_view *v) {
   if (!v) return;
+  if (v->releases.first)
+    abort(); // outstanding uses retain the server
   if (v->toplevel) {
     wl_list_remove(&v->commit.link);
     wl_list_remove(&v->destroy.link);
@@ -352,7 +445,15 @@ void ff_browser_server_destroy(struct ff_browser_server *s) {
   if (!s) return;
   struct ff_browser_view *v, *tmp;
   wl_list_for_each_safe(v, tmp, &s->views, link) ff_browser_view_destroy(v);
-  if (s->display) wl_display_destroy_clients(s->display);
+  if (s->display) {
+    wl_display_destroy_clients(s->display);
+    // Retiring the final page may have made wlroots release-merger
+    // eventfds readable after this server left the host poll set.
+    if (s->backend && s->backend->features.timeline) {
+      wl_event_loop_dispatch(wl_display_get_event_loop(s->display), 0);
+      wl_display_destroy_clients(s->display);
+    }
+  }
   if (s->shell_ready) {
     wl_list_remove(&s->toplevel.link);
     wl_list_remove(&s->popup.link);
@@ -370,6 +471,8 @@ void ff_browser_server_destroy(struct ff_browser_server *s) {
   free(s);
 }
 struct frame_observer {
+  struct wlr_scene_buffer *buffer;
+  int opaque;
   struct wl_listener listener;
   struct ff_browser_view *view;
 };
@@ -389,7 +492,13 @@ static void observe_buffer(struct wlr_scene_buffer *buffer, int x, int y, void *
   struct frame_observers *observers = data;
   if (observers->count >= 64) return;
   struct frame_observer *observer = &observers->entries[observers->count++];
+  observer->buffer = buffer;
   observer->view = observers->view;
+  struct wlr_output *output = observer->view->output;
+  pixman_box32_t full = {0, 0, output->width, output->height};
+  observer->opaque = x == 0 && y == 0 && buffer->opacity == 1 &&
+                     pixman_region32_contains_rectangle(
+                         &buffer->opaque_region, &full) == PIXMAN_REGION_IN;
   observer->listener.notify = sampled;
   wl_signal_add(&buffer->events.output_sample, &observer->listener);
 }
@@ -401,7 +510,9 @@ void ff_browser_view_redraw(struct ff_browser_view *v) {
   wlr_output_schedule_frame(v->output);
 }
 int ff_browser_view_frame(struct ff_browser_view *v, struct ff_browser_frame *frame) {
-  if (!v->toplevel || !wlr_scene_output_needs_frame(v->scene_output)) return 0;
+  if (v->releases.count >= 8 || !v->toplevel ||
+      !wlr_scene_output_needs_frame(v->scene_output))
+    return 0;
   if (v->frame_pending) {
     wlr_output_state_finish(&v->frame_state);
     v->frame_pending = 0;
@@ -416,10 +527,21 @@ int ff_browser_view_frame(struct ff_browser_view *v, struct ff_browser_frame *fr
   if (!built) return -1;
   frame->layout_ready = v->resize_serial == 0;
   frame->compositor_copies = v->compositor_copies;
+  frame->opaque = observers.count == 1 && observers.entries[0].opaque;
   if (!v->frame_state.buffer) return 0;
   struct wlr_dmabuf_attributes attrs;
   if (!wlr_buffer_get_dmabuf(v->frame_state.buffer, &attrs)) return -1;
   if (!wlr_output_commit_state(v->output, &v->frame_state)) return -1;
+  frame->acquire = -1;
+  if (v->frame_state.wait_timeline) {
+    if (!v->frame_state.signal_timeline)
+      return -1;
+    frame->acquire = wlr_drm_syncobj_timeline_export_sync_file(
+        v->frame_state.wait_timeline, v->frame_state.wait_point);
+    if (frame->acquire < 0)
+      return -1;
+  }
+  v->acquire = frame->acquire;
   frame->width = attrs.width;
   frame->height = attrs.height;
   frame->format = attrs.format;
@@ -433,27 +555,76 @@ int ff_browser_view_frame(struct ff_browser_view *v, struct ff_browser_frame *fr
   v->dirty = 0;
   return 1;
 }
+// The scene output shares one increasing release timeline. A later
+// discard must never advance it past an older, still displayed use.
+struct ff_use {
+  struct ff_point order;
+  struct ff_browser_view *view;
+  struct wlr_buffer *buffer;
+  struct wlr_drm_syncobj_timeline *wait, *signal;
+  uint64_t point;
+  int acquire;
+};
 void *ff_browser_view_lock_frame(struct ff_browser_view *v) {
-  return wlr_buffer_lock(v->frame_state.buffer);
+  struct ff_use *u = calloc(1, sizeof(*u));
+  if (!u)
+    abort();
+  u->view = v;
+  u->buffer = wlr_buffer_lock(v->frame_state.buffer);
+  u->acquire = v->acquire;
+  if (v->frame_state.wait_timeline)
+    u->wait = wlr_drm_syncobj_timeline_ref(v->frame_state.wait_timeline);
+  if (v->frame_state.signal_timeline) {
+    u->signal = wlr_drm_syncobj_timeline_ref(v->frame_state.signal_timeline);
+    u->point = v->frame_state.signal_point;
+    ff_append(&v->releases, &u->order);
+  }
+  if (getenv("FF_KMS_CARD")) {
+    wlr_output_state_finish(&v->frame_state);
+    v->frame_pending = 0;
+  }
+  return u;
 }
-void ff_browser_frame_unlock(void *buffer) {
+void ff_browser_frame_unlock(void *data) {
+  struct ff_use *u = data;
+  struct ff_browser_view *v = u->view;
+  struct wlr_buffer *buffer = u->buffer;
   wlr_buffer_unlock(buffer);
+  if (u->acquire >= 0)
+    close(u->acquire);
+  wlr_drm_syncobj_timeline_unref(u->wait);
+  u->order.retired = true;
+  if (!u->signal)
+    free(u);
+  struct ff_point *point;
+  while ((point = ff_pop_retired(&v->releases))) {
+    u = wl_container_of(point, u, order);
+    if (!wlr_drm_syncobj_timeline_signal(u->signal, u->point))
+      abort();
+    wlr_drm_syncobj_timeline_unref(u->signal);
+
+    free(u);
+  }
+  ff_browser_flush(v->server);
 }
 uint32_t ff_browser_view_take_commit(struct ff_browser_view *v) {
   uint32_t sequence = v->pending_present_seq;
   v->pending_present_seq = 0;
   return sequence;
 }
-void ff_browser_view_complete(struct ff_browser_view *v, uint32_t sequence, uint64_t timestamp_ns,
-                              uint32_t refresh_ns, uint32_t flags) {
+void ff_browser_view_complete(struct ff_browser_view *v, uint32_t sequence,
+                              uint64_t timestamp_ns, uint32_t refresh_ns,
+                              uint32_t flags, uint64_t hardware) {
   if (!sequence) return;
   struct timespec when = {.tv_sec = timestamp_ns / 1000000000, .tv_nsec = timestamp_ns % 1000000000};
   struct wlr_output_event_present present = {
       .commit_seq = sequence,
+      .seq = hardware,
       .presented = timestamp_ns != 0,
       .when = when,
       .refresh = refresh_ns,
-      .flags = flags & ~WLR_OUTPUT_PRESENT_ZERO_COPY,
+      .flags =
+          getenv("FF_KMS_CARD") ? flags : flags & ~WLR_OUTPUT_PRESENT_ZERO_COPY,
   };
   wlr_output_send_present(v->output, &present);
 }
@@ -462,18 +633,25 @@ void ff_browser_view_frame_requested(struct ff_browser_view *v) {
   struct timespec now;
   clock_gettime(CLOCK_MONOTONIC, &now);
   /* frame_done permits the client to render ahead; presentation feedback
-   * independently describes when the sampled buffer reached Cage. The output
-   * state keeps that source locked until the asynchronous host copy completes.
-   * Waiting for scanout here serializes two GPU renderers and causes bursts. */
+   * independently describes when the sampled buffer reached the display. The
+   * output state keeps that source locked until the asynchronous host copy
+   * completes. Waiting for scanout here serializes two GPU renderers and causes
+   * bursts. */
   wlr_scene_output_send_frame_done(v->scene_output, &now);
   wlr_output_send_frame(v->output);
 }
 void ff_browser_view_presented(struct ff_browser_view *v) {
+  if (getenv("FF_KMS_CARD")) {
+    ff_browser_view_complete(v, ff_browser_view_take_commit(v), 0, 0, 0, 0);
+    return;
+  }
   struct timespec now;
   clock_gettime(CLOCK_MONOTONIC, &now);
   // Startup/feedback fallback has no scanout claim. Normal acknowledged frames
   // carry Cage's actual presentation timestamp and flags, excluding ZERO_COPY.
-  ff_browser_view_complete(v, ff_browser_view_take_commit(v), (uint64_t)now.tv_sec * 1000000000 + now.tv_nsec, 16666666, 0);
+  ff_browser_view_complete(v, ff_browser_view_take_commit(v),
+                           (uint64_t)now.tv_sec * 1000000000 + now.tv_nsec,
+                           16666666, 0, 0);
 }
 void ff_browser_view_resize(struct ff_browser_view *v, int width, int height) {
   if (width == v->width && height == v->height) return;
@@ -481,7 +659,7 @@ void ff_browser_view_resize(struct ff_browser_view *v, int width, int height) {
   v->height = height;
   struct wlr_output_state state;
   wlr_output_state_init(&state);
-  wlr_output_state_set_custom_mode(&state, width, height, 60000);
+  wlr_output_state_set_custom_mode(&state, width, height, output_rate());
   wlr_output_commit_state(v->output, &state);
   wlr_output_state_finish(&state);
   if (v->toplevel) v->resize_serial = wlr_xdg_toplevel_set_size(v->toplevel, width, height);

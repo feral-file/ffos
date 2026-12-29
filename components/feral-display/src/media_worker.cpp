@@ -1,23 +1,25 @@
 #include "ff/display.hpp"
-#include "ff/raster_filter.hpp"
 #include "ff/media_ipc.hpp"
 #include "ff/media_kind.hpp"
 #include "ff/media_load.hpp"
+#include "ff/output_timing.hpp"
 #include "ff/presentation_feedback.hpp"
-#include <mpv/client.h>
-#include <mpv/render_gl.h>
-#include <SDL.h>
-#include <SDL_syswm.h>
+#include "ff/raster_filter.hpp"
 #include <EGL/egl.h>
 #include <EGL/eglext.h>
 #include <GLES3/gl3.h>
+#include <SDL.h>
+#include <SDL_syswm.h>
 #include <atomic>
 #include <chrono>
 #include <csignal>
-#include <iostream>
 #include <future>
+#include <iostream>
+#include <mpv/client.h>
+#include <mpv/render_gl.h>
 #include <poll.h>
 #include <set>
+#include <sys/eventfd.h>
 #include <sys/prctl.h>
 #include <sys/resource.h>
 #include <unistd.h>
@@ -25,7 +27,12 @@
 namespace {
 constexpr int channel = 3;
 std::atomic_bool render_update{true};
-void wake(void*) { render_update.store(true); }
+int notify_fd = eventfd(0, EFD_CLOEXEC | EFD_NONBLOCK);
+void notify(void *) { eventfd_write(notify_fd, 1); }
+void wake(void *) {
+  render_update.store(true);
+  notify(nullptr);
+}
 void* resolve_gl(void*, const char* name) { return SDL_GL_GetProcAddress(name); }
 void check(int result, const char* action) { ff::require(result >= 0, "media_backend", std::string(action)+": "+mpv_error_string(result)); }
 void option(mpv_handle* player, const char* name, const char* value) { check(mpv_set_option_string(player,name,value),name); }
@@ -60,7 +67,11 @@ class Worker {
     ff::require(window_!=nullptr,"media_graphics",SDL_GetError());
     context_=SDL_GL_CreateContext(window_);ff::require(context_!=nullptr,"media_graphics",SDL_GetError());
     SDL_SysWMinfo wm{};SDL_VERSION(&wm.version);
-    ff::require(SDL_GetWindowWMInfo(window_,&wm)&&wm.subsystem==SDL_SYSWM_WAYLAND,"media_graphics","Wayland EGL display required");
+    const bool local = std::string(SDL_GetCurrentVideoDriver()) == "offscreen";
+    if (!local)
+      ff::require(SDL_GetWindowWMInfo(window_, &wm) &&
+                      wm.subsystem == SDL_SYSWM_WAYLAND,
+                  "media_graphics", "Wayland EGL display required");
     if(direct){
       SDL_ShowCursor(SDL_DISABLE);
       SDL_GL_GetDrawableSize(window_,&width_,&height_);
@@ -99,20 +110,47 @@ class Worker {
       ff::require(value,"media_backend","Cannot read the configured video scaler");
       default_scalers_.emplace_back(value);mpv_free(value);
     }
+    mpv_set_wakeup_callback(player_, notify, nullptr);
     mpv_request_log_messages(player_,ff::media_log_level);
-    for(auto name:{"time-pos","duration","seekable","hwdec-current","video-codec","frame-drop-count","decoder-frame-drop-count","eof-reached",
-                   "video-params/w","video-params/h","video-out-params/w","video-out-params/h","video-params/dw","video-params/dh","video-params/rotate","video-params/pixelformat","current-ao","audio-params/samplerate","audio-params/channel-count","pause","volume","mute"})
+    for (auto name : {"avsync",
+                      "time-pos",
+                      "duration",
+                      "seekable",
+                      "hwdec-current",
+                      "video-codec",
+                      "frame-drop-count",
+                      "decoder-frame-drop-count",
+                      "eof-reached",
+                      "video-params/w",
+                      "video-params/h",
+                      "video-out-params/w",
+                      "video-out-params/h",
+                      "video-params/dw",
+                      "video-params/dh",
+                      "video-params/rotate",
+                      "video-params/pixelformat",
+                      "current-ao",
+                      "audio-params/samplerate",
+                      "audio-params/channel-count",
+                      "pause",
+                      "volume",
+                      "mute"})
       check(mpv_observe_property(player_,0,name,MPV_FORMAT_NODE),"observe media");
     mpv_opengl_init_params init{resolve_gl,nullptr};int advanced=1;
     mpv_render_param params[]={{MPV_RENDER_PARAM_API_TYPE,const_cast<char*>(MPV_RENDER_API_TYPE_OPENGL)},
       {MPV_RENDER_PARAM_OPENGL_INIT_PARAMS,&init},{MPV_RENDER_PARAM_WL_DISPLAY,wm.info.wl.display},
       {MPV_RENDER_PARAM_ADVANCED_CONTROL,&advanced},{MPV_RENDER_PARAM_INVALID,nullptr}};
+    if (local) {
+      params[2] = params[3];
+      params[3] = params[4];
+    }
     check(mpv_render_context_create(&render_,player_,params),"create GPU render context");
     mpv_render_context_set_update_callback(render_,wake,nullptr);
     // Enabling this before render-context creation races libmpv's VO startup.
     // Audio still gets a compositable surface in front of the host matte.
     property(player_,"force-window","yes");
-    if(!direct){
+    leased_ = local;
+    if (!direct && !leased_) {
       glGenTextures(1,&texture_);glBindTexture(GL_TEXTURE_2D,texture_);
       glTexImage2D(GL_TEXTURE_2D,0,GL_RGBA8,width_,height_,0,GL_RGBA,GL_UNSIGNED_BYTE,nullptr);
       glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_MIN_FILTER,GL_LINEAR);glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_MAG_FILTER,GL_LINEAR);
@@ -158,7 +196,21 @@ class Worker {
       if(std::chrono::steady_clock::now()-heartbeat>=std::chrono::seconds(1)){
         ff::send_media(channel,{{"event","heartbeat"}});heartbeat=std::chrono::steady_clock::now();
       }
-      pollfd socket{channel,POLLIN,0};poll(&socket,1,2);
+      pollfd events[] = {{channel, POLLIN, 0}, {notify_fd, POLLIN, 0}};
+      if (leased_) {
+        auto remaining = heartbeat + std::chrono::seconds(1) -
+                         std::chrono::steady_clock::now();
+        auto ms = std::max<int>(
+            1, std::chrono::ceil<std::chrono::milliseconds>(remaining).count());
+        if (poll(events, 2, ms) < 0 && errno != EINTR)
+          throw std::runtime_error("media wait");
+        if (events[0].revents & (POLLHUP | POLLERR))
+          return;
+        eventfd_t signals;
+        if (events[1].revents & POLLIN)
+          eventfd_read(notify_fd, &signals);
+      } else
+        poll(events, 1, 2);
       for(int i=0;i<8;++i){
         auto packet=ff::receive_media(channel);if(!packet)break;
         auto method=ff::string_field(packet->body,"method",32);
@@ -166,13 +218,29 @@ class Worker {
           if(feedback_)std::cout<<feedback_->metrics().dump()<<'\n';
           return;
         }
-        if(method=="ack") {ff::require(in_flight&&packet->body.at("sequence")==sequence,"media_protocol","Unexpected frame acknowledgement");in_flight=false;}
-        else if(method=="presented") {
+        if (method == "ack") {
+          ff::require(in_flight && packet->body.at("sequence") == sequence,
+                      "media_protocol", "Unexpected frame acknowledgement");
+          in_flight = false;
+        } else if (method == "release" && leased_) {
+          uint64_t id = packet->body.at("sequence");
+          auto slot = std::find_if(std::begin(slots_), std::end(slots_),
+                                   [&](auto &s) { return s.id == id; });
+          ff::require(id && slot != std::end(slots_), "media_protocol",
+                      "Unknown release");
+          if (sync_sequence_ == id)
+            sync_sequence_ = 0;
+          slot->id = 0;
+        } else if (method == "presented") {
           auto frame=packet->body.at("sequence").get<uint64_t>();
           ff::require(frame>presented&&frame<=sequence,"media_protocol","Invalid presentation acknowledgement");
-          presented=frame;if(render_)mpv_render_context_report_swap(render_);
-        }
-        else if(method=="controls")controls(packet->body);
+          presented = frame;
+          if (presented >= sync_sequence_)
+            sync_sequence_ = 0;
+          if (render_)
+            mpv_render_context_report_swap(render_);
+        } else if (method == "controls")
+          controls(packet->body);
         else throw ff::Error("media_protocol","Unknown host command");
       }
       for(int i=0;player_ && i<64;++i){
@@ -304,10 +372,22 @@ class Worker {
       // update() must keep servicing mpv's resource requests even while the
       // exported frame waits for the host. Only the texture write waits.
       if(render_ && render_update.exchange(false))pending |= bool(mpv_render_context_update(render_)&MPV_RENDER_UPDATE_FRAME);
+      // ACK opens the next admission. Release alone permits a pixel write.
+      if (leased_ && sync_sequence_)
+        continue;
+      if (leased_ && std::none_of(std::begin(slots_), std::end(slots_),
+                                  [](auto &s) { return !s.id; }))
+        continue;
       if((!feedback_||leaving_direct_)&&!in_flight&&pending_width_>0&&(pending_width_!=width_||pending_height_!=height_)){
         // Never change storage while the host still owns an exported frame.
-        width_=pending_width_;height_=pending_height_;glBindTexture(GL_TEXTURE_2D,texture_);
-        glTexImage2D(GL_TEXTURE_2D,0,GL_RGBA8,width_,height_,0,GL_RGBA,GL_UNSIGNED_BYTE,nullptr);pending=true;
+        width_ = pending_width_;
+        height_ = pending_height_;
+        if (!leased_) {
+          glBindTexture(GL_TEXTURE_2D, texture_);
+          glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, width_, height_, 0, GL_RGBA,
+                       GL_UNSIGNED_BYTE, nullptr);
+        }
+        pending = true;
       }
       // Set filtering before advertising a frame at the new display revision.
       // Paused videos also repaint when mpv acknowledges the last scaler change.
@@ -363,8 +443,58 @@ class Worker {
   void draw(uint64_t sequence) {
     // Host composition samples the top row at v=0, matching CEF DMA-BUFs.
     // MPV's additional Y flip would invert video while leaving native UI upright.
+    if (leased_) {
+      auto free_slot = std::find_if(std::begin(slots_), std::end(slots_),
+                                    [](auto &s) { return !s.id; });
+      ff::require(free_slot != std::end(slots_), "media_protocol",
+                  "Buffer still held");
+      auto &slot = *free_slot;
+      slot.id = sequence;
+      if (!slot.texture) {
+        glGenTextures(1, &slot.texture);
+        glGenFramebuffers(1, &slot.fbo);
+      }
+      texture_ = slot.texture;
+      fbo_ = slot.fbo;
+      glBindFramebuffer(GL_FRAMEBUFFER, fbo_);
+      if (slot.width != width_ || slot.height != height_) {
+        glBindTexture(GL_TEXTURE_2D, texture_);
+        glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, width_, height_, 0, GL_RGBA,
+                     GL_UNSIGNED_BYTE, nullptr);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+        glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0,
+                               GL_TEXTURE_2D, texture_, 0);
+        ff::require(glCheckFramebufferStatus(GL_FRAMEBUFFER) ==
+                        GL_FRAMEBUFFER_COMPLETE,
+                    "media_graphics", "Incomplete lease");
+        slot.width = width_;
+        slot.height = height_;
+      }
+    }
     mpv_opengl_fbo target{static_cast<int>(direct()?0:fbo_),width_,height_,direct()?0:GL_RGBA8};int flip=direct()?1:0;
-    mpv_render_param params[]={{MPV_RENDER_PARAM_OPENGL_FBO,&target},{MPV_RENDER_PARAM_FLIP_Y,&flip},{MPV_RENDER_PARAM_INVALID,nullptr}};
+    mpv_render_frame_info info{};
+    int64_t mapped = 0;
+    if (leased_ &&
+        mpv_render_context_get_info(
+            render_, {MPV_RENDER_PARAM_NEXT_FRAME_INFO, &info}) >= 0 &&
+        (info.flags & MPV_RENDER_FRAME_INFO_PRESENT) &&
+        !(info.flags &
+          (MPV_RENDER_FRAME_INFO_REDRAW | MPV_RENDER_FRAME_INFO_REPEAT))) {
+      auto before = ff::mono_ns();
+      auto clock = mpv_get_time_ns(player_);
+      mapped = ff::map_target(info.target_time, before, clock, ff::mono_ns());
+    }
+    // BLOCK_VSYNC still needs a real swap receipt. Do not retire that
+    // admission until the host has observed a flip or canceled this frame.
+    if (leased_ && (info.flags & MPV_RENDER_FRAME_INFO_BLOCK_VSYNC))
+      sync_sequence_ = sequence;
+    int block = !mapped;
+    mpv_render_param params[] = {
+        {MPV_RENDER_PARAM_OPENGL_FBO, &target},
+        {MPV_RENDER_PARAM_FLIP_Y, &flip},
+        {MPV_RENDER_PARAM_BLOCK_FOR_TARGET_TIME, &block},
+        {MPV_RENDER_PARAM_INVALID, nullptr}};
     check(mpv_render_context_render(render_,params),"render media frame");
     if(direct()){
       // In direct mode mpv owns the visible window. There is no exported
@@ -374,7 +504,10 @@ class Worker {
       if(render_)mpv_render_context_report_swap(render_);
       return;
     }
-    glFinish();
+    if (leased_)
+      glFlush();
+    else
+      glFinish();
     auto create=reinterpret_cast<PFNEGLCREATEIMAGEKHRPROC>(eglGetProcAddress("eglCreateImageKHR"));
     auto query=reinterpret_cast<PFNEGLEXPORTDMABUFIMAGEQUERYMESAPROC>(eglGetProcAddress("eglExportDMABUFImageQueryMESA"));
     auto export_image=reinterpret_cast<PFNEGLEXPORTDMABUFIMAGEMESAPROC>(eglGetProcAddress("eglExportDMABUFImageMESA"));
@@ -391,7 +524,17 @@ class Worker {
     for(int fd:fds)if(fd>=0)exported.descriptors.push_back(fd);
     ff::require(valid,"media_graphics","Cannot export DMA-BUF planes");
     ff::Json planes=ff::Json::array();for(int i=0;i<count;++i)planes.push_back({{"stride",stride[i]},{"offset",offset[i]}});
-    ff::send_media(channel,{{"event","frame"},{"sequence",sequence},{"displayRevision",display_revision_},{"width",width_},{"height",height_},{"format",format},{"modifier",modifier},{"planes",planes}},exported.descriptors);
+    ff::send_media(channel,
+                   {{"event", "frame"},
+                    {"targetNs", mapped},
+                    {"sequence", sequence},
+                    {"displayRevision", display_revision_},
+                    {"width", width_},
+                    {"height", height_},
+                    {"format", format},
+                    {"modifier", modifier},
+                    {"planes", planes}},
+                   exported.descriptors);
   }
   std::unique_ptr<ff::PresentationFeedback> feedback_;
   SDL_Window* window_=nullptr;SDL_GLContext context_=nullptr;
@@ -414,6 +557,13 @@ class Worker {
   // One worker loads one source, once, so nothing here is reset.
   ff::MediaLoad load_;
   int cached_fd_=-1;
+  uint64_t sync_sequence_ = 0;
+  bool leased_ = false;
+  struct Slot {
+    uint64_t id = 0;
+    GLuint texture = 0, fbo = 0;
+    int width = 0, height = 0;
+  } slots_[3];
   int width_=0,height_=0;GLuint texture_=0,fbo_=0;
   int pending_width_=0,pending_height_=0;
   uint64_t display_revision_=0;

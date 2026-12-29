@@ -156,16 +156,36 @@ int launch_sandbox(int argc, char** argv) {
       const auto runtime = env("XDG_RUNTIME_DIR");
       const std::string display = getenv("WAYLAND_DISPLAY") ? getenv("WAYLAND_DISPLAY") : "wayland-0";
       if (display.empty() || display.front() == '.' || display.find('/') != display.npos) return 2;
-      bind_read_only(args, fs::path(runtime) / display);
+      if (!getenv("FF_KMS_CARD"))
+        bind_read_only(args, fs::path(runtime) / display);
+      else
+        append(args, {"--setenv", "EGL_PLATFORM", "surfaceless"});
       auto pulse = fs::path(runtime) / "pulse/native";
       if (fs::is_socket(pulse)) {
         bind_read_only(args, pulse);
         append(args, {"--setenv", "PULSE_SERVER", "unix:" + pulse.string()});
       }
-      append(args, {"--setenv", "XDG_RUNTIME_DIR", runtime, "--setenv", "WAYLAND_DISPLAY", display,
-                    "--setenv", "SDL_VIDEODRIVER", "wayland", "--setenv", "SDL_VIDEO_WAYLAND_ALLOW_LIBDECOR", "0",
-                    "--setenv", "LD_LIBRARY_PATH", (root / "media").string(), "--setenv", "MALLOC_ARENA_MAX", "2",
-                    "--setenv", "HOME", "/tmp"});
+      append(args, {"--setenv",
+                    "XDG_RUNTIME_DIR",
+                    runtime,
+                    "--setenv",
+                    "WAYLAND_DISPLAY",
+                    display,
+                    "--setenv",
+                    "SDL_VIDEODRIVER",
+                    getenv("FF_KMS_CARD") ? "offscreen" : "wayland",
+                    "--setenv",
+                    "SDL_VIDEO_WAYLAND_ALLOW_LIBDECOR",
+                    "0",
+                    "--setenv",
+                    "LD_LIBRARY_PATH",
+                    (root / "media").string(),
+                    "--setenv",
+                    "MALLOC_ARENA_MAX",
+                    "2",
+                    "--setenv",
+                    "HOME",
+                    "/tmp"});
       // libmpv uses libcurl, which selects its proxy by URL scheme.
       if (online) append(args, {"--setenv", "http_proxy", "http://127.0.0.1:17873",
                                 "--setenv", "https_proxy", "http://127.0.0.1:17873"});

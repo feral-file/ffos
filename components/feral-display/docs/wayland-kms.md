@@ -1,0 +1,106 @@
+# FF1 atomic display output
+
+The shipping launcher remains unchanged. Only an isolated session with
+FF_KMS_CARD set to a primary node uses the new path. It needs exclusive
+seatd access and a progressive mode matching the preferred native dimensions.
+Wide panels default to portrait unless FF_KMS_LANDSCAPE is set. Square
+panels use native coordinates without rotation.
+The plane is responsible for the portrait transform. Neither case requests
+HDR, ten-bit output, a custom clock or an unsupported refresh.
+
+## Binary boundary
+
+Build on Linux with the component Dockerfile and tools/build-ff1.sh.
+For a disconnected build, populate vendor from dependencies.json excluding
+CEF and pass FF_CEF_ARCHIVE as the path of the maintenance release asset.
+For this revision the archive was downloaded with
+
+```sh
+gh release download cef-158.0.7-p1 -R feral-file/ff-display-cef -D /tmp/pin
+(cd /tmp/pin && sha256sum -c SHA256SUMS)
+export FF_CEF_ARCHIVE=$(echo /tmp/pin/*.tar.xz)
+sh tools/build-ff1.sh
+```
+
+The build hashes the archive, recreates the SDK directory, strips the
+installed library and compares it with an independently extracted and
+stripped library. Release changes require updating maintenance/cef-ff1.json
+and reviewing the release patch manifest. The compositor uses public
+Wayland, EGL, libseat, libinput and DRM APIs only. A capsule's provenance
+never changes the device engine. Keep the existing bwrap, browser flags,
+per-occurrence socket, network broker and verified offline capture path.
+
+## Frame contract
+
+The private wlroots backend opens the render node paired with the KMS card.
+No wlroots DRM backend starts. The custom wlr_output carries scene state
+and presentation feedback per isolated client. A native single drawable
+may supply its own DMA-BUF. A scene with extra visible content, a crop,
+a transform mismatch or unsupported color conversion requires wlroots
+rendering. A full opaque scene result may itself scan out directly.
+Host transitions and unsupported plane states use GLES into the owner's
+GBM window. A complex scene plus a host effect can still cost two passes.
+The title and pointer can use an ARGB overlay on compatible direct frames.
+
+## Buffer lifetime
+
+The host caches up to eight framebuffer imports. A pinned descriptor keeps
+the allocation identity stable. A separate lease keeps the client from
+rewriting pixels while the GPU or the display controller reads them.
+
+* With a primary input fence, a timeline-capable renderer and syncobj
+  support, the private server offers linux-drm-syncobj-v1 automatically.
+  For a negotiated use, export the acquire point before finishing the
+  transient output state. Observe successful completion before admission
+  and pass the fence to KMS on direct scanout. Other clients use implicit
+  DMA-BUF readiness, rechecked when the output slot opens.
+* A frame callback permits more production. The browser can have two
+  outstanding scenes in addition to the displayed buffer. Reserve a ready
+  predecessor across a short burst. Prefer a ready successor under sustained
+  oversupply, stale work or interaction. Superseded uses receive discard
+  feedback. There is at most one immutable hardware flip outstanding.
+* A successful ioctl does not retire the old page. Hardware flip events
+  drive presentation feedback. A UI-only change keeps the artwork lease.
+  Ordered release points prevent later discards from releasing older uses.
+  An imported texture holds its lease through the last GPU read. A fallback
+  copy holds its source separately through its GPU fence.
+* The isolated libmpv worker leases three slots. Submission opens admission,
+  release permits reuse, and a matching worker and frame receipt reports a
+  swap. Frame numbers alone can repeat after a worker restart.
+
+## Timing
+
+The default is native 60 Hz. `FF_FIXED_MHZ` selects a supported progressive
+mode by pixel clock and totals within 5 mHz, including fractional rates.
+It takes precedence over `FF_VRR=1`. Variable refresh requires the driver
+capability, CRTC property, valid range and suitable source cadence. Set
+`FF_VRR_RANGE` to a driver-reported narrower range where available.
+For example, `40-60` intersects the EDID range with those limits. A generic
+EDID range alone never enables VRR. Confirm variable intervals with
+hardware timestamps. The owner returns to fixed refresh on idle and
+restores the original property when disabling the output.
+
+The host watches DRM, seat, input, control, browser and worker descriptors.
+An absolute timer handles preparation and retries. A 50 ms service bound
+covers lifecycle and UI expiration. For libmpv 0.42.0 the host maps valid
+nanosecond targets to the monotonic clock and schedules a reachable
+retrace. Recheck target units when upgrading libmpv.
+
+## Qualification and rollback
+
+Run the core suite, then the Linux build above. The optional
+`cmake --build build-ff1/build --target kms-pattern` builds a hardware
+test outside the installed runtime. Use only with exclusive display
+access. It exercises overlay rejection, late readiness and real flips.
+`FF_KMS_TRACE=1` enables per-frame diagnostics. Confirm the primary
+buffer identity, explicit acquire when negotiated, and the flip
+sequence separately from UI changes. Leave tracing off during playback.
+
+The default service still runs under Cage. Do not change the boot path
+until full-screen capture (including the UI plane), cable recovery and
+the display restore service are qualified together. Seat loss and output
+disconnect require process recovery. To roll back an isolated session,
+stop the KMS owner before restarting the normal service without
+`FF_KMS_CARD`. Check the selected mode, transform, watchdog, display
+restore and playback. No engine override or persistent mode change is
+required.

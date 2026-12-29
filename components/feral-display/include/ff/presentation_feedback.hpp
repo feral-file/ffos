@@ -6,13 +6,20 @@
 namespace ff {
 // Optional Wayland compositor feedback. This records compositor-reported
 // presentation, not a camera measurement of the physical panel.
-struct PresentedFrame {uint64_t serial=0,timestamp_ns=0;uint32_t refresh_ns=0,flags=0,clock=0;uint64_t changed_count=0;};
+struct PresentedFrame {
+  uint64_t serial = 0, timestamp_ns = 0;
+  uint32_t refresh_ns = 0, flags = 0, clock = 0;
+  uint64_t changed_count = 0, sequence = 0;
+};
 class PresentationFeedback {
  public:
   explicit PresentationFeedback(SDL_Window* window, bool timing_samples);
   ~PresentationFeedback();
   void before_swap(uint64_t artwork_serial, uint64_t swap_serial);
   void poll();
+  void hardware(uint64_t artwork, uint64_t swap, uint64_t timestamp,
+                bool direct, uint32_t refresh = 16666667,
+                uint64_t sequence = 0);
   // Cage's connection, readable when presentation feedback may have arrived.
   // SDL reads it; this is only for waiting.
   int fd() const;

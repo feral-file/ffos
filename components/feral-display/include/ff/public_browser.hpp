@@ -1,7 +1,9 @@
 #pragma once
-#include <optional>
-#include "ff/cef_health_probe.hpp"
 #include "ff/artwork_watchdog.hpp"
+#include "ff/browser_reservation.hpp"
+#include "ff/cef_health_probe.hpp"
+#include "ff/output_timing.hpp"
+#include <optional>
 #include <sys/types.h>
 
 #include <deque>
@@ -32,6 +34,7 @@ class PublicBrowser {
   void did_present();
   bool has_ready_frame() const;
   // Readable when the browser has committed to the private compositor.
+  void watch(std::vector<int> &);
   int wake_fd() const { return server_ ? ff_browser_server_fd(server_) : -1; }
   bool needs_live_restart() const {
     return restart_on_online_ && playback_.online() && cache_misses_ > 0;
@@ -65,6 +68,7 @@ class PublicBrowser {
   Playback& playback_;
   Presentation& presentation_;
   Occurrence occurrence_;
+  std::shared_ptr<ff_browser_server> server_owner_;
   ff_browser_server* server_ = nullptr;
   ff_browser_view* view_ = nullptr;
   pid_t pid_ = -1;
@@ -100,9 +104,34 @@ class PublicBrowser {
   struct Submission {
     uint64_t host_serial;
     uint32_t nested_commit;
+    uint64_t epoch = 0;
     std::chrono::steady_clock::time_point submitted;
   };
   std::deque<Submission> submissions_;
+  struct Candidate {
+    ff_browser_frame frame;
+    std::shared_ptr<void> lease;
+    uint32_t commit;
+    uint64_t revision, epoch;
+    int64_t captured;
+    bool ready = false;
+    int64_t ready_ns = 0;
+    bool recheck = false;
+    int watch_fd() const {
+      return frame.acquire >= 0 ? frame.acquire : frame.fd[0];
+    }
+  };
+  std::deque<Candidate> queue_;
+  BrowserReservation reservation_;
+  uint64_t latch_epoch_ = 0;
+  uint64_t produced_ = 0, ready_ = 0, superseded_ = 0, submitted_ = 0,
+           displayed_ = 0;
+  uint64_t epoch_ = 0;
+  uint32_t latched_ = 0;
+  bool confirmed_ = false;
+  void reset_reservation();
+  void collect();
+  void discard(uint32_t, const char *reason = "invalid");
   bool capture_replay_ = false, mixed_cache_ = false, restart_on_online_ = false;
   // Live network observation for online web artworks (feral-file#3635): collect
   // observed GET/HEAD/OPTIONS URLs without fetching response bodies over CDP,

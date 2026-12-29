@@ -6,13 +6,15 @@ extern "C" {
 struct ff_browser_server;
 struct ff_browser_view;
 struct ff_browser_frame {
-  int width, height, count, compositor_copies, layout_ready;
+  int width, height, count, compositor_copies, opaque, layout_ready;
   uint32_t format;
   uint64_t modifier;
+  int acquire;
   int fd[4];
   uint32_t stride[4], offset[4];
 };
 struct ff_browser_server *ff_browser_server_create(void);
+struct ff_browser_server *ff_browser_server_for_output(int card, int fences);
 int ff_browser_server_listen(struct ff_browser_server *server, const char *path);
 void ff_browser_server_destroy(struct ff_browser_server *server);
 void ff_browser_server_poll(struct ff_browser_server *server);
@@ -28,8 +30,10 @@ void ff_browser_frame_unlock(void *buffer);
 void ff_browser_view_redraw(struct ff_browser_view *view);
 void ff_browser_view_frame_requested(struct ff_browser_view *view);
 uint32_t ff_browser_view_take_commit(struct ff_browser_view *view);
-void ff_browser_view_complete(struct ff_browser_view *, uint32_t commit, uint64_t timestamp_ns,
-                                  uint32_t refresh_ns, uint32_t flags);
+void ff_browser_view_complete(struct ff_browser_view *, uint32_t commit,
+                              uint64_t timestamp_ns, uint32_t refresh_ns,
+                              uint32_t flags, uint64_t sequence);
+void ff_browser_flush(struct ff_browser_server *);
 void ff_browser_view_presented(struct ff_browser_view *view);
 void ff_browser_view_resize(struct ff_browser_view *view, int width, int height);
 void ff_browser_view_pointer(struct ff_browser_view *view, double x, double y);

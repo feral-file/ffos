@@ -21,6 +21,12 @@ class Server {
   Server(const std::string& path, Protocol& protocol, std::function<int64_t()> clock = {},
          size_t admission_threshold = default_admission_threshold);
   ~Server();
+  void watch(std::vector<int> &fds) const {
+    fds.push_back(listener_);
+    for (auto &c : clients_)
+      if (!c.eof)
+        fds.push_back(c.fd);
+  }
   void poll(Phase phase = Phase::frame);
  private:
   struct Client {
