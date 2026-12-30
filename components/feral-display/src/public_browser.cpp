@@ -136,6 +136,7 @@ PublicBrowser::PublicBrowser(Playback& p, Presentation& ui, Occurrence o,
     }
     bundle_prefix_ = "https://ff-player.internal/" + uuid() + "/";
     auto bounds = presentation_.bounds(occurrence_.display);
+    size_.emplace(bounds.width, bounds.height);
     server_ = ff_browser_server_create();
     require(server_, "browser_compositor", "Cannot initialize private Wayland compositor");
     require(ff_browser_server_listen(server_, (profile_ + "/wayland").c_str()) == 0,
@@ -877,12 +878,6 @@ bool PublicBrowser::bundled_request(const Json& p, const std::string& session) {
       load_frame_ = frames.count;
       ff_browser_view_redraw(view_);
       if (!decoration_) playback_.committed(id);
-    } else if (event.starts_with("configured/")) {
-      auto revision = std::to_string(occurrence_.display_revision);
-      if (event.substr(11) == revision && configured_revision_ != occurrence_.display_revision) {
-        configured_revision_ = occurrence_.display_revision;
-        configuration_frame_ = frames.count;
-      }
     } else if (event == "error")
       fail("Bundled GLB renderer reported a loading or graphics error");
     data = "{}";
@@ -1141,11 +1136,10 @@ void PublicBrowser::poll() {
         presentation_.accelerated(frames.capture, dma, std::move(producer), true);
         ff_browser_view_frame_requested(view_);
         auto b = presentation_.bounds(occurrence_.display);
+        // Size only. Holding frames back until the model page confirms a new
+        // background or scaling stops its drawing (see ResizeSettle).
         frames.capture.display_revision =
-            frame.layout_ready && frame.width == b.width && frame.height == b.height &&
-                    (!bundled_ || decoration_ ||
-                     (configured_revision_ == occurrence_.display_revision &&
-                      frames.count + 1 > configuration_frame_))
+            frame.layout_ready && frame.width == b.width && frame.height == b.height
                 ? occurrence_.display_revision
                 : 0;
         frames.captured();
@@ -1192,7 +1186,6 @@ void PublicBrowser::apply_page_background() {
 
 void PublicBrowser::update() {
   const auto previous_revision=occurrence_.display_revision;
-  const auto old_bounds=presentation_.bounds(occurrence_.display);
   if (playback_.desired() && playback_.desired()->id == id) {
     occurrence_.display = playback_.desired()->display;
     occurrence_.display_revision = playback_.desired()->display_revision;
@@ -1207,18 +1200,9 @@ void PublicBrowser::update() {
   // when the setting changed; restart the occurrence to do the same.
   if (hinted_fill_ && *hinted_fill_ != (occurrence_.display.value("scaling", "fit") == "fill")) hint_stale_ = true;
   auto b = presentation_.bounds(occurrence_.display);
-  // Some CEF Views builds retain the old fullscreen buffer indefinitely.
-  // If no reflow reaches composition, reopen at the requested dimensions.
-  // A fresh worker begins with those dimensions and does not arm this timer.
-  if(b.width!=old_bounds.width || b.height!=old_bounds.height)
-    resize_started_at_=std::chrono::steady_clock::now();
-  const auto& composed=playback_.composition();
-  if(resize_started_at_ && composed.is_object() && composed.value("occurrence","")==id &&
-     composed.value("displayRevision",uint64_t(0))==occurrence_.display_revision)
-    resize_started_at_.reset();
+  const bool resized = size_->update(b.width, b.height, std::chrono::steady_clock::now());
   ff_browser_view_resize(view_, b.width, b.height);
-  if(previous_revision!=occurrence_.display_revision &&
-     b.width==old_bounds.width && b.height==old_bounds.height)ff_browser_view_redraw(view_);
+  if (previous_revision != occurrence_.display_revision && !resized) ff_browser_view_redraw(view_);
 }
 void PublicBrowser::input(const Json& p) {
   if (failed_) return;
