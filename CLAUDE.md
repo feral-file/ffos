@@ -2,19 +2,8 @@
 
 @AGENTS.md
 
-`AGENTS.md`, imported above, is the repository contract for every coding
-agent, Claude Code included. This file adds no rules; change `AGENTS.md`.
+`AGENTS.md`, imported above, is the single source of truth for every coding agent in this repository. This shim adds no rules; edit `AGENTS.md` instead.
 
-Two of its sections are mandatory above all else:
-
-- "Release guardrail: ISO image builds": never dispatch any publishing
-  workflow on the `release` branch or with `environment=Production`, and
-  dispatch a `staging` build only after showing every input and getting the
-  user's confirmation in this session.
-- "Branch flow guardrail": branch from `develop`, open PRs against `develop`,
-  merge only into `develop`.
-
-Where the detail lives:
-
-- Per-component instructions: `components/*/AGENTS.md`.
-- Build layers: `README.md`. Device update and recovery flows: `docs/`.
+Mandatory guardrails in `AGENTS.md` (pinned by `scripts/verify.sh` and `scripts/test-agent-branch-flow-guard.sh`):
+- "Release guardrail: ISO image builds"
+- "Branch flow guardrail"
