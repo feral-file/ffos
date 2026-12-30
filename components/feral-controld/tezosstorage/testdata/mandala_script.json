@@ -1,0 +1,292 @@
+{
+ "code": [
+  {
+   "prim": "storage",
+   "args": [
+    {
+     "prim": "pair",
+     "args": [
+      {
+       "prim": "pair",
+       "args": [
+        {
+         "prim": "pair",
+         "args": [
+          {
+           "prim": "pair",
+           "args": [
+            {
+             "prim": "address",
+             "annots": [
+              "%admin"
+             ]
+            },
+            {
+             "prim": "mutez",
+             "annots": [
+              "%credit"
+             ]
+            }
+           ]
+          },
+          {
+           "prim": "pair",
+           "args": [
+            {
+             "prim": "big_map",
+             "args": [
+              {
+               "prim": "nat"
+              },
+              {
+               "prim": "address"
+              }
+             ],
+             "annots": [
+              "%ledger"
+             ]
+            },
+            {
+             "prim": "big_map",
+             "args": [
+              {
+               "prim": "string"
+              },
+              {
+               "prim": "bytes"
+              }
+             ],
+             "annots": [
+              "%metadata"
+             ]
+            }
+           ]
+          }
+         ]
+        },
+        {
+         "prim": "pair",
+         "args": [
+          {
+           "prim": "pair",
+           "args": [
+            {
+             "prim": "key",
+             "annots": [
+              "%mint_key"
+             ]
+            },
+            {
+             "prim": "address",
+             "annots": [
+              "%minter"
+             ]
+            }
+           ]
+          },
+          {
+           "prim": "pair",
+           "args": [
+            {
+             "prim": "nat",
+             "annots": [
+              "%next_id"
+             ]
+            },
+            {
+             "prim": "big_map",
+             "args": [
+              {
+               "prim": "pair",
+               "args": [
+                {
+                 "prim": "address"
+                },
+                {
+                 "prim": "pair",
+                 "args": [
+                  {
+                   "prim": "address"
+                  },
+                  {
+                   "prim": "nat"
+                  }
+                 ]
+                }
+               ]
+              },
+              {
+               "prim": "unit"
+              }
+             ],
+             "annots": [
+              "%operators"
+             ]
+            }
+           ]
+          }
+         ]
+        }
+       ]
+      },
+      {
+       "prim": "pair",
+       "args": [
+        {
+         "prim": "pair",
+         "args": [
+          {
+           "prim": "bool",
+           "annots": [
+            "%paused"
+           ]
+          },
+          {
+           "prim": "option",
+           "args": [
+            {
+             "prim": "address"
+            }
+           ],
+           "annots": [
+            "%pending_admin"
+           ]
+          }
+         ]
+        },
+        {
+         "prim": "pair",
+         "args": [
+          {
+           "prim": "big_map",
+           "args": [
+            {
+             "prim": "address"
+            },
+            {
+             "prim": "pair",
+             "args": [
+              {
+               "prim": "nat"
+              },
+              {
+               "prim": "mutez"
+              }
+             ]
+            }
+           ],
+           "annots": [
+            "%shareholders"
+           ]
+          },
+          {
+           "prim": "big_map",
+           "args": [
+            {
+             "prim": "nat"
+            },
+            {
+             "prim": "pair",
+             "args": [
+              {
+               "prim": "nat",
+               "annots": [
+                "%token_id"
+               ]
+              },
+              {
+               "prim": "map",
+               "args": [
+                {
+                 "prim": "string"
+                },
+                {
+                 "prim": "bytes"
+                }
+               ],
+               "annots": [
+                "%token_info"
+               ]
+              }
+             ]
+            }
+           ],
+           "annots": [
+            "%token_metadata"
+           ]
+          }
+         ]
+        }
+       ]
+      }
+     ]
+    }
+   ]
+  }
+ ],
+ "storage": [
+  [
+   {
+    "prim": "Pair",
+    "args": [
+     {
+      "prim": "Pair",
+      "args": [
+       {
+        "bytes": "000015126fe74233eb25141f32c7dcfcba43f6f7f680"
+       },
+       {
+        "int": "11008562500"
+       }
+      ]
+     },
+     {
+      "prim": "Pair",
+      "args": [
+       {
+        "int": "1223"
+       },
+       {
+        "int": "1224"
+       }
+      ]
+     }
+    ]
+   },
+   {
+    "prim": "Pair",
+    "args": [
+     {
+      "bytes": "006778c7ec7633a6f3bf32b7ee57ce3a8659922d81390d8dd2cb438683ff90b6cf"
+     },
+     {
+      "bytes": "0000613794fc2395bc662f5a4a1056b3fffa2cfe1b63"
+     }
+    ]
+   },
+   {
+    "int": "857"
+   },
+   {
+    "int": "1225"
+   }
+  ],
+  {
+   "prim": "Pair",
+   "args": [
+    {
+     "prim": "False"
+    },
+    {
+     "prim": "None"
+    }
+   ]
+  },
+  {
+   "int": "1226"
+  },
+  {
+   "int": "1227"
+  }
+ ]
+}

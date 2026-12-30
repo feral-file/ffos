@@ -176,6 +176,10 @@ func (s *Service) ItemHealths(items []dp1playlist.PlaylistItem, skipped []int) [
 	now := s.now()
 	out := make([]ItemHealth, len(sources))
 	for i, src := range sources {
+		if unsupportedSource(src) {
+			out[i] = unsupportedHealth(skippedAt[i])
+			continue
+		}
 		rec := records[src]
 		h := itemHealthOf(rec)
 		h.Skipped = skippedAt[i]
@@ -231,6 +235,11 @@ func (s *Service) Report(items []dp1playlist.PlaylistItem, skipped []int) ([]Rep
 		if i < len(health) {
 			rows[i].Skipped = health[i].Skipped
 			rows[i].Unskipped = health[i].Unskipped
+			if unsupportedSource(in[i].Source) {
+				rows[i].State, rows[i].Category = health[i].State, health[i].Category
+				rows[i].Reason, rows[i].Layer = health[i].Reason, health[i].Layer
+				rows[i].Issue, rows[i].IssueSince, rows[i].NextCheckAt = "", "", ""
+			}
 		}
 	}
 	return rows, nil

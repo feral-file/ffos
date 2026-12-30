@@ -15,6 +15,13 @@ These instructions apply to `components/feral-display/`. The player takes admitt
 | Rendering and presentation | `src/public_browser.cpp`, `src/media_client.cpp`, `src/presentation.cpp` | CEF and libmpv produce frames and observations. The host owns composition, input routing and the decision to report presentation. |
 | Artwork access | `src/sandbox.cpp`, `egress/`, `src/artwork_cache.cpp`, `src/cache_client.cpp` | Preserve worker isolation and network grants. Remote CEF and eligible media share a disposable cache budget of 30 days and 1 GiB by default. Local inputs bypass it. Controld owns its separate downloaded bundles. |
 
+## Host, controld, and watchdog boundaries
+
+- **Authority split:** Controld owns controller auth/authz, provisioning/pairing, device operations, source fetching and verification, cache mutation/capture, external compatibility, and device sleep schedules; it must not run competing playlist timers. The host is the sole playlist schedule executor (`selected`, navigation `committed`, and host `presented` are distinct; SQLite commits durable intent before admitting an operation; restarted processes get new instance IDs; repeated URLs get distinct occurrence IDs). Controld reaches the host only through typed operations on the `playerlink` Unix socket (no CDP fallback).
+- **Watchdog vs host recovery:** Watchdog and systemd own host termination, GPU failure escalation, resource pressure, and device reboot policy. Host recovery is limited to three renderer replacements at 1/2/4 seconds; brief frames do not replenish that budget (explicit selection or 60 seconds presented does), and sleep/stop cancels pending retries. The host never claims to survive its own death or a wedged shared GPU.
+- **Browser and media isolation:** Web works load at their original top-level URL (`data:` sources are served at a random per-work `*.localhost` origin); popups, context menus, and permissions are denied; top-level web works receive per-work downloads staged under `/profile/downloads` and only the frozen two-method `window.ff1` (`showFiles`/`hideFiles`) bridge, never an injected label, cursor, or playback bridge. Each artwork browser gets a fresh non-shared request context, and software and bundled-renderer contexts never share resource factories. Direct audio/video runs in a bubblewrap libmpv worker with no playback DB, home, control socket, D-Bus, or general mpv command interface; the decoder cannot advance a playlist (the host owns EOS and fences every observation to its occurrence).
+- **Composition and UI:** Borrowed CEF DMA-BUFs are copied once on GPU during their callback (`glFinish` completes the copy before reuse; no CPU readback, no poll-and-drop). Host control, drawing, and shutdown run as scheduled CEF UI tasks with a 60 Hz external BeginFrame clock and at most one copy per artwork between host turns. Native SDL/Pango/QR UI sits outside artwork DOMs; the host owns one pointer, held-key/button state, and focus target, releasing state against the old target before destruction or disconnect. Composition uses a nonblocking Wayland swap (Cage owns vsync), and a skipped composition never acknowledges presentation.
+
 ## Coding rules
 
 - Keep decisions that can be computed from values in `ff_core`. Pass the needed settings, occurrence or time explicitly. A test for display precedence should run with plain values and no SQLite, socket, graphics device or clock.
@@ -27,7 +34,7 @@ These instructions apply to `components/feral-display/`. The player takes admitt
 
 ## Verification
 
-Run these commands from this directory for playback and display changes. On a fresh checkout, fetch the pinned core headers first with `python3 tools/fetch-dependencies.py --without-cef`.
+Run these commands from this directory for playback and display changes. On a fresh checkout, fetch the pinned core headers first with `python3 tools/fetch-dependencies.py --core-only`.
 
 ```sh
 cmake -S . -B build-core
@@ -37,4 +44,4 @@ ctest --test-dir build-core --output-on-failure
 
 Test pure decisions directly, then cover the observable effect through Playback or the socket. Use a temporary real Store for persistence and restart behavior. For socket changes, run controld's `playerlink` tests with `FF_NATIVE_CORE` pointing to the absolute path of the freshly built `ff-player-core`. For renderer, isolation or packaging changes, use the Linux `tools/build-ff1.sh` path from the Build Native Player workflow. Verify device-specific claims with actual frames, the active decoder or worker namespace as appropriate.
 
-The [migration guide](docs/MIGRATION.md) maps the external service boundaries. The [socket contract](protocol/README.md) defines what callers can observe.
+The [socket contract](protocol/README.md) defines what callers can observe.

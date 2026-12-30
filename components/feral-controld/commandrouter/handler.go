@@ -142,6 +142,8 @@ type handler struct {
 	// verification is on.
 	verifySignatures bool
 	activeVerdict    *sigverify.Active
+	// signatureBaseline is nil with verification off.
+	signatureBaseline *SignatureBaseline
 }
 
 func SetContentPolicy(h Handler, policy *contentpolicy.Store, logger *zap.Logger) {
@@ -330,6 +332,9 @@ type SignatureVerificationOptions struct {
 	// actually reaches the player, for the status poller's player_status
 	// annotation (see sigverify.Active). Optional.
 	Active *sigverify.Active
+	// Baseline, when non-nil, refuses replay of history from before
+	// verification was enforced (see SignatureBaseline).
+	Baseline *SignatureBaseline
 }
 
 // SetSignatureVerification turns on DP-1 signature verification of every
@@ -353,6 +358,7 @@ func SetSignatureVerification(h Handler, opts SignatureVerificationOptions, logg
 func (h *handler) setSignatureVerification(opts SignatureVerificationOptions) {
 	h.verifySignatures = true
 	h.activeVerdict = opts.Active
+	h.signatureBaseline = opts.Baseline
 }
 
 func New(
@@ -441,7 +447,7 @@ func (h *handler) Process(ctx context.Context, command commands.Command) (interf
 	// keeps the caller's ctx and is controller tier anyway) carry none and are
 	// governed by the transport policy instead.
 	if p, ok := control.PrincipalFrom(ctx); (ok && !control.Permits(p, string(commandType), command.RawArguments)) ||
-		(!ok && commandType == commands.CMD_CLEAR_DISPLAY_CACHE) {
+		(!ok && control.RequiresEnvelope(string(commandType))) {
 		h.logger.Warn("Rejecting command outside the controller's tier",
 			zap.String("command", commandType.String()), zap.String("role", string(p.Role)))
 		return nil, ErrPermissionDenied
@@ -601,6 +607,9 @@ func (h *handler) Process(ctx context.Context, command commands.Command) (interf
 		if failure != nil {
 			return failure, nil
 		}
+		if h.verifySignatures && !h.signatureBaseline.Allows(recordID) {
+			return nil, &sigverify.RefusedError{Reason: "played before signatures were checked"}
+		}
 		item := record.Item
 		title, _ := item["title"].(string)
 		if title == "" {
@@ -629,7 +638,7 @@ func (h *handler) Process(ctx context.Context, command commands.Command) (interf
 		// re-admitted as "curated" and filtered out — History would offer a
 		// work it can never put back. An unrecognized stored value falls back
 		// to the strict curated default rather than failing the replay.
-		replayArgs := map[string]interface{}{"dp1_call": dp1Call}
+		replayArgs := map[string]interface{}{"dp1_call": dp1Call, derivedDocumentHint: derivedDocument{}}
 		if recorded := record.Context; recorded != "" {
 			if normalized, ctxErr := contentpolicy.NormalizeContext(recorded); ctxErr == nil {
 				replayArgs["contentContext"] = string(normalized)
@@ -752,6 +761,8 @@ func (h *handler) Process(ctx context.Context, command commands.Command) (interf
 		// (no segments) is indistinguishable from "no series groups",
 		// which rememberSeriesCast treats as nothing to remember.
 		var seriesCastPlan dp1.CastPlan
+		// seriesCastSeq is this request's rememberSeriesCast entry, to settle.
+		var seriesCastSeq uint64
 		if commandType == commands.CMD_DISPLAY_PLAYLIST {
 			// deviceSeriesMode is read once per display request attempt and shared by
 			// every branch below, so a device override applies identically
@@ -787,6 +798,9 @@ func (h *handler) Process(ctx context.Context, command commands.Command) (interf
 			// in-process call can.
 			recastSource, isRecast := command.Arguments[recastSchedulerSourceHint].(playlistschedule.Source)
 			delete(command.Arguments, recastSchedulerSourceHint)
+			_, derived := command.Arguments[derivedDocumentHint].(derivedDocument)
+			derived = derived || isRecast
+			delete(command.Arguments, derivedDocumentHint)
 			// The content-policy lock is taken further down, immediately before
 			// the filter, NOT here: URL and dynamic resolution between here and
 			// there are network-bound (the shared 30s HTTP timeout on a
@@ -866,6 +880,11 @@ func (h *handler) Process(ctx context.Context, command commands.Command) (interf
 				}
 
 				playlist, seriesCastPlan, err = h.dp1.ProcessPlaylistURLForCast(ctx, url, deviceSeriesMode)
+				// A refused signature is the publisher's current answer, not a
+				// network fault: no older cached copy stands in for it.
+				if sigverify.IsRefused(err) {
+					return nil, err
+				}
 				if err != nil {
 					// Live DP-1 resolution failed — most commonly, the
 					// device has no network right now. Fall back to the
@@ -941,6 +960,12 @@ func (h *handler) Process(ctx context.Context, command commands.Command) (interf
 					return nil, fmt.Errorf("failed to unmarshal playlist: %w", checks.decodeErr)
 				}
 				playlist = checks.playlist
+				// Before the dynamic hydration below, so a refused document's
+				// query is never run.
+				if err = checks.verdict.Refusal(); err != nil && !derived {
+					h.logSignatureVerdict(checks.verdict, playlist.ID, "")
+					return nil, err
+				}
 				if original == nil {
 					original = playlistBytes
 				}
@@ -990,6 +1015,7 @@ func (h *handler) Process(ctx context.Context, command commands.Command) (interf
 						schedulerSource = playlistschedule.Source{
 							StaticDocument: playlistBytes,
 							Verdict:        playlist.Verification,
+							Derived:        derived,
 						}
 					}
 					playlist = &narrowed
@@ -1048,7 +1074,7 @@ func (h *handler) Process(ctx context.Context, command commands.Command) (interf
 			// as `return nil, filterErr` never assigns err, but every
 			// rejection leaves result without ok:true (it is nil until the
 			// player send, and the send's own reply otherwise).
-			seriesCastSeq := h.rememberSeriesCast(*playlist, seriesCastPlan, contentContext, schedulerSource)
+			seriesCastSeq = h.rememberSeriesCast(*playlist, seriesCastPlan, contentContext, schedulerSource)
 			// preFilterPlan/preFilterItems/preFilterDeviceMode feed
 			// RandomPicksFromNarrowed's lockstep walk below, which is only
 			// valid against Narrow's own UNFILTERED output (see that
@@ -1138,7 +1164,7 @@ func (h *handler) Process(ctx context.Context, command commands.Command) (interf
 			if h.onchfs != nil {
 				items, wait := deviceLocalOpening(playlist.Items, command.Arguments["startItem"])
 				h.onchfs.ForgetFailures()
-				h.onchfs.Ensure(ctx, items, wait)
+				h.onchfs.Ensure(offlinecache.WithOpening(ctx), items, wait)
 			}
 			command.Arguments["contentContext"] = string(contentContext)
 			schedulerSource.ContentContext = string(contentContext)
@@ -1426,11 +1452,12 @@ func (h *handler) Process(ctx context.Context, command commands.Command) (interf
 		// Captured here: the verdict describes the document as resolved, and
 		// the identity is read from the same document so it cannot drift.
 		var castVerdict *sigverify.Verdict
-		var castPlaylistID string
+		var castPlaylistID, castRefreshKey string
 		if commandType == commands.CMD_DISPLAY_PLAYLIST && playlist != nil {
 			command.Original = playlist.Original
 			castVerdict = playlist.Verification
 			castPlaylistID = playlist.ID
+			castRefreshKey = playlist.RefreshKey()
 		}
 		// unplaced: the host may keep showing the outgoing document at the
 		// reply's generation (or later) under the same id, so no fence names
@@ -1515,7 +1542,11 @@ func (h *handler) Process(ctx context.Context, command commands.Command) (interf
 					// playlistUrl/dynamicQuery of its own — would otherwise
 					// leave the refresher with no way to learn the original
 					// source (feralfile-bot F1 on PR #454, 2026-11-10 14:15).
-					h.scheduler.SetRefreshSource(castPlaylistID, schedulerSource)
+					h.scheduler.SetRefreshSource(castRefreshKey, schedulerSource)
+					// Before the push lock is released: a refresh waiting for
+					// it records its plan only on an accepted entry
+					// (recordRefreshedPlan). The defer settles the rest.
+					h.settleSeriesCast(seriesCastSeq, true)
 				}
 			})
 		default:
@@ -1554,6 +1585,14 @@ func (h *handler) Process(ctx context.Context, command commands.Command) (interf
 		// Force refresh status poller
 		if h.statusPoller != nil {
 			h.statusPoller.ForceRefresh()
+		}
+		// A static-first cast has not run its dynamicQuery yet: the refresh
+		// pass appends the results without interrupting the current work. A
+		// recastForMode re-display of one asks too, though it carries no query:
+		// it outdates a refresh still in flight, which then sends nothing.
+		if commandType == commands.CMD_DISPLAY_PLAYLIST && playlist.QueryAppended() &&
+			h.policyRefresher != nil && playerresponse.OK(result) {
+			h.policyRefresher.ForceRefresh()
 		}
 
 		return result, nil

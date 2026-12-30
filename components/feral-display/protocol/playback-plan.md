@@ -19,7 +19,7 @@ another occurrence. Neither a URL nor a slot identifies a presentation.
 Keep the original identity separate from the digest of the executable plan.
 A refresh with different text must invalidate the card cache even for the same URL.
 
-The [replay contract](../docs/OFFLINE.md#replay-instructions) binds the current
+The [replay contract](#replay-contract) binds the current
 offline resources to that source at occurrence start. Controld publishes the
 online and offline actions with the resource table. Display reports dependencies,
 executes the actions, and enforces isolation without a controller round trip.
@@ -73,6 +73,31 @@ with resolved plans outside the playlist in `planDocuments`. On restore,
 unmarked older documents lose any conflicting extensions. The projection
 changes the native document digest. It is never a substitute for the original
 signed document or its verification verdict.
+
+## Replay contract
+
+The player owns disposable browser and libmpv media caches under `~/.cache/player-artworks` (30 days and 1 GiB by default); local files and captured artwork bypass them. Controld owns explicit downloads, automatic capture, content-addressed blobs, and GC in its offline store; the player reads that store directly (no cache broker runs in controld).
+
+### Device-local `.invalid` works
+
+`onchfs`, `web3`, and IPFS works have a host under `.invalid`. Controld reads them and stores an automatic record; the player opens only that. A file the store does not hold fails and never goes to the network. An `onchfs` work runs with no network at all. A `web3` or IPFS page may load other hosts live, and its own files over 32 MiB are streamed from the store in every mode. On an IPFS host a query that matches nothing is ignored, because the path already names one file.
+
+### `replayV1` file contract
+
+Downloads, promotion, and clear can occur after a cast, so controld publishes the replay decision with the resources in one atomic rename of `items/<sha256(source)>.json`. Display reads this contract at occurrence start, including on cold boot.
+
+`replayV1` sits at the top level for both ordinary and automatic records. An automatic website fallback uses `{"online":"live","offline":"mixed","onlineUntil":0,"web":"allow"}`.
+
+| Required field | Execution |
+| --- | --- |
+| `online` | Use live rendering, mixed resources until the deadline, or isolated replay. |
+| `offline` | Mixed uses available resources with network disabled. Isolated remains isolated. |
+| `onlineUntil` | Earliest Unix expiry in seconds for online mixed replay. Zero means expired for that mode. |
+| `web` | Browser actions are `allow`, `live`, `needsRecapture` (live online, error offline), and `reject`. |
+
+The shared resource table carries request identity, redirects, response headers, MIME, coverage, and content hashes. Display checks source, capsule identity, method, header support, and isolation before serving bytes; invalid instructions fail closed. Only records without `replayV1` use the pre-upgrade policy adapter.
+
+An occurrence pins its capture manifest and holds temporary hardlinks to available blobs, releasing them on retirement; atomic recapture takes effect on the next play. Mixed online playback fetches large full GETs live so a cache miss reaches the selected gateway. Small browser responses travel over the private engine pipe; for large GETs the worker receives read-only mounts served through a CEF resource handler that verifies the open file's digest before streaming while retaining captured response headers. Native media receives a read-only descriptor.
 
 ## Compatibility
 

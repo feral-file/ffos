@@ -44,14 +44,14 @@ const ShutdownCloseBudget = 250 * time.Millisecond
 // notifyQueue coalesces per item (see its doc), so this is the real
 // dimension that grows.
 //
-// Sized at one max-size playlist (dp1MaxPlaylistItems): the largest burst
-// a SINGLE command can produce, so no one downloadPlaylist or
-// clearPlaylistCache can overrun it on its own.
+// Sized at commandBurstItems. downloadPlaylist queues at most
+// dp1.MAX_PLAYLIST_ITEMS_LIMIT items, so one call cannot overrun it on its
+// own; clearPlaylistCache of a playlist record longer than this can.
 //
 // This is emphatically NOT a guarantee that drops cannot happen. Several
 // producers can exceed it in aggregate, and the design accepts that:
 //   - commandrouter's `heavy` rate-limit gate admits downloadPlaylist in
-//     bursts, so several max-size playlists can be accepted back to back,
+//     bursts, so several downloads can be accepted back to back,
 //     each emitting its whole "queued" burst synchronously from admission.
 //   - enforceDiskLimit's eviction sweep emits one not_cached per evicted
 //     item, bounded by the store's record count — which MaxStatusItems'
@@ -69,13 +69,13 @@ const ShutdownCloseBudget = 250 * time.Millisecond
 // An earlier revision sized this at 256 "well above what a single
 // playlist could plausibly enqueue in a burst". That was wrong in the
 // direction that matters: enqueue emits one "queued" per item and
-// downloadPlaylist drives it in a tight serial loop, so a full-size
-// playlist produced 1024 notifications — 4x that queue — before the
+// downloadPlaylist drives it in a tight serial loop, so a 1024-item
+// download then produced 1024 notifications — 4x that queue — before the
 // worker, which does a relayer round trip plus a hub-WS fan-out per
 // notification, could plausibly drain even a fraction. Accepted items
 // silently lost their state transitions on a completely healthy
 // transport, not just a wedged one.
-const notifyQueueCapacity = dp1MaxPlaylistItems
+const notifyQueueCapacity = commandBurstItems
 
 // Notifier implements ProgressObserver by dual-sending offline_cache_status
 // over the relayer (remote) and hub WS (local) paths, mirroring

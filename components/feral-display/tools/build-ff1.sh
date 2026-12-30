@@ -10,8 +10,8 @@ digest=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["sha256
 curl --fail --location --retry 3 -o "$archive" "$url"
 echo "$digest  $archive" | sha256sum -c -
 tar -xf "$archive" -C "$trial/sdk" --strip-components=1
-python3 tools/fetch-dependencies.py --without-cef
-python3 tools/verify-vendor.py --without-cef
+python3 tools/fetch-dependencies.py
+python3 tools/verify-vendor.py
 sh tools/build-presentation.sh
 export PATH="$PWD/build-presentation/prefix/bin:$PATH"
 export PKG_CONFIG_PATH="$PWD/build-presentation/prefix/lib/pkgconfig:$PWD/build-presentation/prefix/share/pkgconfig"

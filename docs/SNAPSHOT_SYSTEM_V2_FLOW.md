@@ -83,7 +83,7 @@ To install a specific signed ISO over OTA, run the updater as root with its HTTP
 sudo /root/scripts/feral-updater.sh --image https://updates.example.com/download/FF1-3.2.4.iso
 ```
 
-The updater uses the same lock, download, signature verification, state carry, and one-shot boot as a scheduled full-image OTA. The signature must be available at the ISO URL with `.sig` appended. A successful update reboots the device. The installed image supplies the branch and endpoint for future scheduled updates.
+The updater uses the same lock, download, signature verification, state carry, and one-shot boot as a scheduled full-image OTA. The signature must be available at the ISO URL with `.sig` appended. A device running a develop or feature-branch image skips the signature check for scheduled updates, `--image` and recovery images alike: its image carries `/root/.ff1-accept-unsigned-updates`, which staging and release images never do, and an update to one of those turns the check back on. A successful update reboots the device. The installed image supplies the branch and endpoint for future scheduled updates.
 
 **V1 difference** — In v1, OTA wrote boot files directly to `/boot`, updated mkinitcpio in chroot, and set the btrfs default to `@ota_new` before rebooting. v2 defers writing to `/boot` until after a successful candidate boot and uses a one-shot entry so a bad update does not change the default.
 
@@ -435,7 +435,7 @@ Rough sequence:
 3. **Skip if:** recovery version equals the factory reset version (read from `@factory_reset/home/feralfile/ff1-config.json`), equals the recovery candidate version (read from `@recovery_candidate/home/feralfile/ff1-config.json`), or equals a previously failed version (stored in `/home/feralfile/.state/failed_recovery_version`).
 4. Remove any leftover `@recovery_candidate_old` or `@recovery_candidate_new`.
 5. Snapshot `@factory_reset` → `@recovery_candidate_new`.
-6. Download the recovery ISO and signature; verify signature.
+6. Download the recovery ISO and verify its signature (skipped on a development image, as for OTA).
 7. Mount ISO and SquashFS; rsync into `@recovery_candidate_new`; extract and store boot files in the snapshot.
 8. Bind-mount boot dir and run **`post-extraction.sh`** inside `@recovery_candidate_new`.
 9. **Atomic swap:** rename `@recovery_candidate` → `@recovery_candidate_old`, `@recovery_candidate_new` → `@recovery_candidate`, then delete `@recovery_candidate_old`.

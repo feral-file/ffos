@@ -1,5 +1,10 @@
 // Load only the role needed in this process. In particular, the limited-address-
 // space media decoder must not map Chromium or initialize the Go runtime.
+#include "ff/artwork_watchdog.hpp"
+#include "ff/gamepad_events.hpp"
+#include <cerrno>
+#include <cstdlib>
+#include <unistd.h>
 #include <dlfcn.h>
 #include <filesystem>
 #include <fstream>
@@ -15,10 +20,18 @@ int launch_sandbox(int argc, char** argv);
 static void die_first() { std::ofstream("/proc/self/oom_score_adj") << 1000; }
 __attribute__((no_stack_protector)) int main(int argc, char** argv) {
   std::string_view role = argc > 1 ? argv[1] : "";
+  if (role == "--artwork-watchdog") return ff::artwork_watchdog_main(argc, argv);
   const char* library = "libff_host.so";
   const char* symbol = "ff_host";
   bool cef_child = false;
+  int gamepad_relay = -1;
   if (role == "--launch-browser" || role == "--launch-media") {
+    // A user service cannot raise its own priority. Let CEF and its
+    // descendants yield to the watchdog and the compositor under contention.
+    if (role == "--launch-browser") {
+      errno = 0;
+      if (nice(5) == -1 && errno) std::perror("Artwork priority");
+    }
     die_first();
     return launch_sandbox(argc, argv);
   }
@@ -32,6 +45,8 @@ __attribute__((no_stack_protector)) int main(int argc, char** argv) {
   } else {
     for (int i = 1; i < argc; ++i) {
       const std::string_view argument = argv[i];
+      if (constexpr std::string_view name = "--gamepad-relay="; argument.starts_with(name))
+        gamepad_relay = std::atoi(argv[i] + name.size());
       if (argument == "--cef" || argument.starts_with("--type=")) {
         library = "libff_browser.so";
         symbol = "ff_browser";
@@ -43,7 +58,10 @@ __attribute__((no_stack_protector)) int main(int argc, char** argv) {
     }
   }
   // Offline capture starts the browser without launch_sandbox.
-  if (std::string_view(symbol) == "ff_browser" && !cef_child) die_first();
+  if (std::string_view(symbol) == "ff_browser" && !cef_child) {
+    die_first();
+    if (gamepad_relay > 2) ff::join_gamepad_relay(gamepad_relay);
+  }
   std::error_code executable_error;
   auto executable = std::filesystem::canonical("/proc/self/exe", executable_error);
   // The headless worker gives Chromium an absolute subprocess path. A

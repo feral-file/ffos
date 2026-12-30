@@ -307,7 +307,7 @@ int main(int argc,char** argv){
       // current playlist stays.
       send_polled(peer,mutate("bad","playback.replace",{{"playlist",large("bad",40,"gopher://")}},"k2",admitted.generation()));
       replies=read_frames(peer,1,pass);
-      check(replies.size()==1&&replies[0]["id"]=="bad"&&replies[0]["error"]["code"]=="playlist_invalid"&&admitted.document(admitted.state()["playlist"])["id"]=="first","an invalid large playlist is refused with the request id");
+      check(replies.size()==1&&replies[0]["id"]=="bad"&&replies[0]["error"]["code"]=="unsupported_source"&&admitted.document(admitted.state()["playlist"])["id"]=="first","an unplayable large playlist is refused with the request id");
       // The checks receive() makes first still win over the playlist.
       send_polled(peer,mutate("stale","playback.replace",{{"playlist",large("bad",40,"gopher://")}},"k3",admitted.generation()+7));
       replies=read_frames(peer,1,pass);

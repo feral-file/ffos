@@ -19,7 +19,7 @@ std::string source_host(const std::string& source) {
 
 bool virtual_cache_source(const std::string& source) {
   const auto host=source_host(source);
-  for(auto suffix:{".onchfs.invalid",".web3.invalid",".ipfs.invalid"})if(host.ends_with(suffix))return true;
+  for(auto suffix:{".onchfs.invalid",".web3.invalid",".ipfs.invalid",".arweave.invalid",".tezos-storage.invalid"})if(host.ends_with(suffix))return true;
   return false;
 }
 bool isolated_source(const std::string& source) { return source_host(source).ends_with(".onchfs.invalid"); }
@@ -67,6 +67,13 @@ bool native_raster(const Json& item) {
      mime.starts_with("model/") || mime.starts_with("application/xhtml+xml"))return false;
   for(auto suffix:{".png",".apng",".jpg",".jpeg",".gif",".webp",".avif",".heif",".heic",".bmp",".tif",".tiff",".ico"})if(path.ends_with(suffix))return true;
   return false;
+}
+bool loadable_source(const Json& item) {
+  const auto found=item.find("source");
+  if(found==item.end()||!found->is_string())return false;
+  const auto& source=found->get_ref<const std::string&>();
+  for(auto prefix:{"https://","http://","data:","ipfs://","onchfs://"})if(source.starts_with(prefix))return true;
+  return !local_artwork_name(source).empty()&&native_media(item);
 }
 bool native_media(const Json& item) {
   if(item.value("source","").starts_with("data:video/")||item.value("source","").starts_with("data:audio/"))return true;

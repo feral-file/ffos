@@ -1,7 +1,7 @@
 #!/bin/sh
 set -eu
-python3 tools/fetch-dependencies.py --without-cef
-python3 tools/verify-vendor.py --without-cef
+python3 tools/fetch-dependencies.py
+python3 tools/verify-vendor.py
 python3 tools/prepare-renderers.py
 sh tools/build-presentation.sh
 export PKG_CONFIG_PATH="$PWD/build-presentation/prefix/lib/pkgconfig:$PWD/build-presentation/prefix/share/pkgconfig"

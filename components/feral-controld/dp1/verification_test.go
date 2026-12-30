@@ -6,7 +6,12 @@ package dp1_test
 // playlist through hydration.
 
 import (
+	"bytes"
+	"context"
+	"crypto/ed25519"
+	"crypto/rand"
 	"crypto/sha256"
+	"encoding/json"
 	"fmt"
 	"io"
 	"net/http"
@@ -15,6 +20,8 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+
+	"github.com/display-protocol/dp1-go/sign"
 
 	"github.com/display-protocol/dp1-go/extension/playlists"
 	dp1playlist "github.com/display-protocol/dp1-go/playlist"
@@ -36,6 +43,27 @@ func signedFixture(t *testing.T) []byte {
 	return raw
 }
 
+// setupVerifying is setup with signature verification on. The rest of the
+// package's tests play unsigned documents, so setup leaves it off.
+func setupVerifying(t *testing.T) *testSetup {
+	ts := setup(t)
+	ts.client = dp1.New(ts.mockHTTP, ts.mockJSON, ts.mockIO, zaptest.NewLogger(t), false, true)
+	return ts
+}
+
+// signedDoc returns doc carrying one feed signature over it, so it is admitted.
+func signedDoc(t *testing.T, doc []byte) []byte {
+	t.Helper()
+	_, priv, err := ed25519.GenerateKey(rand.Reader)
+	require.NoError(t, err)
+	entry, err := sign.SignMultiEd25519(doc, priv, dp1playlist.RoleFeed, "2026-09-12T00:00:00Z")
+	require.NoError(t, err)
+	entryJSON, err := json.Marshal(entry)
+	require.NoError(t, err)
+	trimmed := bytes.TrimSuffix(bytes.TrimSpace(doc), []byte("}"))
+	return append(bytes.Clone(trimmed), []byte(`,"signatures":[`+string(entryJSON)+`]}`)...)
+}
+
 // expectFetch wires the HTTP GET + ReadAll + Unmarshal trio fetchPlaylist
 // drives, handing back body verbatim and letting decode populate the typed
 // playlist through decodeInto.
@@ -51,7 +79,7 @@ func expectFetch(ts *testSetup, url string, body []byte, decodeInto func(*dp1.Pl
 }
 
 func TestDP1_ProcessPlaylistURL_AttachesVerdict(t *testing.T) {
-	ts := setup(t)
+	ts := setupVerifying(t)
 	defer ts.teardown()
 
 	url := "https://feed.example/p.json"
@@ -65,18 +93,16 @@ func TestDP1_ProcessPlaylistURL_AttachesVerdict(t *testing.T) {
 	assert.Equal(t, "feed", result.Verification.Signers[0].Role)
 }
 
-func TestDP1_ProcessPlaylistURLForCast_AttachesVerdict(t *testing.T) {
-	ts := setup(t)
+func TestDP1_ProcessPlaylistURLForCast_RefusesUnsigned(t *testing.T) {
+	ts := setupVerifying(t)
 	defer ts.teardown()
 
 	url := "https://feed.example/p.json"
 	expectFetch(ts, url, []byte(`{"dpVersion":"1.1.0","title":"t","items":[{"source":"https://example.com/a.html"}]}`), func(p *dp1.Playlist) { p.ID = "pl-1" })
 
-	result, _, err := ts.client.ProcessPlaylistURLForCast(ts.ctx, url, nil)
+	_, _, err := ts.client.ProcessPlaylistURLForCast(ts.ctx, url, nil)
 
-	require.NoError(t, err)
-	require.NotNil(t, result.Verification)
-	assert.Equal(t, sigverify.StatusUnsigned, result.Verification.Status)
+	assert.True(t, sigverify.IsRefused(err), "got %v", err)
 }
 
 // TestDP1_ProcessPlaylistURL_VerdictSurvivesDynamicHydration pins the
@@ -84,11 +110,11 @@ func TestDP1_ProcessPlaylistURLForCast_AttachesVerdict(t *testing.T) {
 // fetched bytes is still on the playlist after its items were replaced by
 // resolver output.
 func TestDP1_ProcessPlaylistURL_VerdictSurvivesDynamicHydration(t *testing.T) {
-	ts := setup(t)
+	ts := setupVerifying(t)
 	defer ts.teardown()
 
 	url := "https://feed.example/dynamic.json"
-	body := []byte(createPlaylistJSON())
+	body := signedDoc(t, []byte(createPlaylistJSON()))
 	expectFetch(ts, url, body, func(p *dp1.Playlist) {
 		p.DynamicQuery = &playlists.DynamicQuery{
 			Profile:  dp1playlist.ProfileGraphQLV1,
@@ -117,16 +143,16 @@ func TestDP1_ProcessPlaylistURL_VerdictSurvivesDynamicHydration(t *testing.T) {
 	assert.Len(t, result.Items, 2, "hydration replaced the items")
 	require.NotNil(t, result.Original)
 	require.Equal(t, fmt.Sprintf("%x", sha256.Sum256(body)), result.Original.SHA256)
-	require.Equal(t, "unsigned", result.Original.Verification)
+	require.Equal(t, "valid", result.Original.Verification)
 	require.NotNil(t, result.Verification, "verdict must survive hydration")
-	assert.Equal(t, sigverify.StatusUnsigned, result.Verification.Status)
+	assert.Equal(t, sigverify.StatusValid, result.Verification.Status)
 }
 
 // TestDP1_ProcessPlaylistURL_BodyOverCap_Rejected pins the fetched-body bound:
 // the reader handed to ReadAll is limited to one byte past the cap, and a
 // body that fills it is refused before decoding or verification.
 func TestDP1_ProcessPlaylistURL_BodyOverCap_Rejected(t *testing.T) {
-	ts := setup(t)
+	ts := setupVerifying(t)
 	defer ts.teardown()
 
 	url := "https://feed.example/huge.json"
@@ -156,7 +182,7 @@ func TestDP1_ProcessPlaylistURL_BodyOverCap_Rejected(t *testing.T) {
 // MaxPlaylistBodyBytes was before this test) would still refuse the issue's
 // own required document.
 func TestDP1_ProcessPlaylistURLForCast_FormattedSizeNearRealResponse_Admitted(t *testing.T) {
-	ts := setup(t)
+	ts := setupVerifying(t)
 	defer ts.teardown()
 
 	const crystallineWorkSDKFetchedBytes = 11854155
@@ -174,6 +200,7 @@ func TestDP1_ProcessPlaylistURLForCast_FormattedSizeNearRealResponse_Admitted(t 
 	padding := strings.Repeat("x", crystallineWorkSDKFetchedBytes-len(prefix)-len(suffix))
 	body := []byte(prefix + padding + suffix)
 	require.Len(t, body, crystallineWorkSDKFetchedBytes)
+	body = signedDoc(t, body)
 	expectFetch(ts, url, body, func(p *dp1.Playlist) { p.ID = "crystalline-work-sdk" })
 
 	result, _, err := ts.client.ProcessPlaylistURLForCast(ts.ctx, url, nil)
@@ -222,4 +249,29 @@ func TestCachedOriginalRequiresVerifiableBytes(t *testing.T) {
 	require.Equal(t, fmt.Sprintf("%x", sha256.Sum256(raw)), p.Original.SHA256)
 	require.Equal(t, "valid", p.Original.Verification)
 	require.Nil(t, p.Verification)
+}
+
+// A fetched document whose signature does not match is refused before it is
+// decoded, so its dynamicQuery is never reached. With verification off it is
+// fetched as before.
+func TestDP1_FetchPlaylist_WrongSignatureRefused(t *testing.T) {
+	var doc map[string]any
+	require.NoError(t, json.Unmarshal(signedFixture(t), &doc))
+	doc["title"] = "tampered"
+	tampered, err := json.Marshal(doc)
+	require.NoError(t, err)
+	url := "https://feed.example/p.json"
+
+	ts := setupVerifying(t)
+	defer ts.teardown()
+	expectFetch(ts, url, tampered, func(*dp1.Playlist) {})
+
+	_, _, err = ts.client.FetchPlaylist(context.Background(), url)
+
+	require.True(t, sigverify.IsRefused(err), "got %v", err)
+
+	expectFetch(ts, url, tampered, func(*dp1.Playlist) {})
+	off := dp1.New(ts.mockHTTP, ts.mockJSON, ts.mockIO, zap.NewNop(), false, false)
+	_, _, err = off.FetchPlaylist(context.Background(), url)
+	require.NoError(t, err)
 }

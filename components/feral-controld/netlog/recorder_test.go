@@ -207,11 +207,13 @@ func TestRecorderOutageEpisode(t *testing.T) {
 	assert.Equal(t, 1, last.Count24h)
 	assert.True(t, last.End.After(last.Start))
 
-	// The close must have sealed the episode's segment.
-	h.rec.ring.mu.Lock()
-	activeSeq := h.rec.ring.activeSeq
-	h.rec.ring.mu.Unlock()
-	assert.GreaterOrEqual(t, activeSeq, 2, "segment must roll when an episode closes")
+	// The close must seal the episode's segment, which it does after writing
+	// the record waited for above.
+	assert.Eventually(t, func() bool {
+		h.rec.ring.mu.Lock()
+		defer h.rec.ring.mu.Unlock()
+		return h.rec.ring.activeSeq >= 2
+	}, 3*time.Second, 5*time.Millisecond, "segment must roll when an episode closes")
 }
 
 // TestRecorderLadderRateLimit: a flapping network gets edges recorded but the
