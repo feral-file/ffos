@@ -1021,7 +1021,7 @@ func (s *Store) ApplyProbe(source string, res ProbeResult) (*Record, error) {
 // payload is recorded ok: before it, a well-formed data: work never had a
 // state and read `unknown` forever, however often it played.
 func probeWritesRecord(res ProbeResult) bool {
-	if res.FromStore || (res.Verdict == VerdictInline && res.Sniffed == "") {
+	if res.FromStore || res.Reason == ReasonUnsupportedScheme || (res.Verdict == VerdictInline && res.Sniffed == "") {
 		return false
 	}
 	return res.Verdict != VerdictInconclusive || res.Reason != ""

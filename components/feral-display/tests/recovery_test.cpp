@@ -11,6 +11,37 @@ namespace {
 void check(bool condition,const char* reason){if(!condition)throw std::runtime_error(reason);}
 ff::Json playlist(){return {{"items",{{{"source","https://example.org/work"},{"duration",0}}}}};}
 
+void check_memory_limit(const std::filesystem::path& directory) {
+  ff::Store store((directory / "memory.sqlite").string());
+  ff::Playback p(store);
+  auto works = playlist();
+  works["items"].push_back(works["items"][0]);
+  p.tick(1000, 1000);
+  p.command("playback.replace", {{"playlist", works}});
+  p.command("playback.mode", {{"loop", "one"}});
+  auto first = p.desired()->id;
+  p.committed(first);
+  p.presented(first);
+  p.failed(first, "Memory limit", {}, ff::Playback::Failure::memory_limit);
+  auto recovery = p.snapshot()["recovery"];
+  check(p.memory_limited() && !p.visible() && recovery["attempt"] == 0 &&
+        recovery["exhausted"] == true && recovery["pending"] == false, "Memory failures are terminal");
+  p.tick(5999, 5999);
+  check(p.desired()->id == first && p.desired()->stage == "failed", "Keep the memory notice for five seconds");
+  p.tick(6000, 6000);
+  check(p.desired()->index == 1 && !p.memory_limited(), "Skip even in repeat-one mode");
+  p.failed(first, "Late measurement", {}, ff::Playback::Failure::memory_limit);
+  check(p.desired()->stage == "loading" && !p.memory_limited(), "Old measurement must not affect same-URL replacement");
+
+  p.command("playback.replace", {{"playlist", playlist()}});
+  auto single = p.desired()->id;
+  p.failed(single, "Memory limit", {}, ff::Playback::Failure::memory_limit);
+  p.tick(66000, 66000);
+  check(p.desired()->id == single && p.memory_limited(), "Hold a single work without restarting it");
+  p.command("playback.refresh", ff::Json::object());
+  check(p.desired()->id != single && !p.memory_limited(), "Refresh permits a new memory policy");
+}
+
 void check_offline_slot_timing(const std::filesystem::path& directory) {
   ff::Store store((directory / "offline-slot.sqlite").string());
   ff::Playback p(store);
@@ -671,6 +702,7 @@ int main(){
       p.failed(p.desired()->id,"Offline cache miss");clock+=8000;p.tick(clock,clock);
     }
     check(p.desired()->index==1,"A yielded advisory must allow failed offline artwork to advance");
+    check_memory_limit(directory);
     check_offline_slot_timing(directory);
     std::filesystem::remove_all(directory);std::cout<<"Bounded renderer recovery checks passed\n";
   }catch(const std::exception& error){std::filesystem::remove_all(directory);std::cerr<<error.what()<<'\n';return 1;}

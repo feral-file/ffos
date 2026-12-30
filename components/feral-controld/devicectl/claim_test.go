@@ -126,8 +126,6 @@ func (s *narratorSpy) ShowConnectingIfShowing(message string, states ...string) 
 	}
 }
 
-func strPtr(s string) *string { return &s }
-
 // claimSnapshotFromState derives the state.ClaimInfo view of a *state.State
 // the same way state.ClaimSnapshot() does in production. Tests that mock
 // GetState() with a MUTABLE *state.State (mid-test claim/reset) mock

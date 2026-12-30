@@ -1,0 +1,88 @@
+[
+  {
+    "source": "https://example.org/a.png",
+    "playability": "resolved"
+  },
+  {
+    "source": "http://example.org/a.png",
+    "playability": "resolved"
+  },
+  {
+    "source": "data:text/html,hi",
+    "playability": "resolved"
+  },
+  {
+    "source": "onchfs://abc",
+    "playability": "resolved"
+  },
+  {
+    "source": "/home/feralfile/artworks/a.mp4",
+    "playability": "resolved",
+    "mimeType": "video/mp4"
+  },
+  {
+    "source": "file:///home/feralfile/artworks/a.mp4",
+    "playability": "resolved",
+    "mimeType": "video/mp4"
+  },
+  {
+    "source": "ipfs://bafybeigdyrzt5sfp7udm7hu76uh7y26nf3efuylqabf3oclgtqy55fbzdi",
+    "playability": "held"
+  },
+  {
+    "source": "ar://abc/path",
+    "playability": "unsupported"
+  },
+  {
+    "source": "ar://not-an-id",
+    "playability": "unsupported"
+  },
+  {
+    "source": "eth://0x1",
+    "playability": "unsupported"
+  },
+  {
+    "source": "web3://bad",
+    "playability": "unsupported"
+  },
+  {
+    "source": "tezos-storage:bad",
+    "playability": "unsupported"
+  },
+  {
+    "source": "file:///etc/passwd",
+    "playability": "unsupported"
+  },
+  {
+    "source": "ftp://example.org/a",
+    "playability": "unsupported"
+  },
+  {
+    "source": "at://did:plc:x/app/1",
+    "playability": "unsupported"
+  },
+  {
+    "source": "javascript:alert(1)",
+    "playability": "unsupported"
+  },
+  {
+    "source": "chrome://settings",
+    "playability": "unsupported"
+  },
+  {
+    "source": "HTTPS://example.org/a",
+    "playability": "unsupported"
+  },
+  {
+    "source": "a.png",
+    "playability": "unsupported"
+  },
+  {
+    "source": "/home/feralfile/other/a.mp4",
+    "playability": "unsupported"
+  },
+  {
+    "source": "/home/feralfile/artworks/",
+    "playability": "unsupported"
+  }
+]

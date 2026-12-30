@@ -91,6 +91,8 @@ func TestDisplayReplyShapeTellsRefusalFromTransportFailure(t *testing.T) {
 	}{
 		{"host rejects the document", cast(), &playerlink.RemoteError{Code: "playlist_invalid", Message: "Artwork item exceeds 64 KiB"},
 			map[string]any{"ok": false, "code": "playlist_invalid"}},
+		{"nothing in the document can be played", cast(), &playerlink.RemoteError{Code: "unsupported_source", Message: "No item has a source this device can play; current playback retained"},
+			map[string]any{"ok": false, "code": "playlist_invalid"}},
 		{"policy excludes every work", cast(), &playerlink.RemoteError{Code: "content_blocked", Message: "No item is allowed by the content policy; current playback retained"},
 			map[string]any{"ok": false, "code": "content_blocked", "error": "contentBlocked"}},
 		{"stale fence stays retryable", cast(), &playerlink.RemoteError{Code: "stale_generation", Message: "new cast"},

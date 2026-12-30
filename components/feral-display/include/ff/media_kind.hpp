@@ -15,6 +15,10 @@ std::string local_artwork_name(const std::string& source);
  // one in ffLocalSource. Everything else (identity, status, history, the app)
  // keeps the item's own source.
  Json loaded_item(const Json& item);
+// Whether this player can load the item's source. The same list as
+// contentpath.SourcePlayability in feral-controld, which reports the item;
+// anything else is skipped and never mounted.
+bool loadable_source(const Json& item);
 bool native_raster(const Json& item); bool native_media(const Json& item);
 // Whether an HTTP status is the source's own refusal of the work. Server errors
 // are routinely transient, and the artwork proxy answers 502 when this device

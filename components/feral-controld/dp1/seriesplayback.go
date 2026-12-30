@@ -327,6 +327,14 @@ func (p CastPlan) HasSeriesGroups() bool {
 	return false
 }
 
+// SeriesUnresolved reports whether the plan has due series and the catalog
+// answered for none of them. Such a plan says nothing about the series'
+// editions, unlike one with no due series at all.
+func (p CastPlan) SeriesUnresolved() bool {
+	return !p.HasSeriesGroups() &&
+		slices.ContainsFunc(p.Segments, func(seg CastSegment) bool { return seg.Group != nil })
+}
+
 // Narrow flattens the plan into the item list to actually display under device
 // (the current device-level setting; nil means "follow each group's own
 // document mode"). Every group resolves independently: two series in the
@@ -603,7 +611,8 @@ type rawPlaylistItem struct {
 // sites: commandrouter's static dp1_call branch (via the exported
 // ResolveSeriesCastPlan, before any filtering) and ProcessPlaylistURLForCast
 // (dp1.go), which passes fetchPlaylist's own raw bytes straight through with
-// no filtering either (feral-file/ffos-user#452).
+// no filtering either (feral-file/ffos-user#452). A playlist with its query
+// results appended is re-encoded first, so its own items still line up.
 func (d *dp1) readItemSeriesPlaybackModes(raw json.RawMessage, n int) []*SeriesPlaybackMode {
 	modes := make([]*SeriesPlaybackMode, n)
 	if len(raw) == 0 {

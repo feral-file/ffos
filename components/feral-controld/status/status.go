@@ -321,15 +321,16 @@ type Poller interface {
 // poller publishes native player and device status through existing controller transports.
 type poller struct {
 	sync.RWMutex
-	player       PlayerStatusSource
-	relayer      relayer.Relayer
-	ws           ws.WS
-	deviceStatus DeviceStatus
-	panelDDC     ddc.PanelDDC
-	logger       *zap.Logger
-	stopChan     chan struct{}
-	refreshChan  chan struct{}
-	json         wrapper.JSON
+	player            PlayerStatusSource
+	relayer           relayer.Relayer
+	ws                ws.WS
+	deviceStatus      DeviceStatus
+	panelDDC          ddc.PanelDDC
+	logger            *zap.Logger
+	stopChan          chan struct{}
+	playerRefreshChan chan struct{}
+	deviceRefreshChan chan struct{}
+	json              wrapper.JSON
 
 	// Store last status hashes per channel to avoid duplicate notifications.
 	// Relayer and websocket are tracked separately so relayer can catch up after reconnect.
@@ -404,7 +405,8 @@ func NewPoller(
 		logger:                  logger,
 		json:                    json,
 		stopChan:                make(chan struct{}),
-		refreshChan:             make(chan struct{}, 10), // Buffered channel to prevent blocking
+		playerRefreshChan:       make(chan struct{}, 1),
+		deviceRefreshChan:       make(chan struct{}, 1),
 		lastRelayerStatusHashes: make(map[relayer.NotificationType]string),
 		lastWSStatusHashes:      make(map[relayer.NotificationType]string),
 		displayConnected:        func() bool { return drm.DisplayConnected(drm.DefaultSysfsRoot) },
@@ -446,34 +448,77 @@ func (s *poller) updateStatusHash(lastHashes map[relayer.NotificationType]string
 func (s *poller) Start(ctx context.Context) {
 	s.logger.Info("Starting status polling (player and device)")
 
-	// Ticker for player and device status (every POLL_INTERVAL, currently 5s —
-	// see the constant; this comment previously said 10s, which was stale)
+	// Derive a cancellable context tied to both ctx and Stop() so Stop()
+	// interrupts any in-flight ddcutil / nmcli call instead of blocking
+	// wg.Wait() for up to ddcPollTimeout.
+	loopCtx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	go func() {
+		select {
+		case <-s.stopChan:
+			cancel()
+		case <-loopCtx.Done():
+		}
+	}()
+
+	// Run player status independently of device and DDC status so playback
+	// refreshes (displayPlaylist, moveToArtwork, SetPresentedHook) never queue
+	// behind nmcli, pamixer, or ddcutil I2C reads (which can take seconds).
+	var wg sync.WaitGroup
+	wg.Add(2)
+	go func() {
+		defer wg.Done()
+		s.runPollLoop(loopCtx, s.playerRefreshChan, "player", s.pollPlayerStatus)
+	}()
+	go func() {
+		defer wg.Done()
+		s.runPollLoop(loopCtx, s.deviceRefreshChan, "device", s.pollDeviceAndDDCStatus)
+	}()
+	wg.Wait()
+}
+
+func (s *poller) runPollLoop(
+	ctx context.Context,
+	refreshChan <-chan struct{},
+	name string,
+	poll func(context.Context),
+) {
+	if ctx.Err() != nil {
+		return
+	}
+
+	// Ticker for periodic status (every POLL_INTERVAL, currently 5s).
 	statusTicker := time.NewTicker(POLL_INTERVAL)
 	defer statusTicker.Stop()
 
-	// Poll immediately on start
-	s.pollRound(ctx)
+	// Poll immediately on start.
+	poll(ctx)
 
 	for {
+		if ctx.Err() != nil {
+			s.logger.Info("Status polling stopped", zap.String("loop", name))
+			return
+		}
 		select {
 		case <-ctx.Done():
-			s.logger.Info("Status polling stopped due to context cancellation")
-			return
-		case <-s.stopChan:
-			s.logger.Info("Status polling stopped")
+			s.logger.Info("Status polling stopped", zap.String("loop", name))
 			return
 		case <-statusTicker.C:
-			s.pollRound(ctx)
-		case <-s.refreshChan:
-			s.logger.Info("Force refreshing player status")
-			s.pollRound(ctx)
+			if ctx.Err() != nil {
+				return
+			}
+			poll(ctx)
+		case <-refreshChan:
+			if ctx.Err() != nil {
+				return
+			}
+			s.logger.Info("Force refreshing status", zap.String("loop", name))
+			poll(ctx)
 		}
 	}
 }
 
-// pollRound has no dependency on a browser document, page URL or browser target.
-func (s *poller) pollRound(ctx context.Context) {
-	s.pollPlayerStatus(ctx)
+func (s *poller) pollDeviceAndDDCStatus(ctx context.Context) {
 	s.pollDeviceStatus(ctx)
 	s.pollDDCStatus(ctx)
 }
@@ -530,14 +575,18 @@ func SetAutoUpdateSource(p Poller, fn func() *bool) {
 	}
 }
 
-// ForceRefresh triggers an immediate status poll
+// ForceRefresh triggers immediate player and device/DDC status polls.
+// Each channel has depth 1 so bursts coalesce into one fresh pass after any
+// in-flight poll finishes, without letting slow device/DDC I/O stall playback
+// notifications.
 func (s *poller) ForceRefresh() {
 	select {
-	case s.refreshChan <- struct{}{}:
-		// Successfully queued refresh
+	case s.playerRefreshChan <- struct{}{}:
 	default:
-		// Channel is full, skip this refresh request
-		s.logger.Info("Refresh channel full, skipping force refresh")
+	}
+	select {
+	case s.deviceRefreshChan <- struct{}{}:
+	default:
 	}
 }
 
@@ -577,8 +626,10 @@ func (s *poller) pollPlayerStatus(ctx context.Context) {
 	}
 
 	if playerStatus.Runtime != nil && playerStatus.Runtime.Instance != s.lastRuntimeInstance {
-		clear(s.lastRelayerStatusHashes)
-		clear(s.lastWSStatusHashes)
+		s.Lock()
+		delete(s.lastRelayerStatusHashes, relayer.NOTIFICATION_TYPE_PLAYER_STATUS)
+		delete(s.lastWSStatusHashes, relayer.NOTIFICATION_TYPE_PLAYER_STATUS)
+		s.Unlock()
 		s.lastRuntimeInstance = playerStatus.Runtime.Instance
 	}
 
@@ -867,7 +918,7 @@ func (s *poller) lightweightPlayerStatus(playerStatus *PlayerStatus) *PlayerStat
 
 func (s *poller) pollDeviceStatus(ctx context.Context) {
 	// Check if relayer is connected before polling
-	if !s.relayer.IsConnected() {
+	if s.deviceStatus == nil || !s.relayer.IsConnected() {
 		return
 	}
 

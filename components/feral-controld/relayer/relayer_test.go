@@ -1343,11 +1343,14 @@ func TestClient_ReceiveMessage_Error(t *testing.T) {
 		Return(nil).
 		AnyTimes()
 
-	// Expect conn to read message with error (this triggers reconnection)
+	// Expect conn to read message with error (this triggers reconnection),
+	// once the test has seen the first connection up
+	sawConnected := make(chan struct{})
 	readErrorOccurred := make(chan struct{})
 	ts.mockConn.EXPECT().
 		ReadMessage().
 		DoAndReturn(func() (int, []byte, error) {
+			<-sawConnected
 			close(readErrorOccurred)
 			return 0, []byte{}, errors.New("test read error")
 		}).
@@ -1409,6 +1412,12 @@ func TestClient_ReceiveMessage_Error(t *testing.T) {
 		}).
 		MinTimes(1)
 
+	// The mock ticker makes the second connection ping too
+	mockConn2.EXPECT().
+		WriteControl(websocket.PingMessage, nil, gomock.Any()).
+		Return(nil).
+		AnyTimes()
+
 	// Expect cleanup when second connection closes
 	mockConn2.EXPECT().
 		WriteControl(websocket.CloseMessage, websocket.FormatCloseMessage(websocket.CloseNormalClosure, ""), gomock.Any()).
@@ -1424,6 +1433,7 @@ func TestClient_ReceiveMessage_Error(t *testing.T) {
 	err := ts.client.Connect(ts.ctx)
 	assert.NoError(t, err, "expected no error, got %v", err)
 	assert.True(t, ts.client.IsConnected(), "expected client to be connected")
+	close(sawConnected)
 
 	// Wait for the read error to occur
 	select {

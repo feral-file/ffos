@@ -1,4 +1,5 @@
 #include <sys/stat.h>
+#include <unistd.h>
 
 #include <algorithm>
 #include <csignal>
@@ -153,7 +154,8 @@ extern "C" int ff_host(int argc, char** argv) {
       auto it = media.find(id);
       ff::require(it != media.end(), "unsupported",
                   "This artwork has no native media seek control");
-      ff::require(it->second->status.contains("seekable") && it->second->status["seekable"] == true,
+      // The worker can start any source again (media_rewind.hpp).
+      ff::require(seconds == 0 || (it->second->status.contains("seekable") && it->second->status["seekable"] == true),
                   "unsupported", "This media source is not seekable");
       it->second->seek(seconds);
     });
@@ -268,7 +270,7 @@ extern "C" int ff_host(int argc, char** argv) {
                     playback, presentation, decoration, launcher,
                     state_path + "/browser/" + ff::uuid(),
                     bundle_root,
-                    resources, true));
+                    resources, state_path, true));
           } catch (const std::exception& e) {
             backdrop_id.clear();
             std::cerr << "Setup backdrop unavailable: " << e.what() << '\n';
@@ -336,7 +338,7 @@ extern "C" int ff_host(int argc, char** argv) {
                     playback, presentation, rendering, launcher,
                     state_path + "/browser/" + ff::uuid(),
                     bundle_root,
-                    resources, false, options.contains("--diagnostic-engine-debugger"),
+                    resources, state_path, false, options.contains("--diagnostic-engine-debugger"),
                     *cache_mode, options.contains("--diagnostic-browser-render-ahead"),
                     cache_mode->empty() ? ff::Json::object() : resolution.streams,
                     cache_mode->empty() ? nullptr : resolution.capture,
@@ -356,8 +358,10 @@ extern "C" int ff_host(int argc, char** argv) {
           software_video.add(ff::loaded_item(desired->item).value("source", ""));
           playback.release_input();
           clients.erase(it);
-        } else if (it != clients.end() && (it->second->resize_stalled() || it->second->hint_stale())) {
+        } else if (it != clients.end() && (it->second->resized() || it->second->hint_stale())) {
           playback.release_input();
+          // The restarted page has not asked for its files panel, as after a navigation.
+          playback.work_files_request(desired->id, "", "", false);
           clients.erase(it);
         } else if (it != clients.end() && it->second->needs_live_restart())
           playback.command("playback.refresh", ff::Json::object());

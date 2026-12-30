@@ -45,7 +45,7 @@ void reap_public_browsers() {
   for (auto it = retiring.begin(); it != retiring.end();) {
     auto r = waitpid(it->pid, nullptr, WNOHANG);
     if (r == it->pid || (r < 0 && errno == ECHILD)) {
-      retire_browser_profile(it->profile);
+      if (!it->profile.empty()) retire_browser_profile(it->profile);
       it = retiring.erase(it);
     } else
       ++it;
@@ -54,7 +54,7 @@ void reap_public_browsers() {
 PublicBrowser::PublicBrowser(Playback& p, Presentation& ui, Occurrence o,
                              const std::string& launcher, const std::string& profile,
                              const std::string& bundle_root, const std::string& resources,
-                             bool decoration, bool debugger, const std::string& cache_mode,
+                             const std::string& state_path, bool decoration, bool debugger, const std::string& cache_mode,
                              bool render_ahead, Json streams, std::shared_ptr<const CaptureSnapshot> capture,
                              bool software_video, WorkFilesCommitter* work_files_committer)
     : id(o.id),
@@ -136,6 +136,7 @@ PublicBrowser::PublicBrowser(Playback& p, Presentation& ui, Occurrence o,
     }
     bundle_prefix_ = "https://ff-player.internal/" + uuid() + "/";
     auto bounds = presentation_.bounds(occurrence_.display);
+    size_.emplace(bounds.width, bounds.height);
     server_ = ff_browser_server_create();
     require(server_, "browser_compositor", "Cannot initialize private Wayland compositor");
     require(ff_browser_server_listen(server_, (profile_ + "/wayland").c_str()) == 0,
@@ -173,6 +174,8 @@ PublicBrowser::PublicBrowser(Playback& p, Presentation& ui, Occurrence o,
                     const_cast<char*>(permissions.at("autoplay") == true ? "auto" : "gesture"),
                     cache_key.data(), cache_bytes.data(), cache_days.data(), const_cast<char*>((capture_ ? capture_->root : bundle_root_).c_str()),
                     const_cast<char*>(software_video_ ? "software-video" : "hardware-video"),
+                    // Our own renderers and decorations read no gamepad.
+                    const_cast<char*>(permissions.at("gamepad") == true && !bundled_ ? "gamepad" : "no-gamepad"),
                     nullptr};
     int rc = posix_spawn(&pid_, launcher.c_str(), &actions, &attr, args, environ);
     posix_spawnattr_destroy(&attr);
@@ -203,6 +206,11 @@ PublicBrowser::PublicBrowser(Playback& p, Presentation& ui, Occurrence o,
            send("Target.setAutoAttach",
                 {{"autoAttach", true}, {"waitForDebuggerOnStart", true}, {"flatten", true}});
          });
+    if (!decoration_) {
+      const auto packaged = std::filesystem::path(resources).parent_path() / "artwork-memory.json";
+      const auto local = std::filesystem::path(state_path) / "artwork-memory.json";
+      watchdog_ = ArtworkWatchdog::start(pid_, packaged, local);
+    }
   } catch (...) {
     if (pid_ > 0) {
       kill(-pid_, SIGKILL);
@@ -217,6 +225,10 @@ PublicBrowser::PublicBrowser(Playback& p, Presentation& ui, Occurrence o,
 }
 PublicBrowser::~PublicBrowser() {
   cache_->active = false;
+  if (watchdog_.pid > 0) {
+    retiring.push_back({watchdog_.pid, {}});
+    watchdog_.stop();
+  }
   if (pid_ > 0) {
     kill(-pid_, SIGKILL);
     retiring.push_back({pid_, profile_});
@@ -250,7 +262,13 @@ void PublicBrowser::send(const std::string& method, Json params, const std::stri
 void PublicBrowser::fail(const std::string& error, SourceFault fault) {
   if (failed_) return;
   failed_ = true;
-  if (!decoration_) playback_.failed(id, error, std::move(fault));
+  // Recheck even after a read error or waitpid. The watchdog can kill
+  // the group anywhere between the start and end of a frame.
+  if (watchdog_.state() == ArtworkWatchdog::State::exceeded)
+    playback_.failed(id, "It requires more memory than this FF1 has available.", {},
+                     Playback::Failure::memory_limit);
+  else if (!decoration_)
+    playback_.failed(id, error, std::move(fault));
   if (pid_ > 0) kill(-pid_, SIGKILL);
 }
 void PublicBrowser::check_sketch_startup() {
@@ -462,6 +480,15 @@ void PublicBrowser::message(const Json& m) {
       send("Log.enable", {}, child);
     }
   };
+  auto report_online = [&](const std::string& child) {
+    // The sandbox has only a loopback interface, so Chromium tells works that
+    // they are offline although the relay reaches the network. Correct
+    // navigator.onLine; it changes no traffic. Chromium ignores the call unless
+    // one value is set, and 1 ms is the smallest that counts.
+    if (offline_ || capture_ || bundled_ || decoration_) return;
+    send("Network.overrideNetworkState",
+         {{"offline", false}, {"latency", 1}, {"downloadThroughput", -1}, {"uploadThroughput", -1}}, child);
+  };
   if (method == "Page.javascriptDialogOpening") {
     send("Page.handleJavaScriptDialog", {{"accept", false}}, session);
   } else if (method == "Target.attachedToTarget") {
@@ -474,6 +501,7 @@ void PublicBrowser::message(const Json& m) {
            {{"source", plain_text_layout}, {"worldName", "ff-plain-text-layout"}}, child);
       enable_webgl(child);
       send("Network.enable", {}, child);
+      report_online(child);
       if (routed_document_) {
         send("Audits.enable", {}, child);
       }
@@ -528,6 +556,7 @@ void PublicBrowser::message(const Json& m) {
         enable_interception(child);
         send("Page.enable", {}, child);
         enable_webgl(child);
+        report_online(child);
         send("Target.setAutoAttach",
              {{"autoAttach", true}, {"waitForDebuggerOnStart", true}, {"flatten", true}}, child);
         if (!offline_ && !capture_ && !bundled_ && !decoration_) {
@@ -849,12 +878,6 @@ bool PublicBrowser::bundled_request(const Json& p, const std::string& session) {
       load_frame_ = frames.count;
       ff_browser_view_redraw(view_);
       if (!decoration_) playback_.committed(id);
-    } else if (event.starts_with("configured/")) {
-      auto revision = std::to_string(occurrence_.display_revision);
-      if (event.substr(11) == revision && configured_revision_ != occurrence_.display_revision) {
-        configured_revision_ = occurrence_.display_revision;
-        configuration_frame_ = frames.count;
-      }
     } else if (event == "error")
       fail("Bundled GLB renderer reported a loading or graphics error");
     data = "{}";
@@ -916,6 +939,10 @@ void PublicBrowser::answer_work_request() {
 }
 void PublicBrowser::poll() {
   if (failed_) return;
+  if (watchdog_.state() != ArtworkWatchdog::State::watching) {
+    fail("Artwork watchdog exited unexpectedly");
+    return;
+  }
   try {
     for (int count = 0; count < 64 && !writes_.empty(); ++count) {
       auto& pending = writes_.front();
@@ -1109,11 +1136,10 @@ void PublicBrowser::poll() {
         presentation_.accelerated(frames.capture, dma, std::move(producer), true);
         ff_browser_view_frame_requested(view_);
         auto b = presentation_.bounds(occurrence_.display);
+        // Size only. Holding frames back until the model page confirms a new
+        // background or scaling stops its drawing (see ResizeSettle).
         frames.capture.display_revision =
-            frame.layout_ready && frame.width == b.width && frame.height == b.height &&
-                    (!bundled_ || decoration_ ||
-                     (configured_revision_ == occurrence_.display_revision &&
-                      frames.count + 1 > configuration_frame_))
+            frame.layout_ready && frame.width == b.width && frame.height == b.height
                 ? occurrence_.display_revision
                 : 0;
         frames.captured();
@@ -1160,7 +1186,6 @@ void PublicBrowser::apply_page_background() {
 
 void PublicBrowser::update() {
   const auto previous_revision=occurrence_.display_revision;
-  const auto old_bounds=presentation_.bounds(occurrence_.display);
   if (playback_.desired() && playback_.desired()->id == id) {
     occurrence_.display = playback_.desired()->display;
     occurrence_.display_revision = playback_.desired()->display_revision;
@@ -1175,18 +1200,9 @@ void PublicBrowser::update() {
   // when the setting changed; restart the occurrence to do the same.
   if (hinted_fill_ && *hinted_fill_ != (occurrence_.display.value("scaling", "fit") == "fill")) hint_stale_ = true;
   auto b = presentation_.bounds(occurrence_.display);
-  // Some CEF Views builds retain the old fullscreen buffer indefinitely.
-  // If no reflow reaches composition, reopen at the requested dimensions.
-  // A fresh worker begins with those dimensions and does not arm this timer.
-  if(b.width!=old_bounds.width || b.height!=old_bounds.height)
-    resize_started_at_=std::chrono::steady_clock::now();
-  const auto& composed=playback_.composition();
-  if(resize_started_at_ && composed.is_object() && composed.value("occurrence","")==id &&
-     composed.value("displayRevision",uint64_t(0))==occurrence_.display_revision)
-    resize_started_at_.reset();
+  const bool resized = size_->update(b.width, b.height, std::chrono::steady_clock::now());
   ff_browser_view_resize(view_, b.width, b.height);
-  if(previous_revision!=occurrence_.display_revision &&
-     b.width==old_bounds.width && b.height==old_bounds.height)ff_browser_view_redraw(view_);
+  if (previous_revision != occurrence_.display_revision && !resized) ff_browser_view_redraw(view_);
 }
 void PublicBrowser::input(const Json& p) {
   if (failed_) return;

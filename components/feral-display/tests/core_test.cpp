@@ -17,13 +17,13 @@ ff::Json playlist() { return {{"id", "test"}, {"title", "Two occurrences"}, {"it
 int main(int argc, char** argv) {
   try {
     check(argc == 2, "Fixture path required"); std::ifstream f(argv[1]); auto fixtures = ff::Json::parse(f);
-    for (const auto* host : {"abc.onchfs", "c0.1.web3", "bafy.ipfs"}) {
+    for (const auto* host : {"abc.onchfs", "c0.1.web3", "bafy.ipfs", "mfrq.arweave", "gpt.mainnet.tezos-storage"}) {
       const auto source = "https://" + std::string(host) + ".invalid/work.png?v=1";
       check(ff::virtual_cache_source(source), "Every scheme controld reads is served from the store");
       check(ff::isolated_source(source) == (source.find("onchfs") != source.npos), "Only a chain tree runs without a network");
       check(ff::addressed_source(source) == (source.find(".ipfs.") != source.npos), "IPFS sources are told apart");
     }
-    check(ff::virtual_cache_source("https://abc.onchfs.invalid/work.png")&&!ff::virtual_cache_source("https://abc.onchfs.invalid.evil/work.png"),"Virtual chain sources always use the owned cache broker");
+    check(ff::virtual_cache_source("https://abc.onchfs.invalid/work.png")&&!ff::virtual_cache_source("https://abc.onchfs.invalid.evil/work.png")&&!ff::virtual_cache_source("https://abc.mainnet.tezos-storage.invalid.evil/001"),"Virtual chain sources always use the owned cache broker");
     check(ff::native_media({{"source","https://example.org/movie.MP4?token=x"}}),"MP4 uses native media despite query");
     check(ff::native_media({{"source","https://example.org/opaque"},{"mimeType","video/mp4"}}),"MIME-resolved video uses native media");
     check(ff::native_media({{"source","https://example.org/opaque"},{"mimeType","application/x-mpegurl"}}),"Normalized HLS MIME uses native media");
@@ -34,6 +34,13 @@ int main(int argc, char** argv) {
     check(!ff::native_raster({{"source","https://example.org/work.SVG?x"},{"mimeType","image/png"}}),"SVG extension stays a browser document even with a conflicting raster type");
     check(!ff::native_raster({{"source","https://example.org/opaque"},{"mimeType","image/svg+xml"}}),"SVG MIME stays a browser document");
     check(!ff::native_media({{"source","https://example.org/artwork/"}}),"Software stays a browser document");
+    // The list controld classifies sources by: the player mounts exactly what it
+    // does not call unsupported.
+    std::ifstream vectors(std::filesystem::path(argv[1]).parent_path() / "../../feral-controld/contentpath/testdata/source_playability.json");
+    const auto sources = ff::Json::parse(vectors);
+    check(!sources.empty(), "Source playability vectors are present");
+    for (const auto& item : sources)
+      check(ff::loadable_source(item) == (item["playability"] != "unsupported"), "Source playability differs from controld");
     for (const auto& fixture : fixtures["parse"]) {
       bool valid = true; try { ff::parse(fixture["wire"].get<std::string>()); } catch (const ff::Error&) { valid = false; }
       check(valid == fixture["valid"], "Shared parsing fixture failed");
@@ -270,6 +277,21 @@ int main(int argc, char** argv) {
       check(!store.load().contains("artworkPermissions"), "Restart finishes interrupted SQLite cleanup");
       check(p.global_policy().at("localNetwork") && !p.global_policy().at("notifications"),
             "Manual edit replaces saved grants on restart");
+      const auto stored = [&]{ return ff::parse(std::string(std::istreambuf_iterator<char>(std::ifstream(directory/"global-policy.json").rdbuf()), {})); };
+      check(p.snapshot()["artworkPermissions"].at("gamepad") == false, "Gamepads are off by default, and reported");
+      p.command("artworkPermissions.set", {{"notifications",true}});
+      check(!stored().contains("gamepad"), "An older player must not find a grant it does not know");
+      p.command("artworkPermissions.set", {{"gamepad",true}});
+      check(stored().at("gamepad") == true, "The gamepad grant is durable");
+    }
+    {
+      ff::Store store(path); ff::Playback p(store);
+      check(p.global_policy().at("gamepad") == true, "The gamepad grant survives restart");
+      p.command("playback.replace", {{"playlist", playlist()}});
+      const auto running = p.desired()->id;
+      p.command("artworkPermissions.set", {{"gamepad",false}});
+      check(p.desired()->id != running, "Revoking gamepads retires the running worker");
+      check(p.global_policy().at("gamepad") == false && p.global_policy().at("notifications") == true, "and nothing else");
     }
     {
       std::ofstream(directory/"global-policy.json") << R"({"localNetwork":true,"camera":1})";

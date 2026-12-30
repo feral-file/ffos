@@ -361,7 +361,18 @@ DocumentPtr Playback::playlist_for(const std::string& digest) const {
   if (selected_ && selected_->document && digest == selected_->document->digest) return selected_->document;
   return nullptr;
 }
+// A list with nothing this player can load is refused where it is handed in,
+// so no screen, schedule or boot entry ends up holding one.
+static void require_loadable(const Json& items) {
+  require(items.empty() || std::any_of(items.begin(), items.end(), loadable_source),
+          "unsupported_source", "No item has a source this device can play; current playback retained");
+}
 bool Playback::allowed(const Json& item, const Json& s) const {
+  // Strict, unlike a broken work: an item the player cannot load is never
+  // mounted, whatever else the list holds.
+  return loadable_source(item) && permitted(item, s);
+}
+bool Playback::permitted(const Json& item, const Json& s) const {
   if (s["policy"].value("showMatureContent", false) || (s["context"] == "personal" && !s["policy"].value("strictPersonal", false))) return true;
   auto rating = item.value("contentRating", "");
   if (rating == "mature") return false;
@@ -409,8 +420,9 @@ void validate_playlist_document(const Json& playlist, bool restoring, size_t ser
     }
     if (item.contains("ffLocalSource"))
       require(addressed_source(string_field(item, "ffLocalSource", max_source_url_bytes)), "playlist_invalid", "Invalid device-local source");
-    auto source = string_field(item, "source", carried ? max_playlist_bytes : max_source_url_bytes);
-    require(source.starts_with("https://") || source.starts_with("http://") || source.starts_with("data:") || source.starts_with("ipfs://") || source.starts_with("onchfs://") || (!local_artwork_name(source).empty() && native_media(item)), "playlist_invalid", "Unsupported artwork URL scheme");
+    // Which sources play is not a fact about the document: an item this player
+    // cannot load is skipped (loadable_source), never a refusal of the rest.
+    string_field(item, "source", carried ? max_playlist_bytes : max_source_url_bytes);
     if (item.contains("contentRating")) require(item["contentRating"].is_string(), "playlist_invalid", "contentRating must be a string");
     if (item.contains("contentReasons")) {
       require(item["contentReasons"].is_array(), "playlist_invalid", "contentReasons must be an array");
@@ -455,6 +467,7 @@ void Playback::defer_input_release(bool defer) {
   if (!defer && pending) release_input();
 }
 void Playback::clear_recovery() {
+  memory_notice_until_.reset();
   recovery_attempt_=0;recovery_device_fault_=false;recovery_at_=0;recovery_error_.clear();recovery_occurrence_.clear();
 }
 void Playback::finish_offline_capture(bool restore_selection) {
@@ -564,14 +577,14 @@ int Playback::landing(int index, const Json& state, bool backward) const {
 }
 Json Playback::skipped_indices() const {
   auto skipped = Json::array();
-  if (broken_sources_.empty() || state_["playlist"].is_null()) return skipped;
+  if (state_["playlist"].is_null()) return skipped;
   const auto& items = doc(state_["playlist"])["items"];
-  if (!passes_broken(items, state_)) return skipped;
+  const bool passing = passes_broken(items, state_);
   // The slot being played is never listed: a work that turned broken on
   // screen finishes it.
   const int shown = presented_ && presented_->cast_id == cast_id_ ? presented_->index : -1;
   for (int i = 0; i < static_cast<int>(items.size()); ++i)
-    if (broken(items[i]) && i != shown && i != state_["index"]) skipped.push_back(i);
+    if (!loadable_source(items[i]) || (passing && broken(items[i]) && i != shown && i != state_["index"])) skipped.push_back(i);
   return skipped;
 }
 bool Playback::showing(int index) const {
@@ -673,6 +686,7 @@ void Playback::replace(Json& next, const Json& p) {
   if(p.contains("index")) require(p["index"].is_number_integer() && p["index"] >= 0 && p["index"] <= max_playlist_items, "invalid_params", "Invalid playlist index");
   int index = p.value("index", 0);
   require(index >= 0 && (items.empty() ? index == 0 : index < static_cast<int>(items.size())), "invalid_params", "Index out of bounds");
+  require_loadable(items);
   bool any = items.empty();
   for (const auto& item : items) any |= allowed(item, next);
   require(any, "content_blocked", "No item is allowed by the content policy; current playback retained");
@@ -870,7 +884,7 @@ void Playback::system_boot(const std::string& id){
     if (stale_index) params["index"] = 0;
     try{action=prepare_replace(next,params);}
     catch(const Error& error){
-      if(error.code!="content_blocked")throw;
+      if(error.code!="content_blocked"&&error.code!="unsupported_source")throw;
       next=state_;next["scheduleOutcome"]={{"id",uuid()},{"atMs",0},{"executedAtMs",wall_ms()},{"instance",instance_},{"generation",generation_},{"outcome","failed"},{"error",{{"code",error.code},{"message",error.what()}}}};
     }
     if (stale_index) next["boot"]["index"] = 0;
@@ -994,6 +1008,10 @@ Json Playback::dispatch(std::string_view method, const Json& p) {
       const bool restore_frame = retain_frame && (!selected_ || selected_->id != presented_->id);
       const bool retire=!retain_frame || p.value("retireBlockedCurrent",false) || items.empty() ||
                         refresh_blocks(*presented_,items,policy);
+      // As in update_playlist: a list with nothing loadable takes the current
+      // work down only when a content rule requires it.
+      if (!p.value("retireBlockedCurrent",false) && !(retain_frame && refresh_blocks(*presented_,items,policy)))
+        require_loadable(items);
       const auto update_id=uuid();
       next["updateOutcome"]={{"id",update_id},{"outcome","applied"},{"contentBlocked",false}};
       refresh_boot(next, previous["playlist"], plan["playlist"], plan["context"], plan);
@@ -1269,6 +1287,7 @@ Json Playback::dispatch(std::string_view method, const Json& p) {
       return {{"outcome",selected_ ? "accepted" : "applied"},{"generation",generation_},{"revision",revision_},
               {"occurrence",selected_ ? Json(selected_->id) : Json(nullptr)}};
     }
+    require(loadable_source(doc(next["playlist"])["items"][index]), "invalid_params", "Selected work cannot be played on this device");
     require(allowed(doc(next["playlist"])["items"][index], next) && !held_slot_blocked(doc(next["playlist"]), index, next),
             "content_blocked", "Selected work is blocked");
     // Jumping to the work already on screen starts its slot again and leaves
@@ -1324,6 +1343,7 @@ Json Playback::dispatch(std::string_view method, const Json& p) {
     if (p.value("clear", false)) next[key] = nullptr;
     else {
       require(p.contains("playlist"), "invalid_params", "Missing playlist"); validate_cast(p["playlist"]);
+      require_loadable(doc(p["playlist"])["items"]);
       require(p.value("context","curated")=="curated"||p.value("context","curated")=="personal","invalid_params","Invalid content context");
       if (method == "schedule.set") require(p.contains("atMs") && p["atMs"].is_number_integer() && p["atMs"].get<int64_t>() > 0, "invalid_params", "Invalid schedule timestamp");
       optional_text(p,"playlistUrl",16384);
@@ -1504,7 +1524,7 @@ Json Playback::snapshot(bool references) const {
           {"presentationFailure",presentation_failure_},
           {"composition",presented_&&!composition_.is_null()&&composition_.value("occurrence","")==presented_->id?composition_:Json(nullptr)},
           {"recovery",{{"attempt",recovery_attempt_},{"limit",3},{"pending",recovery_at_!=0},
-            {"exhausted",selected_&&selected_->stage=="failed"&&recovery_attempt_==3},
+            {"exhausted",selected_&&selected_->stage=="failed"&&retries_exhausted()},
             {"lastError",recovery_error_},{"failedOccurrence",recovery_occurrence_},
             {"retryDelayMs",recovery_at_?1000<<recovery_attempt_:0}}},
           {"selected", occurrence_json(selected_)}, {"presented", occurrence_json(presented_)},
@@ -1734,7 +1754,7 @@ void Playback::record_play(bool ok, const SourceFault& fault) {
   play_outcomes_.push_back(std::move(play));
   if (play_outcomes_.size() > play_outcome_limit) play_outcomes_.erase(play_outcomes_.begin());
 }
-void Playback::failed(const std::string& id, std::string reason, SourceFault fault) {
+void Playback::failed(const std::string& id, std::string reason, SourceFault fault, Failure failure) {
   if(presented_&&presented_->id==id&&(!selected_||selected_->id!=id)){
     // The outgoing frame has its own lifecycle while its replacement loads.
     // Retire it without retrying over, or charging the budget of, that newer
@@ -1756,11 +1776,14 @@ void Playback::failed(const std::string& id, std::string reason, SourceFault fau
     return;
   }
   recovery_error_=selected_->error;recovery_occurrence_=id;
-  recovery_at_=recovery_attempt_<3?now_+(1000<<recovery_attempt_):0;
+  // A confirmed breach is terminal for this occurrence. Keep its notice
+  // visible before skipping, without inventing three renderer retries.
+  if (failure == Failure::memory_limit) memory_notice_until_ = now_ + 5000;
+  recovery_at_ = retries_exhausted() ? 0 : now_ + (1000 << recovery_attempt_);
   // One play is one entry however often it was retried, and it is the
   // artwork's fault only if every attempt was, on a healthy online device.
   if (fault.stage.empty() || !online_ || connectivity_assumed_ || service_failure_) recovery_device_fault_ = true;
-  if (recovery_attempt_ >= 3) record_play(false, recovery_device_fault_ ? SourceFault{} : fault);
+  if (retries_exhausted()) record_play(false, recovery_device_fault_ ? SourceFault{} : fault);
   if(!media_status_.is_null())media_status_["workerResponsive"]=false;
   if (presented_ && presented_->id == id) presented_.reset();
   ++revision_;
@@ -1963,7 +1986,7 @@ void Playback::tick(int64_t monotonic_ms, int64_t wall_time_ms) {
         bool applied=false;
         if(!list["items"].empty())try{replace(next,{{"playlist",list},{"context",plan["context"]},{"playlistUrl",plan["playlistUrl"]}});applied=true;}
         catch(const Error& error){
-          if(error.code!="content_blocked")throw;
+          if(error.code!="content_blocked"&&error.code!="unsupported_source")throw;
           next=state_;outcome["outcome"]="failed";outcome["error"]={{"code",error.code},{"message",error.what()}};
           // A pending projection belongs to the previous cohort. Its slots
           // expire at this boundary even when the new cohort cannot play.
@@ -1986,11 +2009,12 @@ void Playback::tick(int64_t monotonic_ms, int64_t wall_time_ms) {
     }
     if(!selected_&&state_["stopped"]==false&&state_["sleeping"]==false&&!state_.value("pendingUpdate",Json(nullptr)).is_null())
       apply_pending_update();
-    if (selected_ && selected_->stage == "failed" && recovery_attempt_ == 3) {
+    if (selected_ && selected_->stage == "failed" && retries_exhausted() &&
+        (!memory_notice_until_ || now_ >= *memory_notice_until_)) {
       // Exhaustion still skips failed items in repeat-one mode. Give the
       // existing frame its remaining time before applying that rule.
       const auto seconds = duration();
-      const bool keep_visible_slot = offline_slot_started_at_ && presented_ &&
+      const bool keep_visible_slot = !memory_limited() && offline_slot_started_at_ && presented_ &&
                                     presented_->cast_id == selected_->cast_id &&
                                     presented_->index == selected_->index && seconds > 0 &&
                                     now_ - *offline_slot_started_at_ < seconds * 1000;
@@ -2016,7 +2040,7 @@ void Playback::tick(int64_t monotonic_ms, int64_t wall_time_ms) {
     }
     const bool selected_presented = selected_ && presented_ && selected_->id == presented_->id;
     if (selected_ && (selected_presented || (offline_slot_started_at_ && overlay().is_null())) &&
-        (selected_->stage != "failed" || recovery_attempt_ < 3) &&
+        (selected_->stage != "failed" || !retries_exhausted()) &&
         state_["paused"] == false && state_["sleeping"] == false && duration() > 0 &&
         now_ - offline_slot_started_at_.value_or(presented_at_) >= duration() * 1000)
       advance();

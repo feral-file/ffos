@@ -1,9 +1,12 @@
 #!/usr/bin/env python3
 """Tests for scripts/package-set.py: the input hash and the reuse rule."""
+import contextlib
 import importlib.util
+import io
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 spec = importlib.util.spec_from_file_location("package_set", Path(__file__).with_name("package-set.py"))
 package_set = importlib.util.module_from_spec(spec)
@@ -70,8 +73,8 @@ class Select(unittest.TestCase):
         self.assertEqual(package_set.select([old, new], REPO)["run_id"], 2)
 
     def test_any_branch_counts(self):
-        # Branch is not a field at all: Development and Staging reuse a build
-        # from any branch of this repository.
+        # Branch is not a field at all: a Development image reuses a build from
+        # any branch of this repository. Staging never gets here (Plan below).
         self.assertEqual(package_set.select([candidate(event="workflow_dispatch")], REPO)["run_id"], 100)
 
     def test_rejected_candidates(self):
@@ -92,7 +95,8 @@ class Plan(unittest.TestCase):
         def find(name):
             return [candidate(run_id=7)] if name == controld else []
 
-        planned = package_set.plan(list(package_set.INPUTS), "2026/07/13", "img", REPO, find, objects())
+        planned = package_set.plan(list(package_set.INPUTS), "2026/07/13", "img", REPO, find, objects(),
+                                   reuse=True)
         self.assertEqual(planned["feral-controld"]["run"], 7)
         self.assertIsNone(planned["feral-display"]["run"])
         self.assertEqual(set(planned), set(package_set.INPUTS))
@@ -101,8 +105,36 @@ class Plan(unittest.TestCase):
         def find(name):
             self.fail("the latest snapshot must not even look for a build")
 
-        planned = package_set.plan(["feral-controld"], "latest", "img", REPO, find, objects())
+        planned = package_set.plan(["feral-controld"], "latest", "img", REPO, find, objects(), reuse=True)
         self.assertIsNone(planned["feral-controld"]["run"])
+
+    def run_plan_command(self, environment, branch):
+        """cmd_plan with a reusable build of every package on offer."""
+        outputs = {}
+        args = mock.Mock(snapshot="2026/07/13", container="img", environment=environment, version="1.0.0")
+        env = {"GITHUB_REPOSITORY": "o/r", "GITHUB_REPOSITORY_ID": str(REPO), "GITHUB_REF_NAME": branch}
+        with mock.patch.dict(package_set.os.environ, env), \
+                mock.patch.object(package_set, "github_finder", lambda _: lambda name: [candidate(run_id=7)]), \
+                mock.patch.object(package_set, "git_output", lambda *a: "T"), \
+                mock.patch.object(package_set, "write_outputs", outputs.update), \
+                contextlib.redirect_stdout(io.StringIO()):
+            package_set.cmd_plan(args)
+        return outputs
+
+    def test_staging_builds_every_package_itself(self):
+        # Production ships the Staging set, so it must hold nothing built on
+        # another branch; nor may any other image of these two branches.
+        for environment, branch in (("Staging", "staging"), ("Staging", "develop"), ("Development", "staging"),
+                                    ("Development", "release")):
+            with self.subTest(environment=environment, branch=branch):
+                outputs = self.run_plan_command(environment, branch)
+                self.assertEqual(package_set.json.loads(outputs["go"]), package_set.GO_SERVICES)
+                self.assertEqual((outputs["display"], outputs["amdgpu"]), ("true", "true"))
+                self.assertEqual({e["run"] for e in package_set.json.loads(outputs["plan"]).values()}, {None})
+
+    def test_development_still_reuses(self):
+        outputs = self.run_plan_command("Development", "develop")
+        self.assertEqual((outputs["go"], outputs["display"], outputs["amdgpu"]), ("[]", "false", "false"))
 
 
 def staging(**fields):

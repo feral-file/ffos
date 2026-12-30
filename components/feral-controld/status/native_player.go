@@ -237,11 +237,11 @@ func nativePlayerStatus(s playerlink.Snapshot, decode func(json.RawMessage, *pla
 		out.PlaylistURL = &playlistURL
 	}
 	if sel := s.Selected; sel != nil && (s.Presented == nil || sel.ID != s.Presented.ID) {
-		var item struct {
-			Source string `json:"source"`
-		}
+		// A map matches member names exactly; a struct would also read an
+		// unknown "Source" member the item carries.
+		var item map[string]any
 		if json.Unmarshal(sel.Item, &item) == nil {
-			out.LoadingSource = item.Source
+			out.LoadingSource, _ = item["source"].(string)
 		}
 	}
 	if occurrence != nil {

@@ -22,8 +22,11 @@ import (
 	dp1playlist "github.com/display-protocol/dp1-go/playlist"
 	"go.uber.org/zap"
 
+	"github.com/feral-file/ffos-user/components/feral-controld/arweave"
 	"github.com/feral-file/ffos-user/components/feral-controld/contentpath"
+	"github.com/feral-file/ffos-user/components/feral-controld/ipfs"
 	"github.com/feral-file/ffos-user/components/feral-controld/onchfs"
+	"github.com/feral-file/ffos-user/components/feral-controld/tezosstorage"
 	"github.com/feral-file/ffos-user/components/feral-controld/web3"
 )
 
@@ -208,15 +211,30 @@ type Web3CallResolver interface {
 	Resolve(ctx context.Context, req web3.Request) (*web3.Work, error)
 }
 
+// TezosStorageResolver reads a work that is one value of a contract's
+// %metadata big map (tezosstorage.Resolver).
+type TezosStorageResolver interface {
+	Resolve(ctx context.Context, req tezosstorage.Request) (*tezosstorage.Work, error)
+}
+
 // DeviceLocalMaterializer writes device-local works into the store. Safe for
 // concurrent use.
+// ArweaveTxResolver reads and verifies one Arweave layer-1 transaction.
+type ArweaveTxResolver interface {
+	Resolve(ctx context.Context, req arweave.Request) (*arweave.Work, error)
+}
+
 type DeviceLocalMaterializer struct {
 	store Store
 	// onchfs and web3 are the per-scheme resolvers. Either may be nil: a
 	// scheme with no resolver leaves its works unplayable, exactly as the
 	// whole feature being off does, and never fails another scheme's read.
-	onchfs OnchfsTreeResolver
-	web3   Web3CallResolver
+	onchfs  OnchfsTreeResolver
+	web3    Web3CallResolver
+	arweave ArweaveTxResolver
+	// tezos reads tezos-storage:// values; nil leaves them unplayable like
+	// the others.
+	tezos  TezosStorageResolver
 	logger *zap.Logger
 	now    func() time.Time
 	// base is the daemon's lifetime: a job outlives the display request that started
@@ -313,6 +331,10 @@ type deviceLocalJob struct {
 	// foreground marks the work a display request is waiting to show; admission puts
 	// it ahead of background work (deviceLocalAdmission).
 	foreground atomic.Bool
+	// foregroundCh is closed once foreground becomes true so a running IPFS
+	// fetch can hedge a verified CAR gateway read immediately.
+	foregroundOnce sync.Once
+	foregroundCh   chan struct{}
 	// kept marks a job that took its slot as foreground: a selected IPFS
 	// work the viewer has left gives the kept slot to the next selection
 	// (displace).
@@ -322,6 +344,13 @@ type deviceLocalJob struct {
 	// cancel ends an IPFS read whose playlist has gone, or that gives its
 	// slot up (displace); nil for other schemes.
 	cancel context.CancelCauseFunc
+}
+
+func (j *deviceLocalJob) markForeground() {
+	if j.foregroundCh == nil {
+		return
+	}
+	j.foregroundOnce.Do(func() { close(j.foregroundCh) })
 }
 
 // ClearFence is the part of Service a producer outside its worker needs to
@@ -354,13 +383,16 @@ type DeviceLocalMaterializerConfig struct {
 	Store Store
 	// Onchfs reads onchfs trees; Web3 reads contract calls. A nil resolver
 	// leaves that scheme's works unplayable.
-	Onchfs OnchfsTreeResolver
-	Web3   Web3CallResolver
+	Onchfs  OnchfsTreeResolver
+	Web3    Web3CallResolver
+	Arweave ArweaveTxResolver
 	// IPFS reads works by content address into StagingDir, which is emptied
 	// when the materializer is built and must be on the store's volume.
 	IPFS       IPFSReader
 	StagingDir string
-	Logger     *zap.Logger
+	// TezosStorage reads tezos-storage:// values (nil leaves them unplayable).
+	TezosStorage TezosStorageResolver
+	Logger       *zap.Logger
 	// Base bounds every job; cancel it to stop the materializer.
 	Base context.Context
 	// Standalone: no Service runs (see DeviceLocalMaterializer.standalone).
@@ -386,7 +418,7 @@ type DeviceLocalMaterializerConfig struct {
 // NewDeviceLocalMaterializer returns a materializer over cfg.Store.
 func NewDeviceLocalMaterializer(cfg DeviceLocalMaterializerConfig) *DeviceLocalMaterializer {
 	m := &DeviceLocalMaterializer{
-		store: cfg.Store, onchfs: cfg.Onchfs, web3: cfg.Web3, logger: cfg.Logger, base: cfg.Base,
+		store: cfg.Store, onchfs: cfg.Onchfs, web3: cfg.Web3, arweave: cfg.Arweave, tezos: cfg.TezosStorage, logger: cfg.Logger, base: cfg.Base,
 		standalone: cfg.Standalone, maxBytes: cfg.MaxBytes, onReady: cfg.OnReady, now: cfg.Now,
 		inflight: map[string]*deviceLocalJob{},
 		evict:    cfg.Evict, fence: cfg.Fence,
@@ -416,6 +448,20 @@ func NewDeviceLocalMaterializer(cfg DeviceLocalMaterializerConfig) *DeviceLocalM
 		go m.watchPeering(p, ipfsPeeringPoll, ipfsPeerRetryEvery)
 	}
 	return m
+}
+
+type openingDisplayKey struct{}
+
+// WithOpening marks ctx as a live display request whose first item (index 0)
+// is the work the viewer asked to open. Ensure uses this to foreground an
+// opening IPFS read immediately without blocking the display request RPC.
+func WithOpening(ctx context.Context) context.Context {
+	return context.WithValue(ctx, openingDisplayKey{}, true)
+}
+
+func hasOpening(ctx context.Context) bool {
+	ok, _ := ctx.Value(openingDisplayKey{}).(bool)
+	return ok
 }
 
 // Ensure makes every onchfs item among items replayable from the store. It
@@ -456,13 +502,19 @@ func (m *DeviceLocalMaterializer) Ensure(ctx context.Context, items []dp1playlis
 	m.mu.Unlock()
 	// Reads for the previous playlist end, queued or running.
 	m.dropUnwanted()
+	openingDisplay := hasOpening(ctx)
 	for rank, item := range items {
 		if !contentpath.IsDeviceLocalSource(item.Source) || seen[item.Source] {
 			continue
 		}
+		isIPFS := contentpath.DeviceLocalSourceScheme(item.Source) == contentpath.SchemeIPFS
 		// The player waits for an IPFS work itself, with the current art on
-		// screen, so the display request never does.
-		isFirst := len(seen) == 0 && contentpath.DeviceLocalSourceScheme(item.Source) != contentpath.SchemeIPFS
+		// screen, so the display request never blocks on it — but when items[0]
+		// itself is an IPFS work for a live display request (WithOpening), it
+		// still starts foregrounded so it takes the selected slot and arms its
+		// gateway hedge immediately.
+		isFirst := len(seen) == 0 && !isIPFS
+		foreground := (isFirst && wait > 0) || (isIPFS && rank == 0 && (openingDisplay || wait > 0))
 		seen[item.Source] = true
 		if m.fresh(item.Source, deviceLocalRefreshWithin) {
 			ready++
@@ -473,7 +525,7 @@ func (m *DeviceLocalMaterializer) Ensure(ctx context.Context, items []dp1playlis
 		}
 		// The first work is what the display request waits for; it must not queue
 		// behind background reads of the rest (PR #461 review F13).
-		job := m.start(item, isFirst && wait > 0, rank)
+		job := m.start(item, foreground, rank)
 		if isFirst {
 			first = job
 		}
@@ -545,12 +597,21 @@ func (m *DeviceLocalMaterializer) start(item dp1playlist.PlaylistItem, foregroun
 	if job, ok := m.inflight[key]; ok {
 		m.mu.Unlock()
 		if foreground && !job.foreground.Swap(true) {
+			job.markForeground()
 			admission.wake()
 		}
 		return job
 	}
-	job := &deviceLocalJob{done: make(chan struct{}), source: item.Source}
-	job.foreground.Store(foreground || (byAddress && item.Source == m.selected))
+	job := &deviceLocalJob{
+		done:         make(chan struct{}),
+		source:       item.Source,
+		foregroundCh: make(chan struct{}),
+	}
+	isForeground := foreground || (byAddress && item.Source == m.selected)
+	job.foreground.Store(isForeground)
+	if isForeground {
+		job.markForeground()
+	}
 	job.rank.Store(int64(rank))
 	if m.fence != nil {
 		job.barrier = m.fence.ClearBarrier()
@@ -558,6 +619,7 @@ func (m *DeviceLocalMaterializer) start(item dp1playlist.PlaylistItem, foregroun
 	ctx := m.base
 	if byAddress { // an IPFS read ends when it stalls or is not wanted, not at a deadline
 		ctx, job.cancel = context.WithCancelCause(m.base)
+		ctx = ipfs.WithForeground(ctx, job.foregroundCh)
 	}
 	m.inflight[key] = job
 	m.mu.Unlock()
@@ -738,6 +800,34 @@ func (m *DeviceLocalMaterializer) resources(ctx context.Context, source string, 
 		return resources, blobs, done, err
 	case contentpath.SchemeIPFS:
 		return m.ipfsWork(ctx, source)
+	case contentpath.SchemeArweave:
+		a, ok := contentpath.ParseArweaveSourceURL(source)
+		if !ok {
+			return nil, nil, done, fmt.Errorf("arweave: not a device-local arweave source")
+		}
+		if m.arweave == nil {
+			return nil, nil, done, fmt.Errorf("%w: arweave", errNoResolver)
+		}
+		work, err := m.arweave.Resolve(ctx, arweave.Request{TxID: a.TxID})
+		if err != nil {
+			return nil, nil, done, err
+		}
+		resources, blobs, err = arweaveResources(a, source, work, freshUntil)
+		return resources, blobs, done, err
+	case contentpath.SchemeTezosStorage:
+		t, ok := contentpath.ParseTezosStorageSourceURL(source)
+		if !ok {
+			return nil, nil, done, fmt.Errorf("tezos-storage: not a device-local tezos-storage source")
+		}
+		if m.tezos == nil {
+			return nil, nil, done, fmt.Errorf("%w: tezos-storage", errNoResolver)
+		}
+		work, err := m.tezos.Resolve(ctx, tezosstorage.Request{Contract: t.Contract, Network: t.Network, Key: t.Key})
+		if err != nil {
+			return nil, nil, done, err
+		}
+		resources, blobs, err = tezosStorageResources(t, source, work, freshUntil)
+		return resources, blobs, done, err
 	}
 	return nil, nil, done, fmt.Errorf("device-local: %s is not a device-local source", truncateSourceForLog(source))
 }

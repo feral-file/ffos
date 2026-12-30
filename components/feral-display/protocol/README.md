@@ -211,7 +211,7 @@ replay promise.
 | `playback.pause` | `{paused}`; pause/resume progression and native media; explicit resume releases an autoplay hold |
 | `playback.sleep` | `{sleeping}`; durable sleep intent; suspend presentation, restore selection on wake |
 | `playback.mode` | `{loop?,shuffle?}`; loop is none, playlist or one; shuffle order is host-owned and durable. Snapshots carry it as `order`: document indices of the current playlist in play order (identity while not shuffled) |
-| `media.seek` | `{occurrence,seconds}`; only the currently presented seekable native media; acceptance is not seek completion |
+| `media.seek` | `{occurrence,seconds}`; only the currently presented native media; one that cannot seek accepts only `0`, which starts it again; acceptance is not seek completion |
 | `settings.set` | Saved device settings. Framing is artwork/fit/fill and respects authored userOverrides; the authored DP-1 permissions map is merged per field. Effective snapshots preserve the original native boolean default and carry field exceptions in `overridePermissions`. |
 | `presentation.set` | `{occurrence,display:{scaling?,margin?,background?}}`; ephemeral preview on the currently selected AND presented occurrence; requires `presentation.v1`. A loading replacement or stale occurrence rejects; a locked field rejects the whole preview with `presentation_locked`. No implicit target. |
 | `artworkPermissions.get`, `artworkPermissions.set` | Read the device-wide artwork permissions with `{}` or patch boolean grants or the nested `cache.maxAgeDays` and `cache.maxBytes` limits (30 days since last use and 1 GiB shared by default). The player atomically replaces `global-policy.json` before acknowledging them. Grant changes restart active artwork. Cache-only updates apply during background maintenance. |
@@ -250,13 +250,14 @@ stage until the final layout is submitted. Showing-specific writes return
 `stale_occurrence` while that handoff is in progress. A covered compositor does
 not promote a later renderer frame over the last exposed configuration.
 
-The host requires a matching renderer configuration and captured frame before
-submitting changed geometry. Bundled renderers acknowledge layout, then the
-host requests another frame; mpv replies to the tagged property operations and
-tags its next exported frame. Software documents receive viewport resize, with
-no injected bridge. Input is released/blocked while an established composition
+The host requires a captured frame of the new size before submitting changed
+geometry. mpv replies to the tagged property operations and
+tags its next exported frame. A selected web work or model whose viewport changes size
+(a margin change, or a rotated output) is reopened at the new size, as the same
+occurrence, once the size has been stable for 500 ms. For a
+model, composition confirms the size only. Input is released/blocked while an established composition
 is changing, then restored with the new coordinate conversion. No composition
-success is persisted across process restarts. These acknowledgments establish
+success is persisted across process restarts. A composed revision establishes
 host composition, not arbitrary artwork correctness or physical scanout.
 
 Margins are nonnegative pixels or percentages. Percentages use output width
@@ -511,7 +512,7 @@ SHA-256 at source resolution. A missing or mismatched record fails the
 occurrence before the renderer starts.
 
 `ffLocalSource` on an item names the device's own copy of an IPFS work
-(`https://<cid>.ipfs.invalid/…`, `docs/ipfs.md`). Only controld sets it. The
+(`https://<cid>.ipfs.invalid/…`). Only controld sets it. The
 player loads the work from there and nowhere else, and keeps reporting the
 item's own `source`. While the store does not hold the copy yet the occurrence
 stays `loading`, for as long as it takes while a work of the same cast is on
@@ -572,7 +573,9 @@ browser holds its cache directory until the worker retires.
 The production player advertises `artworkPermissions.v1`. Controld can call
 `artworkPermissions.set` with a partial object such as `{"autoplay":true}`.
 The historical offscreen CEF diagnostic cannot enforce these grants and rejects these methods. Unspecified fields keep their saved values. Playlists and artwork cannot set
-these grants. No external controller command is wired to this API.
+these grants. Controld's owner-only `getArtworkPermissions` and
+`setArtworkPermissions` commands reach only the `gamepad` grant; no external
+command reaches the others.
 
 | Field | Default | Effect |
 | --- | --- | --- |
@@ -583,6 +586,15 @@ these grants. No external controller command is wired to this API.
 | geolocation | false | Controls browser permission to request a position. |
 | camera, microphone | false | Controls browser capture permission. A grant still requires an available capture device inside the sandbox. |
 | notifications | false | Controls browser notification permission. Delivery depends on platform support. |
+| gamepad | false | Web works read connected gamepads through the Gamepad API, and see pads that connect, sleep or wake while they run without reloading. The snapshot always reports it; the file names it only when it is `true`, because players before this grant discard a file with a field they do not know. Nintendo Switch Pro controllers and Joy-Cons do not appear: Chromium reads them through hidraw, which the sandbox does not have. |
+
+With `gamepad` on, the browser sandbox sees `/dev/input`, `/sys/class/input` and
+udev's records, and a relay outside it repeats udev's gamepad events into its
+network namespace (`gamepad_events.hpp`). Names and records of other input
+devices are visible there, but not what they report: on an FF1 the player's user
+can open gamepad nodes only (`71-ff1-gamepad.rules`, checked by
+`scripts/verify.sh`). Do not turn it on where that user can open keyboards.
+Off means none of these mounts and no relay.
 
 This follows Firefox's autoplay and device-permission categories and Chromium's
 permission descriptors. On FF1 the decision applies across artworks. The browser

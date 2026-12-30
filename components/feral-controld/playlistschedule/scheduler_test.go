@@ -1,6 +1,7 @@
 package playlistschedule_test
 
 import (
+	"encoding/json"
 	"testing"
 	"time"
 
@@ -117,4 +118,29 @@ func TestRefreshSource_RestoreIgnoresAScheduleRecord(t *testing.T) {
 	sched := newScheduler(t, store)
 
 	assert.True(t, sched.RefreshSource("").IsZero())
+}
+
+// Player status reports a static-plus-query cast only merged with the query's
+// results, so the document itself survives a restart.
+func TestRefreshSource_DynamicDocumentWithItsOwnItemsSurvivesARestart(t *testing.T) {
+	const mixed = `{"dpVersion":"1.0.0","title":"t",
+	  "items":[{"id":"33333333-3333-4333-8333-333333333333","source":"https://example.com/a","futureField":1}],
+	  "dynamicQuery":{"profile":"graphql-v1","endpoint":"https://example.com/graphql","query":"query { items { source } }",
+	    "responseMapping":{"itemsPath":"data.items","itemSchema":"dp1/1.0"}}}`
+	var playlist dp1.Playlist
+	require.NoError(t, json.Unmarshal([]byte(mixed), &playlist))
+	// The store round-trips through JSON, as the file store does.
+	encoded, err := json.Marshal(playlistschedule.Source{DynamicPlaylist: &playlist})
+	require.NoError(t, err)
+	var stored playlistschedule.Source
+	require.NoError(t, json.Unmarshal(encoded, &stored))
+
+	restored := newScheduler(t, &memStore{source: &stored})
+
+	got := restored.RefreshSource(playlist.RefreshKey()).DynamicPlaylist
+	require.NotNil(t, got)
+	assert.True(t, got.HasStaticBesideQuery())
+	kept, err := json.Marshal(got)
+	require.NoError(t, err)
+	assert.Contains(t, string(kept), "futureField")
 }
