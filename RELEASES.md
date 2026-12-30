@@ -160,8 +160,10 @@ recorded, so both must come from the same source tree.
     it plays; the first play of a large or uncommon one can take minutes (#263,
     #286, #287, #292, #293, #299). A playlist saved by 3.2.5 keeps loading its
     IPFS works from their gateways until it is cast again.
-  - A work can save files, and its viewer fetches them on a phone over the LAN
-    from a QR code (#283).
+  - A work can save generated output files on the FF1 and call
+    `window.ff1.showFiles()` to show a QR code to a local page on the LAN, where
+    any browser on the same Wi-Fi (computer, tablet, or phone) can copy them
+    (#283).
   - Wi-Fi setup: iPhones get the second QR code again (#282), and the setup
     hotspot has a new random password for every setup (#291, #295).
   - A video that does not loop no longer stays frozen on its last frame when
