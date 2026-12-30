@@ -347,16 +347,35 @@ struct AtomicOutput::State {
                      EGL_ALPHA_SIZE,
                      8,
                      EGL_NONE};
-    EGLConfig configs[64], chosen = nullptr;
+    EGLConfig chosen = nullptr;
     EGLint count = 0;
-    check(eglChooseConfig(display, attr, configs, 64, &count), "configs");
-    for (int i = 0; i < count; i++) {
-      EGLint fmt = 0;
-      eglGetConfigAttrib(display, configs[i], EGL_NATIVE_VISUAL_ID, &fmt);
-      if (fmt == GBM_FORMAT_ARGB8888)
-        chosen = configs[i];
+    check(eglChooseConfig(display, attr, nullptr, 0, &count) && count > 0,
+          "config count");
+    std::vector<EGLConfig> configs(count);
+    check(eglChooseConfig(display, attr, configs.data(), count, &count), "configs");
+    // Only pixel-aligned textured rectangles reach this window. EGL sizes
+    // are minima. The last ARGB match can allocate multisample color and
+    // depth/stencil for the whole output, independently of the client.
+    auto attribute = [&](EGLConfig config, EGLint key) {
+      EGLint value = 0;
+      check(eglGetConfigAttrib(display, config, key, &value), "config attribute");
+      return value;
+    };
+    auto cost = [&](EGLConfig config) {
+      return std::pair{attribute(config, EGL_SAMPLES),
+                       attribute(config, EGL_DEPTH_SIZE) +
+                           attribute(config, EGL_STENCIL_SIZE)};
+    };
+    for (int i = 0; i < count; ++i) {
+      auto config = configs[i];
+      if (attribute(config, EGL_NATIVE_VISUAL_ID) == GBM_FORMAT_ARGB8888 &&
+          (!chosen || cost(config) < cost(chosen)))
+        chosen = config;
     }
     check(chosen, "ARGB");
+    fprintf(stderr, "KMS window samples=%d depth=%d stencil=%d\n",
+            attribute(chosen, EGL_SAMPLES), attribute(chosen, EGL_DEPTH_SIZE),
+            attribute(chosen, EGL_STENCIL_SIZE));
     capture_config = chosen;
     window = gbm_surface_create(gbm, width, height, GBM_FORMAT_ARGB8888,
                                 GBM_BO_USE_SCANOUT | GBM_BO_USE_RENDERING);

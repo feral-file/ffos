@@ -56,6 +56,12 @@ The host caches up to eight framebuffer imports. A pinned descriptor keeps
 the allocation identity stable. A separate lease keeps the client from
 rewriting pixels while the GPU or the display controller reads them.
 
+The KMS EGL window draws pixel-aligned textured rectangles. Select the
+ARGB8888 configuration with the fewest samples, then the least depth and
+stencil storage. Selecting the last match on Rembrandt can allocate two
+extra attachments totaling 606 MiB at 3840×2160. This choice applies only
+to host composition. The client owns all artwork render targets.
+
 * With a primary input fence, a timeline-capable renderer and syncobj
   support, the private server offers linux-drm-syncobj-v1 automatically.
   For a negotiated use, export the acquire point before finishing the
