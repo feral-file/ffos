@@ -68,6 +68,13 @@ bool native_raster(const Json& item) {
   for(auto suffix:{".png",".apng",".jpg",".jpeg",".gif",".webp",".avif",".heif",".heic",".bmp",".tif",".tiff",".ico"})if(path.ends_with(suffix))return true;
   return false;
 }
+bool loadable_source(const Json& item) {
+  const auto found=item.find("source");
+  if(found==item.end()||!found->is_string())return false;
+  const auto& source=found->get_ref<const std::string&>();
+  for(auto prefix:{"https://","http://","data:","ipfs://","onchfs://"})if(source.starts_with(prefix))return true;
+  return !local_artwork_name(source).empty()&&native_media(item);
+}
 bool native_media(const Json& item) {
   if(item.value("source","").starts_with("data:video/")||item.value("source","").starts_with("data:audio/"))return true;
   auto mime=item.value("mimeType","");

@@ -12,6 +12,7 @@ import (
 	"github.com/feral-file/ffos-user/components/feral-controld/commands"
 	"github.com/feral-file/ffos-user/components/feral-controld/control"
 	"github.com/feral-file/ffos-user/components/feral-controld/offlinecache"
+	"github.com/feral-file/ffos-user/components/feral-controld/sigverify"
 )
 
 type capsuleCastKey struct{}
@@ -27,7 +28,7 @@ func (h *handler) handleDisplayCapsule(ctx context.Context, args map[string]any)
 		return nil, ErrPermissionDenied
 	}
 	importer, ok := h.offlineCache.(interface {
-		ImportCapsule(context.Context, []byte, json.RawMessage, string) (*offlinecache.ImportedCapsule, error)
+		ImportCapsule(context.Context, []byte, json.RawMessage, string, func([]byte) error) (*offlinecache.ImportedCapsule, error)
 	})
 	if !ok {
 		return nil, errors.New("capsule import requires the offline cache")
@@ -46,7 +47,17 @@ func (h *handler) handleDisplayCapsule(ctx context.Context, args map[string]any)
 	if err != nil {
 		return nil, errors.New("invalid capsule signature document")
 	}
-	imported, err := importer.ImportCapsule(ctx, archive, signature, signer)
+	var admit func([]byte) error
+	if h.verifySignatures {
+		admit = func(playlist []byte) error {
+			verdict := sigverify.Verify(playlist)
+			if key, err := offlinecache.CapsuleSignerKey(signer); err == nil {
+				verdict.VerifyLegacy(playlist, key)
+			}
+			return verdict.Refusal()
+		}
+	}
+	imported, err := importer.ImportCapsule(ctx, archive, signature, signer, admit)
 	if err != nil {
 		return nil, fmt.Errorf("import capsule: %w", err)
 	}

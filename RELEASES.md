@@ -48,7 +48,7 @@ recorded, so both must come from the same source tree.
 
 - **Contents, for people who use an FF1.**
   - IPFS works are read by their address, from peers, through a node on the
-    device (`docs/ipfs.md`). Gateways are asked only when no peer delivers, and
+    device. Gateways are asked only when no peer delivers, and
     every block is checked against its hash. A work has to arrive whole before
     it plays; the first play of a large or uncommon one can take minutes (#263,
     #286, #287, #292, #293, #299). A playlist saved by 3.2.5 keeps loading its
@@ -68,9 +68,29 @@ recorded, so both must come from the same source tree.
     from this version on, one cut off while it installs no longer makes the next
     update fail (#299, #300).
   - `ar://` works play: controld reads them from Arweave and checks them against
-    their id, up to 16 MiB; `arweave.disabled` turns it off (`docs/arweave.md`,
-    feral-file#3661, #279).
-- **Contents, underneath.** The device calls neither loopback nor the LAN for a
+    their id, up to 16 MiB; `arweave.disabled` turns it off (feral-file#3661, #279).
+  - Web works can read gamepads (#303). **Off by default**: the owner turns it on
+    with `setArtworkPermissions {"gamepad": true}`; no app has the switch yet. A
+    pad that connects or wakes up does not reload the work. The image has no way
+    to pair a Bluetooth pad yet, so this is for USB pads and receivers.
+    Nintendo Switch controllers are not supported.
+  - A playlist with a work at an address the FF1 cannot play (another scheme,
+    or a malformed one) plays the other works and passes that one over, instead
+    of showing nothing. It is refused only when no work in it can be played.
+  - A browser with full control asks the owner's phone before it resets the
+    FF1, opens SSH, changes its Wi-Fi or changes who has access
+    (`docs/ff1-control-v1.md` §5.8). The phone needs an app version that shows
+    the question.
+  - A browser with full control cannot remove or lower a phone or ff-cli
+    that has full control, give full control to anyone while one has it, nor
+    release the FF1 while one has: that is done from the phone or ff-cli
+    (`docs/ff1-control-v1.md` §5.8).
+  - A paired browser extension on the same network as the FF1 reaches it
+    there instead of through the relay, for sealed requests only
+    (`docs/ff1-control-v1.md` §10). Web pages are refused as before.
+- **Contents, underneath.** `feralfile` is no longer in group `input`: cage gets
+  its devices from seatd, and nothing else may open the keyboard (#303). The
+  device calls neither loopback nor the LAN for a
   playlist: `playlistUrl`, `dynamicQuery` and catalog fetches go through the
   source guard, so a playlist hosted on a LAN address is refused, and
   dynamicQuery responses are capped at 16 MiB. 198.18.0.0/15, the fake-IP pool
@@ -109,10 +129,16 @@ recorded, so both must come from the same source tree.
     `/sys/module/ttm/parameters/pages_limit` reads 1073741824 after a cold boot;
   - a cast by `playlistUrl`, a dynamicQuery playlist, and the default playlist
     after a reboot;
+  - a browser paired as owner beside a phone: Factory reset waits, **Don't
+    allow** stops it, and **Allow** runs it once;
   - on the `cef-158.0.7-p1` SDK: a web work that loads media through blob URLs,
     live HTML/JS and WebGL works, 4K30 H.264 on the hardware decoder and the
     4096×4096 fallback. `/usr/share/feral-display/dependencies.json` must name
-    `cef-158.0.7-p1`.
+    `cef-158.0.7-p1`;
+  - a USB keyboard and mouse still work in an artwork. Gamepads: with the
+    permission off a work sees none; turn it on, connect a pad, unplug it and
+    connect it again while a work that reads gamepads runs: it sees every change
+    and never reloads; turn it off and the work restarts without it.
 
 ## 3.2.5 — full-image Production release
 

@@ -1,3 +1,4 @@
+#include "ff/frame_budget.hpp"
 #include "ff/playback.hpp"
 #include "ff/display.hpp"
 #include "ff/surface.hpp"
@@ -12,6 +13,44 @@ ff::Json playlist(){return {{"items",{{{"source","https://example.org/same"},{"d
 int main(){
  auto dir=std::filesystem::temp_directory_path()/("ff-display-"+ff::uuid());std::filesystem::create_directory(dir);
  try{
+  ff::StagePlan plan;
+  ff::Json style={{"margin","10%"},{"background","#123"}};
+  plan.update(style,100,100);plan.update(style,100,100);
+  check(plan.hits==1&&plan.rgb==0x112233&&plan.target.width==80,"Stage plan reuse");
+  style["margin"]=0;
+  plan.update(style,200,100);
+  check(plan.target.width==200&&plan.hits==1,"Stage invalidation");
+  const ff::Json inset={{"margin","10%"},{"background","#fed"}};
+  plan.update(inset,200,100);
+  check(plan.target.width==160 && plan.rgb==0xffeedd,"Same-size style change");
+  plan.update(inset,300,100);
+  check(plan.target.width==240,"Resize must recompute relative margins");
+  plan.update(style,300,100,false);
+  plan.update(inset,300,100);
+  check(plan.target.width==240 && plan.rgb==0xffeedd,"Uncached draw must invalidate old key");
+  ff::DemandWindow demand;
+  for(unsigned i=0;i<=12;i++)
+    check(demand.observe((1+5*i)*16666667ULL,16666667,true)==(i==12),"Require sustained presentations");
+  const auto paced=demand;
+  check(!demand.observe(61*16666667ULL,16666667,true),"Duplicate feedback must not renew demand");
+  check(!demand.observe(66*16666667ULL,16666667,true),"Requalify after missing feedback");
+  demand=paced;
+  check(!demand.observe(66*16666667ULL,16666667,false),"UI or discarded frame cancels demand");
+  check(!demand.observe(71*16666667ULL,16666667,true),"Requalify after UI");
+  demand=paced;
+  check(!demand.observe(81*16666667ULL,16666667,true),"Cancel after a pause");
+  for(unsigned i=0;i<40;i++)
+    check(!demand.observe((100+i)*16666667ULL,16666667,true),"Never cap 60 Hz");
+  uint64_t tick=200;
+  for(unsigned i=0;i<40;i++){
+    tick+=(i%2)?1:9;
+    check(!demand.observe(tick*16666667ULL,16666667,true),"Bursts must not qualify as 12 FPS");
+  }
+  demand={};
+  for(unsigned i=0;i<=12;i++){
+    tick+=(i%2)?4:6;
+    check(demand.observe(tick*16666667ULL,16666667,true)==(i==12),"Allow one-refresh jitter");
+  }
   ff::FramePair frames;frames.capture.texture=10;frames.capture.display_revision=1;frames.captured();frames.submitted();
   frames.capture.texture=11;frames.capture.display_revision=2;frames.captured();
   check(frames.shown.texture==10&&frames.shown.display_revision==1,"Pending R2 must retain the composed R1 texture when R3 supersedes it");

@@ -100,6 +100,9 @@ func checkPlayableUnrepeated(logger *zap.Logger, source string, raw []byte) erro
 	if err := dp1sdk.PlaylistWithPlaylistsAndContentRatingExtensionsSchemaValidate(checked); err != nil {
 		return refuse(logger, source, ValidationPointers(err))
 	}
+	if pointers := overrideMarginPointers(doc["items"]); len(pointers) > 0 {
+		return refuse(logger, source, pointers)
+	}
 	return nil
 }
 
@@ -120,6 +123,13 @@ func checkItem(raw []byte) error {
 	}
 	if err := dp1sdk.PlaylistWithPlaylistsAndContentRatingExtensionsSchemaValidate(doc); err != nil {
 		return &SchemaError{Locations: ValidationPointers(err)}
+	}
+	items, err := marshalNoEscape([]json.RawMessage{raw})
+	if err != nil {
+		return err
+	}
+	if pointers := overrideMarginPointers(items); len(pointers) > 0 {
+		return &SchemaError{Locations: pointers}
 	}
 	return nil
 }
@@ -185,10 +195,10 @@ var knownPlaylistKeys = func() map[string]bool {
 // typed Playlist has no field for — what a later DP-1 minor, or an extension
 // this build does not model, may add. Kept so the re-emit does not strip them
 // (DP-1 §12 forward compatibility).
-func unknownPlaylistMembers(data []byte) (map[string]json.RawMessage, json.RawMessage) {
+func unknownPlaylistMembers(data []byte) (map[string]json.RawMessage, json.RawMessage, json.RawMessage) {
 	var all map[string]json.RawMessage
 	if err := json.Unmarshal(data, &all); err != nil {
-		return nil, nil
+		return nil, nil, nil
 	}
 	var extra map[string]json.RawMessage
 	for k, v := range all {
@@ -203,13 +213,13 @@ func unknownPlaylistMembers(data []byte) (map[string]json.RawMessage, json.RawMe
 		}
 		extra[k] = v
 	}
-	return extra, all["ffPlanV1"]
+	return extra, all["ffPlanV1"], all["items"]
 }
 
 // marshalWithExtra encodes the typed playlist and splices the preserved
 // unknown members back in. A typed field always wins over an extra of the same
 // name (extras exclude every modeled name, so this only guards a future field).
-func marshalWithExtra(base playlistJSON, extra map[string]json.RawMessage) ([]byte, error) {
+func marshalWithExtra(base any, extra map[string]json.RawMessage) ([]byte, error) {
 	typed, err := marshalNoEscape(base)
 	if err != nil || len(extra) == 0 {
 		return typed, err

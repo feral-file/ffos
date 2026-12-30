@@ -24,6 +24,7 @@ import (
 	"github.com/feral-file/ffos-user/components/feral-controld/commands"
 	"github.com/feral-file/ffos-user/components/feral-controld/control"
 	"github.com/feral-file/ffos-user/components/feral-controld/screenshot"
+	"github.com/feral-file/ffos-user/components/feral-controld/sigverify"
 )
 
 // Wire is the §10 reply object on both routes: {"v":1,"jwe":"<compact>"}.
@@ -237,6 +238,8 @@ func failureBody(t commands.Type, err error) map[string]any {
 		code = "contentBlocked"
 	case commandrouter.IsPlaylistInvalid(err):
 		code = "playlistInvalid"
+	case sigverify.IsRefused(err):
+		code = "sigInvalid"
 	}
 	return map[string]any{"ok": false, "error": code, "command": string(t), "message": err.Error()}
 }

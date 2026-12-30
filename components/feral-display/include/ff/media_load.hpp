@@ -29,6 +29,7 @@ class MediaLoad {
           require(mpv_get_property_async(player, 0, name, MPV_FORMAT_INT64) >= 0, "media_backend", name);
         break;
       case MPV_EVENT_GET_PROPERTY_REPLY: {
+        if (event.reply_userdata != 0) break;  // Not asked here.
         const bool first = event.error >= 0 && !decoded_;
         decoded_ = decoded_ || first;
         if (first) return Json{{"event", "loaded"}};

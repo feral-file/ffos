@@ -138,3 +138,13 @@ func TestTitleCardsAdmissionCompatibility(t *testing.T) {
 	}
 	require.Equal(t, "https://example.org/?q=a%20b", cardURL(map[string]any{"links": []any{map[string]any{"url": "https://example.org/?q=a b"}}}))
 }
+
+func TestTitleCardsShowAnArtistsAlias(t *testing.T) {
+	card := cardMetadata(map[string]any{"artists": []any{
+		map[string]any{"name": "Full Name", "alias": "Alias"},
+		map[string]any{"name": "Only Name"},
+	}})
+	if card.Artists != "Alias, Only Name" {
+		t.Fatalf("artists = %q", card.Artists)
+	}
+}

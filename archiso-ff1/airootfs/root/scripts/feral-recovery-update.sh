@@ -68,7 +68,6 @@ if ! internet_reachable; then
 fi
 
 CONFIG_FILE="/home/feralfile/ff1-config.json"
-RELEASE_PK="/root/.ff1-release-public-key.pem"
 
 # Load config
 if [[ ! -f "$CONFIG_FILE" ]]; then
@@ -232,22 +231,7 @@ download_file_with_slow_retry "$ENDPOINT$RECOVERY_URL" "$ISO_FILE" "recovery ISO
   exit 1
 }
 
-log_info "Downloading signature file..."
-# Signature file is tiny, can use shorter timeout
-curl --silent --show-error --fail --location \
-  --connect-timeout 15 \
-  --max-time 60 \
-  "$ENDPOINT$RECOVERY_URL.sig" -o "$ISO_FILE.sig" || {
-  log_error "Failed to download signature file."
-  exit 1
-}
-
-log_info "Verifying signature..."
-if ! openssl dgst -sha256 -verify "$RELEASE_PK" -signature "$ISO_FILE.sig" "$ISO_FILE"; then
-  log_error "Signature verification failed for recovery ISO."
-  exit 1
-fi
-log_info "Signature verified successfully."
+verify_ota_image "$ENDPOINT$RECOVERY_URL" "$ISO_FILE" || exit 1
 
 # Mount and extract ISO
 log_info "Mounting ISO..."

@@ -20,6 +20,7 @@ import (
 	fflogger "github.com/feral-file/ffos-user/components/feral-controld/logger"
 	"github.com/feral-file/ffos-user/components/feral-controld/netmetrics"
 	"github.com/feral-file/ffos-user/components/feral-controld/screenshot"
+	"github.com/feral-file/ffos-user/components/feral-controld/sigverify"
 	"github.com/feral-file/ffos-user/components/feral-controld/status"
 	"github.com/feral-file/ffos-user/components/feral-controld/wrapper"
 	"github.com/feral-file/ffos-user/components/feral-controld/ws"
@@ -239,6 +240,13 @@ func (h *hub) handleCast(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// The middleware lets a browser extension in for sealed envelopes only.
+	if isBrowserOriginated(r) && (h.control == nil || payload.Type != control.CmdEnvelope) {
+		h.logger.Warn("Hub plaintext command refused: browser origin", zap.String("remote_addr", r.RemoteAddr))
+		http.Error(w, "Browser origins are not allowed", http.StatusForbidden)
+		return
+	}
+
 	payloadJSON, _ := payload.JSON()
 	h.logger.Info("Received command", zap.ByteString("payload", helper.TruncateBytes(payloadJSON, fflogger.MAX_FIELD_LENGTH)))
 
@@ -293,6 +301,11 @@ func (h *hub) handleCast(w http.ResponseWriter, r *http.Request) {
 		// nothing about its own payload.
 		if commandrouter.IsPlaylistInvalid(err) {
 			h.logger.Warn("Command rejected: playlist is invalid", zap.Error(err))
+			http.Error(w, err.Error(), http.StatusUnprocessableEntity)
+			return
+		}
+		if sigverify.IsRefused(err) {
+			h.logger.Warn("Command rejected: playlist signature is wrong", zap.Error(err))
 			http.Error(w, err.Error(), http.StatusUnprocessableEntity)
 			return
 		}

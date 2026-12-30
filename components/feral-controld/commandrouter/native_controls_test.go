@@ -95,6 +95,70 @@ func TestClearDisplayCacheRequiresOwnerAndAppliedReceipt(t *testing.T) {
 	require.Equal(t, "applied", reply["outcome"])
 }
 
+func TestArtworkPermissionsAreOwnerOnly(t *testing.T) {
+	ts := setup(t)
+	p := &controlPlayer{state: controlSnapshot()}
+	off := false
+	p.state.ArtworkPermissions.Gamepad = &off
+	commandrouter.SetNativeControls(ts.handler, p)
+	for _, command := range []commands.Command{
+		{Type: commands.CMD_GET_ARTWORK_PERMISSIONS},
+		{Type: commands.CMD_SET_ARTWORK_PERMISSIONS, Arguments: map[string]any{"gamepad": true}},
+	} {
+		_, err := ts.handler.Process(ts.ctx, command)
+		require.ErrorIs(t, err, commandrouter.ErrPermissionDenied, "plaintext %s", command.Type)
+		for _, role := range []control.Role{control.RoleDisplay, control.RoleController} {
+			ctx := control.WithPrincipal(ts.ctx, control.Principal{Role: role})
+			_, err = ts.handler.Process(ctx, command)
+			require.ErrorIs(t, err, commandrouter.ErrPermissionDenied, "%s as %s", command.Type, role)
+		}
+	}
+	require.Zero(t, p.calls)
+}
+
+func TestArtworkPermissionsReadAndSet(t *testing.T) {
+	ts := setup(t)
+	owner := control.WithPrincipal(ts.ctx, control.Principal{Role: control.RoleOwner})
+	// Decoded from the player's own JSON, so the field name is covered too.
+	p := &controlPlayer{state: controlSnapshot()}
+	commandrouter.SetNativeControls(ts.handler, p)
+	process := func(name commands.Type, args map[string]any) map[string]any {
+		t.Helper()
+		got, err := ts.handler.Process(owner, commands.Command{Type: name, Arguments: args})
+		require.NoError(t, err)
+		return got.(map[string]any)["message"].(map[string]any)
+	}
+
+	// A player without the grant: nothing is sent to it.
+	require.NoError(t, json.Unmarshal([]byte(`{"artworkPermissions":{"autoplay":true,"camera":true}}`), &p.state))
+	require.Equal(t, "unsupported", process(commands.CMD_GET_ARTWORK_PERMISSIONS, nil)["code"])
+	require.Equal(t, "unsupported", process(commands.CMD_SET_ARTWORK_PERMISSIONS, map[string]any{"gamepad": true})["code"])
+	require.Zero(t, p.calls)
+
+	require.NoError(t, json.Unmarshal([]byte(`{"artworkPermissions":{"autoplay":true,"camera":true,"gamepad":false}}`), &p.state))
+	require.Equal(t, map[string]any{"ok": true, "artworkPermissions": map[string]any{"gamepad": false}},
+		process(commands.CMD_GET_ARTWORK_PERMISSIONS, nil))
+	require.Equal(t, "invalid_params", process(commands.CMD_GET_ARTWORK_PERMISSIONS, map[string]any{"gamepad": true})["code"])
+	for _, args := range []map[string]any{
+		nil, {"gamepad": "true"}, {"gamepad": nil}, {"camera": true}, {"gamepad": true, "camera": true},
+	} {
+		require.Equal(t, "invalid_params", process(commands.CMD_SET_ARTWORK_PERMISSIONS, args)["code"], "%v", args)
+	}
+	require.Zero(t, p.calls)
+
+	for i, applied := range []bool{false, true} { // the player restarts a work on screen, or has none
+		p.applied = applied
+		p.call = func(method string, params any, expected *playerlink.Preconditions) {
+			require.Equal(t, "artworkPermissions.set", method)
+			require.Equal(t, map[string]any{"gamepad": !applied}, params)
+			require.Equal(t, &playerlink.Preconditions{Instance: "host-one", Generation: 2}, expected)
+		}
+		ts.mockStatusPoller.EXPECT().ForceRefresh().Times(1)
+		require.Equal(t, true, process(commands.CMD_SET_ARTWORK_PERMISSIONS, map[string]any{"gamepad": !applied})["ok"])
+		require.Equal(t, i+1, p.calls)
+	}
+}
+
 func TestNativeControlTranslation(t *testing.T) {
 	cases := []struct {
 		name, method string

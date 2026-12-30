@@ -86,6 +86,14 @@ func (h *Native) displayRefusal(remote *playerlink.RemoteError) (interface{}, er
 	switch remote.Code {
 	case "content_blocked":
 		return map[string]any{"message": map[string]any{"ok": false, "code": remote.Code, "error": "contentBlocked"}}, nil
+	case "unsupported_source":
+		// The document is sound but no item in it can be played here. The
+		// controller gets the same answer a refused document does; the
+		// journal says which it was.
+		if h.Logger != nil {
+			h.Logger.Warn("Native player has no item it can play", zap.String("reason", remote.Message))
+		}
+		return map[string]any{"message": map[string]any{"ok": false, "code": "playlist_invalid"}}, nil
 	case "playlist_invalid":
 		if h.Logger != nil {
 			h.Logger.Warn("Native player refused the playlist", zap.String("code", remote.Code), zap.String("reason", remote.Message))

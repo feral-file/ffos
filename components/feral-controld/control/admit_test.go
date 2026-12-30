@@ -569,7 +569,7 @@ func TestStatusTransports(t *testing.T) {
 func TestStatusFeatures(t *testing.T) {
 	d, _, _ := ownerDevice(t)
 	st := d.a.Status()
-	if !slices.Equal(st.Features, []string{FeatureDP1CallGz, FeaturePlayerStatusSummary}) {
+	if !slices.Equal(st.Features, []string{FeatureDP1CallGz, FeaturePlayerStatusSummary, FeatureConfirmations}) {
 		t.Fatalf("features = %v", st.Features)
 	}
 	st.Features[0] = "x" // the returned slice is not shared

@@ -326,6 +326,8 @@ class Playback {
   void update_order(Json& next, int index) const;
   void refresh_display(Occurrence& occurrence);
   bool allowed(const Json& item, const Json& state) const;
+  // The content-policy half of allowed(): whether this item may be shown at all.
+  bool permitted(const Json& item, const Json& state) const;
   void validate_playlist(const Json& playlist, bool restoring = false) const;
   // Validates the document a cast's slot names, unless admission already did.
   void validate_cast(const Json& slot) const;

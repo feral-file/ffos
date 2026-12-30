@@ -4,85 +4,57 @@ The Feral Watchdog daemon monitors system health and takes corrective actions wh
 
 ## Native player health and recovery
 
-The watchdog probes the native host's private Unix socket every five seconds,
-using version negotiation and `health.get`. It validates socket ownership,
-peer UID, bounded frames, correlation and host identity. A renderer failure is
-not a host failure: the C++ host owns three bounded renderer retries and keeps
-its command interface and error UI alive. No CDP connection or `/json/version`
-is used by production watchdog control. Old metric/type names and the
-`chromium-kiosk.service` name are retained for operational continuity.
+The watchdog probes the native host's private Unix socket every 5 seconds, using version negotiation and `health.get`. It validates socket ownership, peer UID, bounded frames, correlation, and host identity. A renderer failure is not a host failure: the C++ host owns three bounded renderer retries and keeps its command interface and error UI alive. No CDP connection or `/json/version` is used. Legacy metric/type names and the `chromium-kiosk.service` unit name are retained for operational continuity.
 
-The recovery policy is unchanged: 90 seconds before first connection or after
-a restart, 20 seconds of failure after a successful probe, at most three kiosk
-restarts within five minutes, then the existing 15-minute Plymouth fallback
-hold. One fallback reboot is allowed across boots before parking. A successful
-native command-loop probe supplies both host and control-path health; no
-controld CDP report is needed to forgive that reboot budget.
+Recovery ladder:
+- **Startup / post-restart grace:** 90 seconds before first connection or after a restart.
+- **Unhealthy threshold:** 20 seconds of consecutive probe failures after a successful probe.
+- **Restart cap:** at most 3 kiosk restarts within 5 minutes, then a 15-minute Plymouth fallback screen hold (`feral-kiosk-fallback.service`).
+- **Cross-boot reboot cap:** 1 fallback reboot is allowed across boots before parking on the fallback screen (state cleared on the first healthy native probe).
 
-Headless, developer-VT, active-update and already-activating-unit gates remain.
-DRM counts only `connected`, failing open only when no status is readable.
-Returning from a gate re-arms the startup grace. Updater holds are capped at
-eight hours. The watchdog alone owns process escalation; controld never
-restarts the player to repair a command connection.
+Suppression gates:
+- Headless (DRM counts only `connected`, failing open when unreadable), developer VT, active update, and already-activating `chromium-kiosk.service` gates all suppress escalation. Returning from a gate re-arms the 90 s startup grace.
+- **Active update gate (`update_gate.go`):** reads `/proc/locks` (never takes the lock) for a held flock on `/run/feral-updater.lock`. Holds are capped at **8 hours** per updater PID; past the ceiling the gate fails open with an error log.
+- Watchdog alone owns process escalation; `feral-controld` never restarts the player to repair a command connection.
 
-Thermal protection sends a level-triggered `health.set {thermal:true}` while
-either of two parts asks for it. This releases artwork backends without
-replacing the playlist. Reaffirming the level covers a host restart during
-heat.
+## Thermal protection
 
-- The memory module, after ten seconds at or above the critical temperature
-  its own sensor reports (85 C on the modules seen so far); cleared 10 C below
-  it. The module has no limiter of its own and the board's fan follows the CPU,
-  so GPU-heavy artwork can heat it while the CPU stays cool
-  (`docs/evidence/factory-aging-thermal-20261209`). Without a reading or a
-  limit from sys-monitord there is no hold.
-- The CPU, after ten seconds at or above 93 C; cleared below 88 C. The SoC
-  firmware regulates itself to 90 C, so this is a fallback for firmware that
-  does not.
+Watchdog sends a level-triggered `health.set {thermal:true}` while either part requires a hold, releasing artwork backends without replacing the playlist. Reaffirming the level covers a host restart during heat.
 
-Systemd monitoring reports `serviceFailure` for kiosk,
-controld and sys-monitord failures; clearing it does not navigate or reset
-playback. The intentional controld OTA-stop exemption remains tied to both the
-marker and updater lock. Screenshots are compositor observations, not health
-probes or evidence that an arbitrary artwork rendered correctly.
+- **DIMM (memory module):** triggers after 10 s at or above the critical temperature reported by its sensor (85 °C on modules seen so far); clears 10 °C below that limit. The module has no self-limiter and the fan follows CPU temp, so GPU-heavy artwork can overheat it while CPU stays cool (`docs/evidence/factory-aging-thermal-20261209`). Without a reading or critical limit from `feral-sys-monitord`, no hold fires.
+- **CPU:** triggers after 10 s at or above 93 °C; clears below 88 °C (fallback for SoC firmware that does not regulate at 90 °C).
 
-## Resource Monitoring (RAM, GPU, DISK)
+## Systemd service monitoring
 
-The monitord will send a metric every 2s.
+Reports `health.set {serviceFailure:true}` for `chromium-kiosk.service`, `feral-controld`, and `feral-sys-monitord` failures; clearing it does not navigate or reset playback. The intentional `feral-controld` OTA-stop exemption remains tied to both the marker and the updater lock.
 
-During an update (see "Updates are exempt" above) the resource policies wait
-too. Every reboot goes through `rebootSystem`, which defers it with a
-rate-limited Warn. The disk policy sits the update out entirely: no reboot,
-and no `pacman -Scc` either (that protected the separate package update, now
-removed); it resumes where it stood once the lock is released. The RAM policy still restarts the kiosk
-(that frees memory without touching the update) but its reboot step waits.
-The GPU reboot is one-shot and is dropped if it fires mid-update.
+## Resource monitoring (GPU, DISK, RAM)
+
+All reboots pass through `rebootSystem`, which defers reboots with a rate-limited warning while the `/run/feral-updater.lock` update gate is active.
 
 ### GPU
 
-If hanging, immediately reboot.
+On `gpu_hanging`, schedules a reboot after **15 seconds**. If `gpu_recover` arrives before the timer fires, the reboot is cancelled and the kiosk is restarted (unless the fallback screen is up). The scheduled reboot is one-shot and is dropped if it fires mid-update.
 
 ### DISK
 
-If disk usage > 90% (or even > 95%), trigger cleanup pacman cache. After cleanup, freeze the disk checking for 10s.
-After 10s from the cleanup:
+Evaluated on incoming `sysmetrics` signals; sits out active updates entirely (neither `pacman -Scc` nor reboot runs while the update gate is held, resuming once released).
 
-- If disk usage > 95%: reboot.
-- If disk usage > 90%: cleanup again.
-- If disk usage < 90%: Normal, reset cleanup state.
+- Usage > 90% (or > 95% before cleanup): runs `pacman -Scc --noconfirm`, marks cleaned, and enters a 10 s cooldown.
+- After cooldown:
+  - > 95% (already cleaned): reboot (`disk_full`).
+  - > 90%: clean again.
+  - ≤ 90%: normal, reset cleaned state.
 
 ### RAM
 
-No rule. The kernel kills an artwork that needs more memory than there is (ffos#288). High use alone is not a fault: a heavy
-work can play at 96% for hours, and restarting it only loads it again.
+No rule. `feral-watchdog` does not act on memory metrics; the kernel OOM-kills an artwork that exceeds available memory (ffos#288). High utilization alone is not a fault: a heavy work can run at 96% for hours, and restarting it only reloads it.
 
-## Vmagent Integration
-
-The watchdog daemon integrates with vmagent to send crash reboot metrics when a system reboot is triggered due to a crash.
+## Vmagent integration
 
 ### Configuration
 
-Add vmagent configuration to `/home/feralfile/.config/watchdog.json`:
+Configure in `/home/feralfile/.config/watchdog.json` (`vmagent.url` is optional and defaults to `http://0.0.0.0:9431/api/v1/import/prometheus`):
 
 ```json
 {
@@ -92,20 +64,11 @@ Add vmagent configuration to `/home/feralfile/.config/watchdog.json`:
 }
 ```
 
-The `vmagent.url` field is optional. If not provided, the default URL `http://0.0.0.0:9431/api/v1/import/prometheus` will be used.
+The player socket defaults to `$XDG_RUNTIME_DIR/ff-player/player.sock` (`FF_PLAYER_SOCKET` overrides it for isolated tests). Legacy `cdp.endpoint` config is ignored.
 
-The socket defaults to `$XDG_RUNTIME_DIR/ff-player/player.sock`; `FF_PLAYER_SOCKET`
-overrides it for isolated tests. The former `cdp.endpoint` config is ignored by
-the native health probe.
+### Metrics sent
 
-### Metrics Sent
-
-When a system reboot is triggered, the watchdog sends the following metric to vmagent:
-
-- `ff_crash_reboot{reason="<reason>"} 1`
-
-Where `<reason>` can be:
-
-- `chromium_crash` - Too many Chromium restarts
-- `gpu_hang` - GPU hanging detected
-- `disk_full` - Disk remains full after cleanup
+- `ff_crash_reboot{reason="<reason>"} 1` — `reason` ∈ `chromium_crash`, `gpu_hang`, `disk_full`
+- `ff_chromium_fallback_parked{consecutive_reboots="<n>"} 1`
+- `ff_service_failed{service="<service>"} 1`
+- `service_failed_incident 1`

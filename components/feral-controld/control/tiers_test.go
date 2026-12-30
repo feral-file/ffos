@@ -86,7 +86,8 @@ func TestEveryCommandHasATier(t *testing.T) {
 
 func TestTierTableHasNoPhantoms(t *testing.T) {
 	known := map[string]bool{CmdApproveController: true, CmdRevokeController: true, CmdListControllers: true,
-		CmdRegisterController: true, CmdReleaseOwnership: true, CmdEnvelope: true, CmdSetLanControl: true, CmdCaptureScreenshot: true}
+		CmdRegisterController: true, CmdReleaseOwnership: true, CmdEnvelope: true, CmdSetLanControl: true, CmdCaptureScreenshot: true,
+		CmdListConfirmations: true, CmdAnswerConfirmation: true}
 	for _, v := range commandConstants(t) {
 		known[v] = true
 	}

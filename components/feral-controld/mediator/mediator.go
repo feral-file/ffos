@@ -27,6 +27,7 @@ import (
 	"github.com/feral-file/ffos-user/components/feral-controld/playerlink"
 	playlist_refresher "github.com/feral-file/ffos-user/components/feral-controld/playlist-refresher"
 	"github.com/feral-file/ffos-user/components/feral-controld/relayer"
+	"github.com/feral-file/ffos-user/components/feral-controld/sigverify"
 	"github.com/feral-file/ffos-user/components/feral-controld/state"
 	"github.com/feral-file/ffos-user/components/feral-controld/status"
 	"github.com/feral-file/ffos-user/components/feral-controld/wrapper"
@@ -968,6 +969,12 @@ func (m *mediator) handleRelayerMessage(ctx context.Context, payload relayer.Pay
 			if commandrouter.IsPlaylistInvalid(err) {
 				resp := relayer.Response{Type: "RPC", MessageID: payload.MessageID, Message: map[string]any{
 					"ok": false, "error": "playlistInvalid", "command": commandType.String(), "message": err.Error(),
+				}}
+				return m.relayer.Send(ctx, resp)
+			}
+			if sigverify.IsRefused(err) {
+				resp := relayer.Response{Type: "RPC", MessageID: payload.MessageID, Message: map[string]any{
+					"ok": false, "error": "sigInvalid", "command": commandType.String(), "message": err.Error(),
 				}}
 				return m.relayer.Send(ctx, resp)
 			}

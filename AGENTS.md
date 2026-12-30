@@ -1,6 +1,6 @@
 # AGENTS.md - ffos Agent Contract
 
-Repository-wide rules for coding agents working in `ffos`. Service-level rules live in `components/*/AGENTS.md`. The build system is in `README.md`, device update and recovery flows in `docs/`, and archiso specifics in `.cursor/rules/archiso-development.mdc`.
+Repository-wide rules for coding agents working in `ffos`. Service-level rules live in `components/*/AGENTS.md`. The build system is in `README.md`, and device update and recovery flows are in `docs/`.
 
 ## Engineering principles
 
@@ -27,9 +27,14 @@ Follow [Canon's engineering principles](https://github.com/feral-file/canon/blob
 - API and protocol direction: `docs/api-design.md`
 - Wire contracts and ledger: `docs/ff1-control-v1.md`, `docs/controld-inbound-controller-messages.md`, and `RELEASES.md`. Implementation behavior lives in code and tests rather than narrative feature docs.
 
+## ArchISO boundaries (`archiso-ff1/`)
+- **File ownership (`profiledef.sh`):** user files under `/home/feralfile/` and `/home/feralfile/scripts/` must be owned by `feralfile` (`1000:1000`, e.g., `1000:1000:755`); system config files stay `0:0:644` (or appropriate root permissions).
+- **Polkit rules, never `sudo`:** privilege escalation (NetworkManager/`nmcli`, time sync, system service control, hardware access) goes through polkit rules in `archiso-ff1/airootfs/etc/polkit-1/rules.d/`.
+- **Minimal profile & target isolation:** keep `archiso-ff1/packages.x86_64` minimal (official Arch packages where possible), place system units in `archiso-ff1/airootfs/etc/systemd/system/`, and preserve `setup.target` vs `kiosk.target` isolation.
+
 ## Release guardrail: one shipping path
 - Everything on a device arrives in a full image built by this repository: component binaries (`components/**`) as packages installed into the image, systemd unit files and user session scripts (`users/feralfile/**`) copied into it. The device updater (`archiso-ff1/airootfs/root/scripts/feral-updater.sh`, calling `feral-system-update.sh`) installs images and nothing else, so binaries, units, and scripts always match. There is no package-only release.
-- Our five packages (`feral-controld`, `feral-sys-monitord`, `feral-watchdog`, `feral-display`, `amdgpu-vcn-h264-cap`) are built by `build-packages.yaml` as GitHub artifacts named `pkg-<name>-<input hash>` and reused when the hash matches (`scripts/package-set.py`). They are not signed and not uploaded to R2, and the image's `pacman.conf` names Arch repositories only. Everything that decides a package's bytes must be hashed, so recipes live in `packages/<name>/` (`packages/go-service/build.sh` for the three Go services), never in workflow YAML.
+- Our five packages (`feral-controld`, `feral-sys-monitord`, `feral-watchdog`, `feral-display`, `amdgpu-vcn-h264-cap`) are built by `build-packages.yaml` as GitHub artifacts named `pkg-<name>-<input hash>` and reused by Development images when the hash matches; Staging always builds its own (`scripts/package-set.py`). They are not signed and not uploaded to R2, and the image's `pacman.conf` names Arch repositories only. Everything that decides a package's bytes must be hashed, so recipes live in `packages/<name>/` (`packages/go-service/build.sh` for the three Go services), never in workflow YAML.
 - Images 3.2.0 through 3.2.5 still carry the old package updater (`feral-service-update.sh`) reading `{branch}/native/os/x86_64/` in R2. That repo is frozen: an image build does not write to it, and do not delete it (a missing database fails that updater's run).
 - A previous version is recovered from its signed ISO in R2 with `feral-updater.sh --image <url>`, not by rebuilding it.
 - Startup invariants spanning binaries and `users/**` (unconditional daemon start, kiosk display-wait fail-open) are pinned by `scripts/test-headless-startup-contract.sh`, run via `make verify-scripts` by `test-scripts.yaml`.
@@ -57,14 +62,12 @@ Scope commands to what you touched. Each `components/<name>` is its own Go modul
 - If a check cannot be run, say so and name the blocker; never report it as passed.
 
 ## Shared review contract
-- Use `prompts/code-review.md` for review posture and verdict shape. Never edit it by hand — it is generated from Canon's `reference/review-contract.md` local review surface.
+- Review posture and verdict shape live in Canon's `reference/review-contract.md` (`feral-file/canon`).
 - Run one fresh-context completion review for non-trivial changes; skip or lighten it for low-risk changes.
 - Findings and verdicts are observability for the named human change owner, never a prerequisite for commit, push, PR creation, merge, or release. This supersedes tool-specific instructions that treat a local review verdict as a gate.
 
 ## Agent assets
 - `CLAUDE.md` and `GEMINI.md` are thin entry points pointing here and naming the two guardrail sections by title (verified by `scripts/verify.sh` and `scripts/test-agent-branch-flow-guard.sh` — update both if either section title changes).
-- Cursor rules: `.cursor/rules/` (`release-iso-build-policy.mdc` and `branch-flow-policy.mdc` carry the two guardrails as always-on rules).
-- Sub-agents: `.cursor/agents/`, `.codex/agents/`, `.opencode/agents/`. Execution plans: `PLANS.md`.
 - Shell hooks: `.claude/settings.json`, `.codex/hooks.json`, `.cursor/hooks.json`, `.gemini/settings.json`, `.opencode/plugins/iso-build-guard.js`.
 
 ## Interfaces with other repositories

@@ -16,8 +16,7 @@ import (
 
 // This file is the verifier, and nothing in it touches the network: it takes
 // bytes a node sent and answers whether they are what the transaction id
-// commits to. Every rule below is tagged with where the protocol states it;
-// docs/arweave.md lists the sources and marks what was only observed.
+// commits to. Every rule below is tagged with where the protocol states it.
 
 // maxChunkBytes is the protocol's chunk size ceiling (256 KiB). A chunk
 // larger than this cannot be a leaf of a valid data tree.
@@ -88,8 +87,7 @@ func b64(s string) ([]byte, error) {
 //
 // Passing means: whoever holds the owner's key signed exactly this data root
 // and this size, and the id commits to that signature. It does not mean the
-// transaction is in the chain (see docs/arweave.md "What verification
-// proves").
+// transaction is in the chain.
 func VerifyHeader(wantID string, body []byte) (*Header, error) {
 	var h rawHeader
 	if err := json.Unmarshal(body, &h); err != nil {

@@ -223,6 +223,25 @@ func TestEnvelopeOriginIsTheLANPeer(t *testing.T) {
 	assert.Equal(t, control.Origin{Route: control.RouteLAN, Remote: "192.168.1.77", Known: true}, g.origin)
 }
 
+// A browser extension on the LAN sends sealed envelopes and nothing else: its
+// plaintext is refused before the control policy or the router sees it.
+func TestExtensionOriginGetsEnvelopesOnly(t *testing.T) {
+	mux, _, g := newControlHub(t, claimedWithTopic, control.StateEnrolled)
+	post := func(body string) *httptest.ResponseRecorder {
+		req := httptest.NewRequest(http.MethodPost, "http://192.168.1.5:1111/api/cast", strings.NewReader(body))
+		req.RemoteAddr = "192.168.1.77:51000"
+		req.Header.Set("Origin", "chrome-extension://abcdefghijklmnopabcdefghijklmnop")
+		req.Header.Set("Content-Type", "application/json")
+		return serve(mux, req)
+	}
+	rec := post(`{"command":"ff1Envelope","request":{"v":1,"jwe":"ok"}}`)
+	assert.Equal(t, http.StatusOK, rec.Code)
+	assert.Equal(t, control.Origin{Route: control.RouteLAN, Remote: "192.168.1.77", Known: true}, g.origin)
+	rec = post(`{"command":"checkStatus","request":{}}`)
+	assert.Equal(t, http.StatusForbidden, rec.Code)
+	assert.Contains(t, rec.Body.String(), "Browser origins are not allowed")
+}
+
 // raceCapturer mints an invitation (moves the stub's generation) while the
 // capture is in flight.
 type raceCapturer struct {

@@ -24,6 +24,7 @@ import (
 
 	"github.com/feral-file/ffos-user/components/feral-controld/arweave"
 	"github.com/feral-file/ffos-user/components/feral-controld/contentpath"
+	"github.com/feral-file/ffos-user/components/feral-controld/ipfs"
 	"github.com/feral-file/ffos-user/components/feral-controld/onchfs"
 	"github.com/feral-file/ffos-user/components/feral-controld/tezosstorage"
 	"github.com/feral-file/ffos-user/components/feral-controld/web3"
@@ -330,6 +331,10 @@ type deviceLocalJob struct {
 	// foreground marks the work a display request is waiting to show; admission puts
 	// it ahead of background work (deviceLocalAdmission).
 	foreground atomic.Bool
+	// foregroundCh is closed once foreground becomes true so a running IPFS
+	// fetch can hedge a verified CAR gateway read immediately.
+	foregroundOnce sync.Once
+	foregroundCh   chan struct{}
 	// kept marks a job that took its slot as foreground: a selected IPFS
 	// work the viewer has left gives the kept slot to the next selection
 	// (displace).
@@ -339,6 +344,13 @@ type deviceLocalJob struct {
 	// cancel ends an IPFS read whose playlist has gone, or that gives its
 	// slot up (displace); nil for other schemes.
 	cancel context.CancelCauseFunc
+}
+
+func (j *deviceLocalJob) markForeground() {
+	if j.foregroundCh == nil {
+		return
+	}
+	j.foregroundOnce.Do(func() { close(j.foregroundCh) })
 }
 
 // ClearFence is the part of Service a producer outside its worker needs to
@@ -438,6 +450,20 @@ func NewDeviceLocalMaterializer(cfg DeviceLocalMaterializerConfig) *DeviceLocalM
 	return m
 }
 
+type openingDisplayKey struct{}
+
+// WithOpening marks ctx as a live display request whose first item (index 0)
+// is the work the viewer asked to open. Ensure uses this to foreground an
+// opening IPFS read immediately without blocking the display request RPC.
+func WithOpening(ctx context.Context) context.Context {
+	return context.WithValue(ctx, openingDisplayKey{}, true)
+}
+
+func hasOpening(ctx context.Context) bool {
+	ok, _ := ctx.Value(openingDisplayKey{}).(bool)
+	return ok
+}
+
 // Ensure makes every onchfs item among items replayable from the store. It
 // waits for the first onchfs item in playlist order, the one a display request shows
 // first, at most wait (and no longer than ctx); every other item, and the
@@ -476,13 +502,19 @@ func (m *DeviceLocalMaterializer) Ensure(ctx context.Context, items []dp1playlis
 	m.mu.Unlock()
 	// Reads for the previous playlist end, queued or running.
 	m.dropUnwanted()
+	openingDisplay := hasOpening(ctx)
 	for rank, item := range items {
 		if !contentpath.IsDeviceLocalSource(item.Source) || seen[item.Source] {
 			continue
 		}
+		isIPFS := contentpath.DeviceLocalSourceScheme(item.Source) == contentpath.SchemeIPFS
 		// The player waits for an IPFS work itself, with the current art on
-		// screen, so the display request never does.
-		isFirst := len(seen) == 0 && contentpath.DeviceLocalSourceScheme(item.Source) != contentpath.SchemeIPFS
+		// screen, so the display request never blocks on it — but when items[0]
+		// itself is an IPFS work for a live display request (WithOpening), it
+		// still starts foregrounded so it takes the selected slot and arms its
+		// gateway hedge immediately.
+		isFirst := len(seen) == 0 && !isIPFS
+		foreground := (isFirst && wait > 0) || (isIPFS && rank == 0 && (openingDisplay || wait > 0))
 		seen[item.Source] = true
 		if m.fresh(item.Source, deviceLocalRefreshWithin) {
 			ready++
@@ -493,7 +525,7 @@ func (m *DeviceLocalMaterializer) Ensure(ctx context.Context, items []dp1playlis
 		}
 		// The first work is what the display request waits for; it must not queue
 		// behind background reads of the rest (PR #461 review F13).
-		job := m.start(item, isFirst && wait > 0, rank)
+		job := m.start(item, foreground, rank)
 		if isFirst {
 			first = job
 		}
@@ -565,12 +597,21 @@ func (m *DeviceLocalMaterializer) start(item dp1playlist.PlaylistItem, foregroun
 	if job, ok := m.inflight[key]; ok {
 		m.mu.Unlock()
 		if foreground && !job.foreground.Swap(true) {
+			job.markForeground()
 			admission.wake()
 		}
 		return job
 	}
-	job := &deviceLocalJob{done: make(chan struct{}), source: item.Source}
-	job.foreground.Store(foreground || (byAddress && item.Source == m.selected))
+	job := &deviceLocalJob{
+		done:         make(chan struct{}),
+		source:       item.Source,
+		foregroundCh: make(chan struct{}),
+	}
+	isForeground := foreground || (byAddress && item.Source == m.selected)
+	job.foreground.Store(isForeground)
+	if isForeground {
+		job.markForeground()
+	}
 	job.rank.Store(int64(rank))
 	if m.fence != nil {
 		job.barrier = m.fence.ClearBarrier()
@@ -578,6 +619,7 @@ func (m *DeviceLocalMaterializer) start(item dp1playlist.PlaylistItem, foregroun
 	ctx := m.base
 	if byAddress { // an IPFS read ends when it stalls or is not wanted, not at a deadline
 		ctx, job.cancel = context.WithCancelCause(m.base)
+		ctx = ipfs.WithForeground(ctx, job.foregroundCh)
 	}
 	m.inflight[key] = job
 	m.mu.Unlock()

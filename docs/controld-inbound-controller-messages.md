@@ -87,7 +87,8 @@ for relayer topic assignment:
   below).
 - `getMediaHealth` is likewise a controld-owned commandrouter special case, owned by
   the `mediahealth` package (see "getMediaHealth" below).
-- `refreshArtwork`, `clearDisplayCache`, `checkStatus`, `moveToArtwork`,
+- `refreshArtwork`, `clearDisplayCache`, `getArtworkPermissions`,
+  `setArtworkPermissions`, `checkStatus`, `moveToArtwork`,
   `setShuffle`, `setLoop`, `updateArtFraming`, `updateDisplaySettings` and
   `updateDefaultDuration` are typed native host operations, fenced on the
   snapshot they were judged against (`commandrouter/native_controls.go`).
@@ -207,6 +208,10 @@ router, storm gate and handlers as a plaintext one.
 authority itself; they never reach the router (see the spec §5.5 and §5.6.4
 for results and `command_failed` reasons). `revokeController` of the
 signer's own `ctl` is also accepted from a controller grant (self-revoke).
+`listConfirmations {}` and `answerConfirmation {id, allow}` are answered there
+too, for phone owners only: a sensitive command from an owner whose `platform`
+is `other` (a browser) is refused with `confirmation_required` until a phone
+allows it (spec §5.8).
 
 ### Plaintext policy (state-dependent, spec §7.2)
 
@@ -624,7 +629,7 @@ fallback and does not clear controld's displayAt cache; with
 `onlyIfNoPlaylist`, a successful response may mean the player no-opped because
 content was already playing.
 
-**Signature verification (feral-file/ffos-user#307, verify-and-report).**
+**Signature verification (DP-1 §7.1).**
 Every `displayPlaylist` document is verified with dp1-go's DP-1 §7.1 verifier
 at accept time, before dynamic hydration: the URL path verifies the fetched
 bytes and the inline path verifies the caller's own `dp1_call` token exactly
@@ -649,13 +654,17 @@ least one fails: tampered content, placeholder or wrong-key signature,
 unsupported `alg`, a `role` outside the DP-1 §7.1 set
 (`curator`, `feed`, `agent`, `institution`, `licensor`) reported as `malformed signature`, malformed entry), or `unsigned` (no `signatures[]`; a
 legacy v1.0 `signature` string alone also counts as unsigned and is flagged).
-Verification is informational only: the display reply, `player_status`, and device
-logs retain diagnostic verdicts, but signatures never block playback or trigger
-alerts. The silent/notify/strict modes and their setter are retired, and existing
+With verification on (the default) a playlist that is not established under
+§7.1 is refused and not played: the reply is `sigInvalid: <reason>` (the hub
+answers 422; a sealed reply carries `error.code` `sigInvalid`). Unsigned
+documents are refused; the full rule is in `docs/api-design.md`, "DP-1
+signature verification contract notes". The old per-device mode and its
 `signature-verification.json` records are ignored. `device_status` omits the
 mode field, which also hides the setting in older apps. Release this daemon
 before or with the phone change that removes the setting, so older Strict
 devices cannot be left with a hidden blocking preference.
+
+History records and saved casts from before verification was enforced hold no signature: the first time the daemon runs with verification on it clears the current, boot and scheduled casts (the default playlist then fills the screen), and refuses replay of the records held at that moment (`commandrouter.SignatureBaseline`). Turning verification off drops that baseline, so it is taken again when turned back on.
 
 Validity is cryptographic only: it proves the document is what the
 key named in each `kid` signed, not that the signer is trusted. The
@@ -681,8 +690,7 @@ DP-1 playlist schema (core with the playlists and content-rating extensions):
 an inline `dp1_call`, a fetched `playlistUrl`, a replay or series re-display
 controld builds, an offline cached copy, and a persisted inline `displayAt`
 source. One that does not is refused as `playlistInvalid`, naming JSON
-pointers only. One allowance: signatures are not judged (a missing or
-malformed one never blocks; see signature verification above). `items` may be
+pointers only. One allowance: signatures are not judged by the schema gate (see signature verification above). `items` may be
 empty only beside `dynamicQuery`, never beside the legacy `dynamicQueries`
 (inline documents aside, below). A series edition that fails the schema
 is dropped on its own; if a series
@@ -959,6 +967,29 @@ Send a signed `ff1Envelope` as an enrolled Owner with command
 The display uses a fresh HTTP and media cache for subsequent artwork loads.
 An already-running renderer can keep data it has loaded. The display reclaims
 retired data after renderers release it. Saved offline artwork stays available.
+
+### getArtworkPermissions, setArtworkPermissions
+
+Read or change what artworks may use on this FF1 (feral-file/ffos#303). Send
+either in a signed `ff1Envelope` as an enrolled Owner. The player stores and
+enforces the grants for every artwork (`global-policy.json`); a playlist or an
+artwork cannot set them. Only `gamepad` is exposed: whether web works can read
+gamepads. It is off by default. Nintendo Switch controllers are not supported.
+
+`getArtworkPermissions` takes `{}`:
+
+```json
+{ "message": { "ok": true, "artworkPermissions": { "gamepad": false } } }
+```
+
+`setArtworkPermissions` takes exactly `{"gamepad": true | false}`. Success is
+`message.ok: true` with `outcome` `"accepted"` (the change restarts the work on
+screen) or `"applied"` (nothing had to restart).
+
+Error cases (each `message.ok: false` with a `code`): `invalid_params`;
+`unsupported`, the installed player has no gamepad permission, so clients should
+hide the setting; and, as for `refreshArtwork`, `unavailable`,
+`invalid_response`, `outcome_unknown` or any refusal code the player returns.
 
 ### sendKeyboardEvent
 
@@ -2495,6 +2526,8 @@ Common error codes across this command family:
   range (see that command's own section).
 - `resolve_failed`: DP1 playlist resolution failed (bad URL, fetch failure,
   malformed `dp1_call`); `retryable: true`.
+- `sigInvalid`: the playlist's signature is not established (DP-1 §7.1);
+  `retryable: false`.
 - `not_found`: the requested `source` was not found (byte-for-byte) among
   the resolved playlist's items' `source` fields (`downloadPlaylistItem`),
   the source being *cleared* is entirely unknown to the device — neither
@@ -2552,6 +2585,10 @@ Error cases: `invalid_request` (missing `source`), `resolve_failed`,
 `not_found` (`source` not in the resolved playlist — matched
 byte-for-byte, no URL normalization), `unsupported_media`,
 `busy`, `offline_cache_error`.
+
+A source that does not answer within 10s is queued and classified later. If it
+then turns out to be a stream, it is reported by `offline_cache_status` as
+`failed`, not by `unsupported_media`.
 
 `busy` here (retryable) covers a `clearPlaylistItemCache`/
 `clearPlaylistCache` for the same item that landed while this download was
@@ -2713,11 +2750,12 @@ starve a large playlist or let one dead host hold the whole command:
   acknowledges inside the LAN hub's 30s response deadline. Reaching it
   truncates the phase.
 
-An item not classified before whichever bound it meets first is treated
-exactly like a classification failure: logged, skipped, and absent from
-`queuedCount`. Re-issuing the command retries those items — and because
-the per-item bound is independent, a retry after a transient failure at
-one host is not penalized by how slow the rest of the playlist was.
+An item that meets a bound is slow, not failed: it is queued behind the
+others, counts in `queuedCount`, and is classified by the capture worker,
+which waits longer. If it still gets no answer there, or turns out to be a
+stream, `offline_cache_status` reports it as `failed` with the reason. Any
+other classification error (a host that does not resolve, a refusal) is
+logged and skipped, and re-issuing the command retries it.
 
 An item excluded because a concurrent clear won the race (see
 `downloadPlaylistItem`'s `busy` case) is likewise absent from
@@ -2797,7 +2835,8 @@ Error cases: `invalid_request` (missing `source`), `not_found` (the device
 has no cached record, queued download, or other tracked state for `source`
 — nothing to clear), `busy` (retryable — `source` is the one item currently
 mid-capture; retry once its in-flight download finishes, typically within a
-few seconds up to the configured capture window), `offline_cache_error`.
+few seconds up to the configured capture window, or up to 35s more for a
+source that is slow to answer), `offline_cache_error`.
 
 ### clearPlaylistCache
 
@@ -3637,6 +3676,12 @@ device only reports a source's problem while it can reach other hosts. See
 `components/feral-controld/mediahealth/issue.go` for what sets each value. Rows are capped at 2048
 (`truncated: true` past that); `total` is the full item count. No source URL
 ever appears in a row.
+
+An item whose source the device cannot play (a scheme or spelling outside
+`contentpath.SourcePlayability`) reads `broken` / `unsupported` /
+`unsupported_scheme`. It is judged by its spelling, never dialled or stored,
+and the player passes it over, so the rest of the playlist plays. A playlist
+with no playable item is refused and the screen keeps what it shows.
 
 `{ "ok": true, "status": "empty", "items": [], "total": 0 }` when nothing is
 on screen. `{ "ok": false, "status": "error", "error": "mediaHealthUnavailable" }`
