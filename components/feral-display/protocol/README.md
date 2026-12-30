@@ -250,15 +250,15 @@ stage until the final layout is submitted. Showing-specific writes return
 `stale_occurrence` while that handoff is in progress. A covered compositor does
 not promote a later renderer frame over the last exposed configuration.
 
-The host requires a matching renderer configuration and captured frame before
-submitting changed geometry. mpv replies to the tagged property operations and
-tags its next exported frame. A web work or model whose viewport changes size
+The host requires a captured frame of the new size before submitting changed
+geometry. mpv replies to the tagged property operations and
+tags its next exported frame. A selected web work or model whose viewport changes size
 (a margin change, or a rotated output) is reopened at the new size, as the same
-occurrence, once the size has been stable for 500 ms. A model page reads a
-background change from its configuration within 250 ms and does not hold back
-the composition. Input is released/blocked while an established composition
+occurrence, once the size has been stable for 500 ms. For a
+model, composition confirms the size only: the page paints a new background up
+to 250 ms later. Input is released/blocked while an established composition
 is changing, then restored with the new coordinate conversion. No composition
-success is persisted across process restarts. These acknowledgments establish
+success is persisted across process restarts. A composed revision establishes
 host composition, not arbitrary artwork correctness or physical scanout.
 
 Margins are nonnegative pixels or percentages. Percentages use output width
