@@ -358,8 +358,10 @@ extern "C" int ff_host(int argc, char** argv) {
           software_video.add(ff::loaded_item(desired->item).value("source", ""));
           playback.release_input();
           clients.erase(it);
-        } else if (it != clients.end() && (it->second->resize_stalled() || it->second->hint_stale())) {
+        } else if (it != clients.end() && (it->second->resized() || it->second->hint_stale())) {
           playback.release_input();
+          // The restarted page has not asked for its files panel, as after a navigation.
+          playback.work_files_request(desired->id, "", "", false);
           clients.erase(it);
         } else if (it != clients.end() && it->second->needs_live_restart())
           playback.command("playback.refresh", ff::Json::object());
