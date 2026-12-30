@@ -255,8 +255,7 @@ geometry. mpv replies to the tagged property operations and
 tags its next exported frame. A selected web work or model whose viewport changes size
 (a margin change, or a rotated output) is reopened at the new size, as the same
 occurrence, once the size has been stable for 500 ms. For a
-model, composition confirms the size only: the page paints a new background up
-to 250 ms later. Input is released/blocked while an established composition
+model, composition confirms the size only. Input is released/blocked while an established composition
 is changing, then restored with the new coordinate conversion. No composition
 success is persisted across process restarts. A composed revision establishes
 host composition, not arbitrary artwork correctness or physical scanout.
