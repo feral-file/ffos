@@ -5,6 +5,17 @@
 #include <string_view>
 #include <cstdint>
 namespace ff {
+// A busy renderer can hold the GPU for several seconds during startup.
+// Never charge time spent producing pixels to a submitted page flip.
+constexpr int64_t writer_timeout_ns = 10'000'000'000LL;
+struct PageProgress {
+  int64_t queued = 0, accepted = 0;
+  bool expired(int64_t now) const {
+    return accepted ? now - accepted >= 3'000'000'000LL
+                    : now - queued >= writer_timeout_ns;
+  }
+};
+
 inline int64_t mono_ns() {
   return std::chrono::duration_cast<std::chrono::nanoseconds>(
              std::chrono::steady_clock::now().time_since_epoch())

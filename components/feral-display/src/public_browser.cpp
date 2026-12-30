@@ -299,10 +299,15 @@ void PublicBrowser::collect() {
       }
     }
     if (!it->ready) {
-      require(mono_ns() - it->captured < 3000000000LL, "browser_acceleration",
-              "Producer fence stalled");
       pollfd p{it->watch_fd(), POLLIN, 0};
-      if (::poll(&p, 1, 0) > 0) {
+      const int result = ::poll(&p, 1, 0);
+      if (result < 0 && errno == EINTR)
+        return;
+      require(result >= 0, "browser_acceleration", "Producer fence poll failed");
+      if (!result)
+        require(mono_ns() - it->captured < writer_timeout_ns,
+                "browser_acceleration", "Producer fence stalled");
+      else {
         require(p.revents & POLLIN, "browser_acceleration", "Lost DMA buffer");
         if (it->recheck) {
           it->recheck = false;
@@ -1180,7 +1185,12 @@ void PublicBrowser::poll() {
       message(value);
     }
     answer_work_request();
-    const auto probe = health_.poll(std::chrono::steady_clock::now(), loaded_);
+    const bool waiting_for_gpu =
+        std::any_of(queue_.begin(), queue_.end(),
+                    [](const Candidate& q) { return !q.ready; }) ||
+        (!submissions_.empty() && !presentation_.admission_open());
+    const auto probe = health_.poll(std::chrono::steady_clock::now(), loaded_,
+                                    waiting_for_gpu);
     if (!offline_ && !capture_ && !bundled_ && !decoration_ && work_origin_.empty() && loaded_ && !live_observed_emitted_ &&
         (!observed_resources_.empty() || observed_incomplete_)) {
       const auto now = std::chrono::steady_clock::now();

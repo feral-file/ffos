@@ -25,19 +25,44 @@
 using Clock = std::chrono::steady_clock;
 static Clock::time_point ready;
 static int delayed = -1, deferred = 0;
-static bool reject = false;
+static bool reject = false, busy = false, retry_test = false;
+static int primary_fd = -1;
+static bool next_overlay = false;
 extern "C" int __real_poll(pollfd *, nfds_t, int);
 extern "C" int __wrap_poll(pollfd *p, nfds_t n, int timeout) {
+  // Once the primary is ready the next single-fd poll in this pump
+  // checks the independent UI buffer.
+  if (next_overlay && n == 1 && timeout == 0) {
+    assert(p->fd != primary_fd);
+    delayed = p->fd;
+    primary_fd = -1;
+    next_overlay = false;
+  }
   if (n == 1 && timeout == 0 && p->fd == delayed && Clock::now() < ready) {
     ++deferred;
     return 0;
   }
-  return __real_poll(p, n, timeout);
+  int rc = __real_poll(p, n, timeout);
+  if (n == 1 && timeout == 0 && rc == 1 && p->fd == primary_fd)
+    next_overlay = true;
+  return rc;
 }
 extern "C" int __real_drmModeAtomicCommit(int, drmModeAtomicReqPtr, uint32_t,
                                           void *);
 extern "C" int __wrap_drmModeAtomicCommit(int fd, drmModeAtomicReqPtr req,
                                           uint32_t flags, void *data) {
+  if (busy && (flags & DRM_MODE_ATOMIC_TEST_ONLY)) {
+    busy = false;
+    retry_test = true;
+    errno = EBUSY;
+    return -EBUSY;
+  }
+  if (retry_test) {
+    assert(flags & DRM_MODE_ATOMIC_TEST_ONLY);
+    retry_test = false;
+  }
+  if (!(flags & DRM_MODE_ATOMIC_TEST_ONLY) && delayed >= 0)
+    assert(Clock::now() >= ready);
   if (reject && (flags & DRM_MODE_ATOMIC_TEST_ONLY)) {
     reject = false;
     errno = EINVAL;
@@ -142,10 +167,16 @@ int main() {
     } else if (ui) {
       assert(out.finish_overlay());
     }
-    if (i == 42) {
-      delayed = img.dma.planes[0].fd;
+    if (i == 42 || i == 43) {
+      deferred = 0;
+      if (i == 42)
+        delayed = img.dma.planes[0].fd;
+      else
+        primary_fd = img.dma.planes[0].fd;
       ready = Clock::now() + std::chrono::milliseconds(80);
     }
+    if (i == 44)
+      busy = true;
     out.submit(i <= 30 ? 1 : i, i, ui);
     while (!out.available()) {
       out.dispatch(feedback);
@@ -154,9 +185,11 @@ int main() {
         poll(&p, 1, 10);
     }
     assert(feedback.outcome(i).timestamp_ns);
-    if (i == 42) {
+    assert(!busy && !retry_test);
+    if (i == 42 || i == 43) {
       assert(deferred && Clock::now() >= ready);
-      fprintf(stderr, "injected late acquire deferrals=%d\n", deferred);
+      fprintf(stderr, "injected late %s deferrals=%d\n",
+              i == 42 ? "primary" : "overlay", deferred);
       delayed = -1;
     }
   }

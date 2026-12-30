@@ -242,6 +242,12 @@ static void worker_replacement() {
 }
 
 int main() {
+  ff::PageProgress page{1};
+  assert(!page.expired(5'200'000'001));
+  assert(page.expired(1 + ff::writer_timeout_ns));
+  page.accepted = 9'500'000'001;
+  assert(!page.expired(12'500'000'000));
+  assert(page.expired(12'500'000'001));
   worker_replacement();
   fallback_copy_lease();
   static_assert(ff::oriented_panel(1920, 1920, 90).rotated);

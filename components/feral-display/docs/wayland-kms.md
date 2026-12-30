@@ -73,6 +73,13 @@ to host composition. The client owns all artwork render targets.
   predecessor across a short burst. Prefer a ready successor under sustained
   oversupply, stale work or interaction. Superseded uses receive discard
   feedback. There is at most one immutable hardware flip outstanding.
+* Check each implicit writer, including a separate UI plane, before the
+  real commit. Poll only the blocked descriptor. Allow ten seconds for
+  GPU work and transient atomic retries, then start a separate three-second
+  flip deadline at successful submission. The host logs the failed stage.
+  A written browser layout probe can exclude at most ten seconds of
+  observed graphics backpressure. The five-second pipe write budget is
+  unchanged. A ready fence never substitutes for a probe reply or a flip.
 * A successful ioctl does not retire the old page. Hardware flip events
   drive presentation feedback. A UI-only change keeps the artwork lease.
   Ordered release points prevent later discards from releasing older uses.

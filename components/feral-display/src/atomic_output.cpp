@@ -124,7 +124,9 @@ struct AtomicOutput::State {
   std::future<void> capture_job;
   EGLConfig capture_config = nullptr;
   bool sync_enabled = false;
-  uint64_t queued = 0;
+  PageProgress progress;
+  int waiting_fd = -1;
+  bool validate = false;
   std::map<std::pair<uint32_t, std::string>, std::pair<uint32_t, uint64_t>>
       props;
   // Hold one FD per cached FB so an inode cannot alias a new allocation
@@ -526,7 +528,8 @@ struct AtomicOutput::State {
                 "client=%d ui=%u retired=%u age=%lu vrr=%d explicit=%d\n",
                 seq, flip, front.serial, front.swap, front.art.fb->id,
                 front.art.fb->inode, front.art.client,
-                front.ui.fb ? front.ui.fb->id : 0, old, now_us() - queued,
+                front.ui.fb ? front.ui.fb->id : 0, old,
+                uint64_t((mono_ns() - progress.queued) / 1000),
                 applied, front.art.explicit_fd >= 0);
       flip = 0;
     }
@@ -549,15 +552,38 @@ struct AtomicOutput::State {
       }
       return;
     }
-    check(now_us() - queued < 3000000, "stalled fence or flip");
-    if (submitted || mono_ns() < retry)
+    auto timeout = [&](const char *stage) {
+      if (!progress.expired(mono_ns()))
+        return;
+      fprintf(stderr, "KMS timeout stage=%s fb=%u ui=%u swap=%lu\n", stage,
+              next.art.fb->id, next.ui.fb ? next.ui.fb->id : 0, next.swap);
+      check(false, stage);
+    };
+    if (submitted) {
+      timeout("page flip");
+      return;
+    }
+    if (mono_ns() < retry)
       return;
     retry = 0;
-    if (next.art.explicit_fd < 0 && next.art.acquire >= 0) {
-      pollfd f{next.art.acquire, POLLIN, 0};
-      if (poll(&f, 1, 0) <= 0)
+    // The browser validated its explicit point before latching. The GBM
+    // overlay has its own writer even when the primary is already ready.
+    // Wake on the blocked plane only. Watching the ready primary spins.
+    waiting_fd = -1;
+    for (auto image : {&next.art, &next.ui}) {
+      if (!image->fb || image->explicit_fd >= 0)
+        continue;
+      pollfd f{image->acquire, POLLIN, 0};
+      int result;
+      do {
+        result = poll(&f, 1, 0);
+      } while (result < 0 && errno == EINTR);
+      if (!result) {
+        waiting_fd = f.fd;
+        timeout(image == &next.art ? "primary writer" : "overlay writer");
         return;
-      check(f.revents & POLLIN, "acquire");
+      }
+      check(result > 0 && (f.revents & POLLIN), "acquire");
     }
     if (begin) {
       prepared = mono_ns() - begin;
@@ -567,13 +593,27 @@ struct AtomicOutput::State {
       retry = intended - raster.interval() + 300000;
       return;
     }
-    if (commit(next, false)) {
-      if (errno == EBUSY) {
+    // Never submit a failed test. Keep the immutable page and its leases
+    // for a bounded retry without redrawing, or reporting a presentation.
+    if (validate)
+      validate = commit(next, true) != 0;
+    if (validate || commit(next, false)) {
+      const int error = errno;
+      if (error == EBUSY || error == EINTR || error == EAGAIN ||
+          error == ENOMEM) {
+        timeout(validate ? "atomic test retry" : "atomic commit retry");
         retry = mono_ns() + raster.interval() / 2;
         return;
       }
-      check(false, "commit");
+      fprintf(stderr, "KMS rejected test=%d errno=%d fb=%u\n", validate, error,
+              next.art.fb->id);
+      check(false, validate ? "test" : "commit");
     }
+    progress.accepted = mono_ns();
+    if (progress.accepted - progress.queued > 1000000000LL)
+      fprintf(stderr, "KMS slow admission ms=%ld swap=%lu ui=%d\n",
+              (progress.accepted - progress.queued) / 1000000, next.swap,
+              !!next.ui.fb);
     submitted = true;
   }
   ~State() {
@@ -679,8 +719,8 @@ int64_t AtomicOutput::wake(std::vector<int> &fds) const {
     fds.push_back(s.session.fd());
   if (s.retry)
     return s.retry;
-  if (s.next.art.fb && !s.submitted)
-    fds.push_back(s.next.art.acquire);
+  if (s.waiting_fd >= 0)
+    fds.push_back(s.waiting_fd);
   auto wake = std::exchange(s.deadline, 0);
   if (s.applied && !s.next.art.fb) {
     auto idle = s.range.last + 100000000;
@@ -791,11 +831,12 @@ void AtomicOutput::submit(uint64_t serial, uint64_t swap, bool ui) {
   page.swap = swap;
   if (page.art.acquire < 0)
     page.art.acquire = page.art.fb->pinned;
-  if (!page.art.client ||
-      s.applied != (s.range.eligible(mono_ns()) && s.allow_vrr))
-    check(!s.commit(page, true), "test");
+  if (page.ui.fb)
+    page.ui.acquire = page.ui.fb->pinned;
+  s.validate = !page.art.client ||
+               s.applied != (s.range.eligible(mono_ns()) && s.allow_vrr);
   s.retry = 0;
   s.next = std::move(page);
-  s.queued = now_us();
+  s.progress = {mono_ns()};
 }
 } // namespace ff
