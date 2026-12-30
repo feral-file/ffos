@@ -2,11 +2,13 @@ package offlinecache
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
 	go_url "net/url"
 	"strings"
+	"time"
 
 	"github.com/feral-file/ffos-user/components/feral-controld/contentpath"
 	"github.com/feral-file/ffos-user/components/feral-controld/wrapper"
@@ -52,6 +54,11 @@ const (
 	ClassMedia     MediaClass = "media"
 	ClassStreaming MediaClass = "streaming"
 	ClassUnknown   MediaClass = "unknown"
+	// classUnsettled is a source whose type did not arrive within the
+	// command's budget. Classify never returns it: the service queues such
+	// an item, and the worker classifies it before any capture
+	// (settleClass).
+	classUnsettled MediaClass = "unsettled"
 	// ClassInline is a source that carries its own bytes in the URL
 	// itself — an RFC 2397 data: URI, which playlists use for inline
 	// cover art and small SVG/GIF items.
@@ -302,16 +309,89 @@ func (c *classifier) Classify(ctx context.Context, url string) (MediaClass, erro
 	if isStreamingURL(url) {
 		return ClassStreaming, nil
 	}
-	// HEAD first (cheap, no body at all); some origins reject HEAD, so
-	// fall back to a range-bounded GET on a non-2xx/redirect status.
-	class, status, err := c.headClassify(ctx, url)
-	if err != nil {
-		return ClassUnknown, err
+	return c.probe(ctx, url)
+}
+
+// classifyGETDelay is how long a HEAD may stay unanswered before the ranged
+// GET is asked beside it. Some gateways answer GET while HEAD hangs, and a
+// HEAD left to use up the caller's whole deadline failed the item without a
+// GET ever being sent (feral-file/ffos#336). The HEAD is not given up: a slow
+// one that answers in time still counts.
+const classifyGETDelay = 3 * time.Second
+
+type probeAnswer struct {
+	class  MediaClass
+	status int
+	err    error
+}
+
+// probe asks with HEAD (cheap, no body at all), and with a range-bounded GET
+// when the origin rejects HEAD, fails it, or is slow to answer it.
+func (c *classifier) probe(ctx context.Context, url string) (MediaClass, error) {
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+
+	ask := func(classify func(context.Context, string) (MediaClass, int, error)) <-chan probeAnswer {
+		answer := make(chan probeAnswer, 1)
+		go func() {
+			class, status, err := classify(ctx, url)
+			answer <- probeAnswer{class, status, err}
+		}()
+		return answer
 	}
-	if status >= http.StatusBadRequest {
-		return c.rangedGETClassify(ctx, url)
+
+	head := ask(c.headClassify)
+	delay := time.NewTimer(classifyGETDelay)
+	defer delay.Stop()
+
+	var rejected *probeAnswer
+	select {
+	case answer := <-head:
+		if answer.err == nil && answer.status < http.StatusBadRequest {
+			return answer.class, nil
+		}
+		// A GET would be refused or cut off the same way.
+		if errors.Is(answer.err, ErrUnsafeSource) || ctx.Err() != nil {
+			return ClassUnknown, answer.err
+		}
+		rejected = &answer
+	case <-delay.C:
 	}
-	return class, nil
+
+	get := ask(c.rangedGETClassify)
+	if rejected == nil {
+		select {
+		case answer := <-head:
+			if answer.err == nil && answer.status < http.StatusBadRequest {
+				return answer.class, nil
+			}
+			rejected = &answer
+		case answer := <-get:
+			if answer.err == nil && answer.status < http.StatusBadRequest {
+				return answer.class, nil
+			}
+			// The GET settled nothing, so the HEAD still decides.
+			last := <-head
+			if last.err == nil && last.status < http.StatusBadRequest {
+				return last.class, nil
+			}
+			return settle(last, answer)
+		}
+	}
+	return settle(*rejected, <-get)
+}
+
+// settle reads the GET of an origin whose HEAD gave no class. After an
+// answered HEAD the GET's type counts whatever its status. After a HEAD that
+// failed, an error page's type says nothing about the work.
+func settle(head, get probeAnswer) (MediaClass, error) {
+	if get.err != nil {
+		return ClassUnknown, errors.Join(head.err, get.err)
+	}
+	if head.err != nil && get.status >= http.StatusBadRequest {
+		return ClassUnknown, errors.Join(head.err, fmt.Errorf("offline cache: classify GET answered %d", get.status))
+	}
+	return get.class, nil
 }
 
 func (c *classifier) headClassify(ctx context.Context, url string) (MediaClass, int, error) {
@@ -331,7 +411,7 @@ func (c *classifier) headClassify(ctx context.Context, url string) (MediaClass, 
 	return classifyContentType(contentType), resp.StatusCode, nil
 }
 
-// rangedGETClassify classifies url via GET when HEAD was rejected, bounding
+// rangedGETClassify classifies url via GET when HEAD gave no answer, bounding
 // how many response bytes this process will ever pull from the origin. It
 // asks for only the first ClassifyProbeRangeBytes bytes via a Range header
 // — a compliant origin answers 206 Partial Content and this never touches
@@ -340,17 +420,17 @@ func (c *classifier) headClassify(ctx context.Context, url string) (MediaClass, 
 // requests) are still bounded: the body is drained through a capped
 // io.CopyN before the connection is torn down, so this can never buffer or
 // stream an unbounded asset through the daemon merely to read a header.
-func (c *classifier) rangedGETClassify(ctx context.Context, url string) (MediaClass, error) {
+func (c *classifier) rangedGETClassify(ctx context.Context, url string) (MediaClass, int, error) {
 	req, err := c.httpClient.NewRequest(http.MethodGet, url, nil)
 	if err != nil {
-		return ClassUnknown, fmt.Errorf("offline cache: build classify GET request: %w", err)
+		return ClassUnknown, 0, fmt.Errorf("offline cache: build classify GET request: %w", err)
 	}
 	req = req.WithContext(ctx)
 	req.Header.Set("Range", fmt.Sprintf("bytes=0-%d", ClassifyProbeRangeBytes-1))
 
 	resp, err := c.httpClient.Do(req)
 	if err != nil {
-		return ClassUnknown, fmt.Errorf("offline cache: classify GET request failed: %w", err)
+		return ClassUnknown, 0, fmt.Errorf("offline cache: classify GET request failed: %w", err)
 	}
 	defer func() { _ = resp.Body.Close() }()
 
@@ -362,7 +442,7 @@ func (c *classifier) rangedGETClassify(ctx context.Context, url string) (MediaCl
 	_, _ = io.CopyN(io.Discard, resp.Body, ClassifyProbeRangeBytes)
 
 	contentType := strings.ToLower(strings.TrimSpace(resp.Header.Get("Content-Type")))
-	return classifyContentType(contentType), nil
+	return classifyContentType(contentType), resp.StatusCode, nil
 }
 
 func classifyContentType(contentType string) MediaClass {

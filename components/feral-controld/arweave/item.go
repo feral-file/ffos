@@ -96,7 +96,7 @@ func encodeTags(tags []Tag) []byte {
 // itemMessage is what an item's owner signs: the deep hash of the fields, in
 // the order of the reference implementation. Note that ANS-104's text omits
 // the signature type and lists tags as pairs; neither reproduces a real
-// signature (docs/arweave.md "Contracts read").
+// signature.
 func itemMessage(sigType int, owner, target, anchor, tags, data []byte) []byte {
 	return DeepHash([]any{
 		[]byte("dataitem"), []byte("1"), []byte(strconv.Itoa(sigType)),

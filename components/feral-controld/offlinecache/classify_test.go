@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/golang/mock/gomock"
 	"github.com/stretchr/testify/assert"
@@ -237,15 +238,66 @@ func TestClassifier_Classify_RequestError(t *testing.T) {
 	defer ctrl.Finish()
 
 	mockHTTP := mocks.NewMockHTTPClient(ctrl)
-	req, err := http.NewRequest(http.MethodHead, "https://example.com/art", nil)
-	require.NoError(t, err)
-
-	mockHTTP.EXPECT().NewRequest(http.MethodHead, "https://example.com/art", nil).Return(req, nil).Times(1)
-	mockHTTP.EXPECT().Do(gomock.Any()).Return(nil, assertError("network unreachable")).Times(1)
+	mockHTTP.EXPECT().NewRequest(gomock.Any(), "https://example.com/art", nil).DoAndReturn(http.NewRequest).Times(2)
+	mockHTTP.EXPECT().Do(gomock.Any()).Return(nil, assertError("network unreachable")).Times(2)
 
 	classifier := offlinecache.NewClassifier(mockHTTP, publicResolver{})
-	_, err = classifier.Classify(context.Background(), "https://example.com/art")
-	assert.Error(t, err)
+	_, err := classifier.Classify(context.Background(), "https://example.com/art")
+	assert.ErrorContains(t, err, "HEAD request failed")
+	assert.ErrorContains(t, err, "GET request failed")
+}
+
+// TestClassifier_Classify_GETWhenHEADFails pins feral-file/ffos#336: a gateway
+// whose HEAD hangs or breaks is still classified by its GET.
+func TestClassifier_Classify_GETWhenHEADFails(t *testing.T) {
+	hang := func(req *http.Request) (*http.Response, error) {
+		<-req.Context().Done()
+		return nil, req.Context().Err()
+	}
+	breaks := func(*http.Request) (*http.Response, error) { return nil, assertError("connection reset") }
+	slow := func(req *http.Request) (*http.Response, error) {
+		time.Sleep(4 * time.Second)
+		return newTestResponse(http.StatusOK, "video/mp4"), nil
+	}
+	reply := func(status int, contentType string) func(*http.Request) (*http.Response, error) {
+		return func(*http.Request) (*http.Response, error) { return newTestResponse(status, contentType), nil }
+	}
+	tests := []struct {
+		name      string
+		head, get func(*http.Request) (*http.Response, error)
+		want      offlinecache.MediaClass
+		wantErr   bool
+	}{
+		{name: "HEAD hangs", head: hang, get: reply(http.StatusOK, "video/mp4"), want: offlinecache.ClassMedia},
+		{name: "HEAD breaks", head: breaks, get: reply(http.StatusOK, "video/mp4"), want: offlinecache.ClassMedia},
+		{name: "slow HEAD outlives a refused GET", head: slow, get: reply(http.StatusServiceUnavailable, "text/html"), want: offlinecache.ClassMedia},
+		{name: "slow HEAD outlives a hanging GET", head: slow, get: hang, want: offlinecache.ClassMedia},
+		{name: "an error page is not the work", head: breaks, get: reply(http.StatusServiceUnavailable, "text/html"), wantErr: true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			ctrl := gomock.NewController(t)
+			mockHTTP := mocks.NewMockHTTPClient(ctrl)
+			mockHTTP.EXPECT().NewRequest(gomock.Any(), "https://example.com/tx", nil).DoAndReturn(http.NewRequest).Times(2)
+			mockHTTP.EXPECT().Do(gomock.Any()).DoAndReturn(func(req *http.Request) (*http.Response, error) {
+				if req.Method == http.MethodHead {
+					return tt.head(req)
+				}
+				return tt.get(req)
+			}).Times(2)
+
+			ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+			defer cancel()
+			got, err := offlinecache.NewClassifier(mockHTTP, publicResolver{}).Classify(ctx, "https://example.com/tx")
+			if tt.wantErr {
+				require.Error(t, err)
+				return
+			}
+			require.NoError(t, err)
+			assert.Equal(t, tt.want, got)
+		})
+	}
 }
 
 type assertError string

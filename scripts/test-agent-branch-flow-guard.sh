@@ -330,7 +330,7 @@ for fmt in codex cursor gemini opencode; do
   out="$(payload 'git push origin release' "$feature_dir" | "$guard" --format "$fmt")"
   printf '%s' "$out" | grep -Eq '"(permissionDecision|permission|decision)":"deny"' || fail "$fmt dialect did not deny: $out"
 done
-for doc in AGENTS.md CLAUDE.md .cursor/rules/branch-flow-policy.mdc; do
+for doc in AGENTS.md CLAUDE.md; do
   grep -q 'Branch flow guardrail' "$repo_root/$doc" || fail "$doc lost the Branch flow guardrail section"
 done
 

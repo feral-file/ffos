@@ -1,6 +1,6 @@
 // Package tezosstorage reads a work that is one value of a Tezos contract's
 // `%metadata` big map, addressed by a TZIP-16 `tezos-storage://` URI
-// (feral-file#3599; design: docs/tezos-storage.md).
+// (feral-file#3599).
 //
 //	tezos-storage://<KT1>.<network>/<key>
 //

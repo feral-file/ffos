@@ -3,6 +3,7 @@ package hub
 import (
 	"bufio"
 	"fmt"
+	"mime"
 	"net"
 	"net/http"
 	"net/url"
@@ -149,7 +150,9 @@ func (h *hub) withMiddleware(route string, next http.HandlerFunc) http.HandlerFu
 				http.Error(w, "Cross-site requests are not allowed", http.StatusForbidden)
 				return
 			}
-		} else if isBrowserOriginated(r) {
+		} else if isBrowserOriginated(r) && (route != "cast" || !isExtensionOrigin(r)) {
+			// A browser extension may reach /api/cast, for sealed envelopes
+			// only: handleCast refuses its plaintext (see isExtensionOrigin).
 			h.logger.Warn("Hub request rejected: browser origin",
 				zap.String("route", route),
 				zap.String("remote_addr", r.RemoteAddr),
@@ -226,6 +229,22 @@ func (r *statusRecorder) Unwrap() http.ResponseWriter {
 // attach to cross-site and page-initiated requests.
 func isBrowserOriginated(r *http.Request) bool {
 	return r.Header.Get("Origin") != "" || r.Header.Get("Sec-Fetch-Site") != ""
+}
+
+// isExtensionOrigin reports whether the request comes from a browser extension
+// the user let reach this address. A page cannot set Origin, so the prefix
+// names an extension; a JSON Content-Type shows it holds host access here,
+// because without that access the browser sends no such request before a
+// preflight, which this hub never answers. That makes it a native caller in
+// all but its headers. It still gets none of the LAN-open plaintext set: a
+// sealed envelope (§10) carries its own proof and is answered the same
+// whoever carried it.
+func isExtensionOrigin(r *http.Request) bool {
+	if !strings.HasPrefix(r.Header.Get("Origin"), "chrome-extension://") {
+		return false
+	}
+	mediaType, _, err := mime.ParseMediaType(r.Header.Get("Content-Type"))
+	return err == nil && mediaType == "application/json"
 }
 
 // isCrossSiteBrowserRequest reports whether a request to a browser-facing

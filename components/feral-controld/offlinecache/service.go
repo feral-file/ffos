@@ -712,6 +712,23 @@ func (q *jobQueue) push(j captureJob) {
 	}
 }
 
+// pushAheadOfUnsettled queues j before the first classUnsettled job. One
+// worker drains the queue, and a dead origin can hold it for
+// classifyQueuedTimeout, so work known to be fine does not wait behind those.
+func (q *jobQueue) pushAheadOfUnsettled(j captureJob) {
+	q.mu.Lock()
+	at := slices.IndexFunc(q.items, func(other captureJob) bool { return other.class == classUnsettled })
+	if at < 0 {
+		at = len(q.items)
+	}
+	q.items = slices.Insert(q.items, at, j)
+	q.mu.Unlock()
+	select {
+	case q.wake <- struct{}{}:
+	default:
+	}
+}
+
 func (q *jobQueue) pop() (captureJob, bool) {
 	q.mu.Lock()
 	defer q.mu.Unlock()
@@ -830,10 +847,15 @@ type service struct {
 	// DownloadItem(A) promote A to a manual Keep even if B is also queued.
 	// automaticRunningKey/Intent/Cancel track only the single currently-executing
 	// automatic capture so playlist switches can cancel it.
-	automaticIntents       map[string]*atomic.Bool // guarded by mu
-	automaticRunningKey    string                  // guarded by mu
-	automaticRunningIntent *atomic.Bool            // guarded by mu
-	automaticCancel        context.CancelFunc      // guarded by mu; only cancels speculative work
+	automaticIntents map[string]*atomic.Bool // guarded by mu
+	// preemptedUnsettled holds the source keys of the classUnsettled jobs that
+	// were queued when the owner took the screen back from a live batch. One
+	// that settles to software fails like the rest of that batch did, unless
+	// the owner has asked for it again since.
+	preemptedUnsettled     sync.Map
+	automaticRunningKey    string             // guarded by mu
+	automaticRunningIntent *atomic.Bool       // guarded by mu
+	automaticCancel        context.CancelFunc // guarded by mu; only cancels speculative work
 	store                  Store
 	classifier             Classifier
 	capturer               Capturer
@@ -1241,6 +1263,11 @@ func (s *service) run(ctx context.Context) {
 					}
 					s.process(ctx, j)
 				}
+			}
+		}
+		if j.class == classUnsettled {
+			if j, ok = s.settleClass(ctx, j); !ok {
+				continue
 			}
 		}
 		s.process(ctx, j)
@@ -1769,11 +1796,7 @@ func (s *service) downloadItemSince(ctx context.Context, item dp1playlist.Playli
 	// Bounded by the same per-item budget the playlist path uses, so a
 	// single dead origin cannot pin this call for the client's whole
 	// request — see classifyItemTimeout's doc.
-	class, err := func() (MediaClass, error) {
-		itemCtx, cancel := context.WithTimeout(ctx, classifyItemTimeout)
-		defer cancel()
-		return s.classifier.Classify(itemCtx, item.Source)
-	}()
+	class, err := s.classifyForCommand(ctx, item.Source)
 	if err != nil {
 		return fmt.Errorf("offline cache: classify %s: %w", truncateSourceForLog(item.Source), err)
 	}
@@ -1863,13 +1886,80 @@ func (s *service) downloadItemSince(ctx context.Context, item dp1playlist.Playli
 // slow or dead origin now costs only its own item, and every other item
 // is judged on its own round trip. The phase's worst case is still
 // bounded and now proportional rather than lossy —
-// ceil(items / classifyConcurrency) x classifyItemTimeout — and a
-// caller that wants a timed-out item simply retries it.
+// ceil(items / classifyConcurrency) x classifyItemTimeout.
+//
+// Running out of it does not fail the item (see classifyForCommand).
 //
 // Keep this at or below wrapper.HTTPClientTimeout (30s): above it the
 // client's own timeout would fire first and this bound would be dead
 // code.
 const classifyItemTimeout = 10 * time.Second
+
+// classifyQueuedTimeout bounds the worker's own classification of an item
+// the command could not classify in time. No caller waits for it, so it only
+// has to outlast the classifier's requests: a GET that starts
+// classifyGETDelay after the HEAD and ends at wrapper.HTTPClientTimeout.
+const classifyQueuedTimeout = classifyGETDelay + wrapper.HTTPClientTimeout + 2*time.Second
+
+// classifyForCommand classifies source within the time a command may take.
+//
+// A source that is only slow is not an error: arweave.net can need 13 to 26
+// seconds to answer for a file nobody has read lately, and the same file a
+// second later answers at once (feral-file/ffos#336). It comes back as
+// classUnsettled, to be queued and classified by the worker. Every answer
+// that is final (an unsafe source, a refusal, a host that does not resolve)
+// still fails the command.
+func (s *service) classifyForCommand(ctx context.Context, source string) (MediaClass, error) {
+	itemCtx, cancel := context.WithTimeout(ctx, classifyItemTimeout)
+	defer cancel()
+	class, err := s.classifier.Classify(itemCtx, source)
+	if err != nil && errors.Is(itemCtx.Err(), context.DeadlineExceeded) && !errors.Is(err, ErrUnsafeSource) {
+		s.logger.Info("offline cache: source is slow to answer, classifying it from the queue",
+			zap.String("source", truncateSourceForLog(source)), zap.Error(err))
+		return classUnsettled, nil
+	}
+	return class, err
+}
+
+// settleClass classifies a dequeued classUnsettled job. It reports false when
+// there is nothing to process now: the item failed, or it is software and
+// went back to the queue, because software has its own admission limits and
+// its own live-player batch. It goes to the tail, behind the sources still to
+// be classified, so that slow web works take the screen together, not one by
+// one.
+func (s *service) settleClass(ctx context.Context, j captureJob) (captureJob, bool) {
+	classifyCtx, cancel := context.WithTimeout(ctx, classifyQueuedTimeout)
+	defer cancel()
+	class, err := s.classifier.Classify(classifyCtx, j.item.Source)
+	if ctx.Err() != nil {
+		return j, true // process ends a job of a stopped service.
+	}
+	switch {
+	case err != nil:
+	case class == ClassStreaming:
+		err = ErrUnsupportedMediaClass
+	case class == ClassSoftware:
+		if _, preempted := s.preemptedUnsettled.LoadAndDelete(j.sourceKey); preempted {
+			err = ErrLiveCapturePreempted
+		}
+	}
+	if err != nil {
+		s.logger.Warn("offline cache: classify failed for a queued item",
+			zap.String("source", truncateSourceForLog(j.item.Source)), zap.Error(err))
+		<-j.queuedNotified
+		s.notify(j.item.Source, StateFailed, Coverage{Reason: err.Error()})
+		return j, false
+	}
+	j.class = class
+	if class != ClassSoftware {
+		return j, true
+	}
+	s.mu.Lock()
+	s.state[j.sourceKey] = StateQueued
+	s.queue.push(j)
+	s.mu.Unlock()
+	return j, false
+}
 
 // classifyPhaseCeiling is the LAST-RESORT bound on the whole phase, kept
 // so DownloadPlaylist always answers.
@@ -2013,14 +2103,8 @@ func (s *service) classifyPlaylistItems(ctx context.Context, items []dp1playlist
 			// Each item gets its OWN deadline, so one dead origin can
 			// no longer consume a budget the rest of the playlist
 			// shares — see classifyItemTimeout's doc for the drop this
-			// prevents. Scoped to a closure so the context is released
-			// as soon as this item's probe returns rather than at
-			// goroutine exit.
-			class, err := func() (MediaClass, error) {
-				itemCtx, cancel := context.WithTimeout(ctx, classifyItemTimeout)
-				defer cancel()
-				return s.classifier.Classify(itemCtx, item.Source)
-			}()
+			// prevents.
+			class, err := s.classifyForCommand(ctx, item.Source)
 			if err != nil {
 				failed[i] = true
 				s.logger.Warn("offline cache: classify failed while queuing playlist, skipping item",
@@ -2456,6 +2540,9 @@ func (s *service) enqueueCaptureWithObserved(item dp1playlist.PlaylistItem, epoc
 		return enqueueClearWon, ErrServiceNotStarted
 	}
 	key := SourceKey(item.Source)
+	if !automatic {
+		s.preemptedUnsettled.Delete(key)
+	}
 	s.mu.RLock()
 	st, tracked := s.state[key]
 	if !automatic && (st == StateQueued || st == StateDownloading) {
@@ -2536,7 +2623,12 @@ func (s *service) enqueueCaptureWithObserved(item dp1playlist.PlaylistItem, epoc
 		}
 		s.automaticIntents[key] = intent
 	}
-	s.queue.push(captureJob{sourceKey: key, item: item, class: class, automatic: intent, previousState: previousState, previousSource: previousSource, previouslyTracked: previouslyTracked, observed: observed, observedEntry: observedEntry, queuedNotified: queuedNotified})
+	job := captureJob{sourceKey: key, item: item, class: class, automatic: intent, previousState: previousState, previousSource: previousSource, previouslyTracked: previouslyTracked, observed: observed, observedEntry: observedEntry, queuedNotified: queuedNotified}
+	if class == classUnsettled {
+		s.queue.push(job)
+	} else {
+		s.queue.pushAheadOfUnsettled(job)
+	}
 	s.mu.Unlock()
 
 	// Notified only AFTER the commit above, never before it. An earlier
@@ -2905,6 +2997,9 @@ func (s *service) abortQueuedLiveSoftware(ctx context.Context, reason error) {
 	s.mu.Lock()
 	var keys map[string]bool
 	s.queue.forEach(func(j captureJob) bool {
+		if j.class == classUnsettled {
+			s.preemptedUnsettled.Store(j.sourceKey, struct{}{})
+		}
 		if isLiveSoftwareJob(j) {
 			if keys == nil {
 				keys = make(map[string]bool)

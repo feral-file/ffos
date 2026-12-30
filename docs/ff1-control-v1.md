@@ -180,7 +180,8 @@ Any failure means "no valid reply". The reply is never trusted partially.
 
 `invalid_request`, `expired`, `replay`, `permission_denied`, `access_revoked`,
 `invitation_invalid`, `pending`, `not_approved`, `rate_limited`,
-`command_failed`, `internal_error`. (`locked` is only ever a public error,
+`command_failed`, `internal_error`, `confirmation_required`,
+`confirmation_denied` (both §5.8). (`locked` is only ever a public error,
 §4.4: a locked device has no trusted identity to sign a reply with.)
 
 A command the device executed answers `ok:true` with the handler's reply as
@@ -421,6 +422,8 @@ never reach the command router):
 | `registerController` | `{"sig":JWK,"enc":JWK,"label","platform","role":"owner"\|"controller","expiresAt"?}` | `{"ctl","role","expiresAt"?}` |
 | `releaseOwnership` | `{}` | `{"released":true}` |
 | `setLanControl` | `{"open":bool}` | `{"open":bool}` |
+| `listConfirmations` (§5.8) | `{}` | `{"confirmations":[{"id","ctl","label","command","request","expiresAt","target"?,"targetSelf"?,"code"?}]}` |
+| `answerConfirmation` (§5.8) | `{"id","allow":bool}` | `{}` |
 | `listControllers` | `{}` | `{"controllers":[{"ctl","role","label","platform","createdAt","expiresAt"?,"revokedAt"?,"self":bool}, …, {"ctl","role":"display","label","origin","originAttested":bool,"platform":"web","createdAt","expiresAt"?,"revokedAt"?}],"pending":[{"ctl","label","platform","code","expiresAt"}]}` |
 
 - `approveController` with a live pending request for `ctl` grants it: the
@@ -491,7 +494,9 @@ never reach the command router):
   a `ctl` that the display store holds (a `ctl` is never in both stores).
 
 An owner cannot revoke the last active owner (`last_owner`). That would make
-the device unowned without a reset. An owner may revoke itself while another
+the device unowned without a reset. An owner whose `platform` is `other` (a
+browser) does not count as the owner left behind when any other owner is
+revoked or demoted: it could not answer its own confirmations (§5.8). An owner may revoke itself while another
 active owner exists. `releaseOwnership` is the one exception: it makes the
 device unowned on purpose.
 
@@ -796,6 +801,93 @@ binding layer and the owner count never see display records.
 once; a 0.5 site on firmware without this section receives a session it
 cannot use and reports `device_unsupported`.
 
+### 5.8 Phone confirmation
+
+A browser is the easiest controller to take over, so an owner grant whose
+`platform` is `other` runs a sensitive command only after a phone owner said
+yes to exactly that command. A phone owner is an active owner grant whose
+`platform` is `ios` or `android`. Every other grant is unaffected.
+
+**Which commands.** Every owner-tier command, unknown names included, except
+the ones listed in `control/confirm.go` (`unconfirmedOwnerCommands`). Today
+that leaves `sshAccess`, `factoryReset`, `startWifiSetup`,
+`mintPairingApprovalDecision`, `approveController`, `revokeController` (its
+own `ctl` excepted), `registerController`, `releaseOwnership`,
+`setArtworkPermissions` and `setLanControl`. A test pins the list.
+
+**What no yes allows.** A browser does not decide who owns the device beside
+an owner of another kind (a phone, ff-cli): the phone that would answer is
+not the owner removed, and after the last phone a browser would need no yes
+for anything. These are `permission_denied`, and no phone is asked:
+
+- `revokeController` of an active owner grant whose `platform` is not
+  `other`;
+- `approveController` or `registerController` naming any active owner grant,
+  the browser's own included: a grant's `platform` is what its request says,
+  and a browser that could rewrite it would stop being one;
+- `approveController` or `registerController` with `role` `owner` while an
+  owner of another kind exists: the key could be the browser's own;
+- `releaseOwnership` while an owner of another kind exists, and
+  `factoryReset` when none of them is a phone that could be asked.
+
+A browser still removes itself and other browsers, removes and adds
+controllers that are no owners (with a yes), and does all of the above on a
+device whose owners are all browsers.
+
+Accepted residuals: a grant's `platform` is what its request says, so a
+browser that is the only kind of owner can make an owner under any platform,
+and that grant is not a browser's afterwards. Beside ff-cli alone there is no
+phone to ask, and a browser's other sensitive commands (`sshAccess` among
+them) run as before this rule.
+
+**The question.** The device answers `confirmation_required` with
+`res` `{"id","expiresAt"}` and does not run the command. The browser sends the
+**identical** command (same `cmd`, byte-identical `req`, new `ctr`) again,
+every few seconds while its user waits:
+
+- `confirmation_required`, same `id`: no answer yet;
+- `confirmation_denied`: a phone said no. For 60 s every sensitive command of
+  this browser gets the same answer;
+- otherwise a phone said yes, and this request is the one that runs. The yes
+  is spent by it, whatever the result; after an `internal_error` the browser
+  has to ask again.
+
+The device keeps the question, never the command: a browser that is gone
+leaves nothing to execute. A question lives 5 minutes, answered or not, in
+memory only, one per browser. A different command replaces it under a new
+`id` (`rate_limited` within 5 s of the last one), so a yes given to the old
+one is `not_found`. A `req` over 4 KiB is `invalid_request`.
+
+**The answer.** Phone owners get a sealed `confirmation_request` with body
+`{"id","expiresAt"}` (§9). It only says that there is something to read: the
+app shows `command`, `request` and the browser's `label` from
+`listConfirmations`, and also asks when it connects, because the notification
+is not stored. `target` is the label, or a site's origin, of the controller
+whose access the request changes; `targetSelf` is `true` when that is the
+phone reading the list. `code` means that the target has no access yet: it is
+the pending request's approval code (§5.4), and the app MUST show it, because
+the label is only what the requester called itself. On `registerController` a
+`target` means that these keys already have access and would be changed.
+
+`answerConfirmation` allows or denies one `id`; an unknown, replaced, answered
+or expired one is `not_found`. Both commands are `permission_denied` for
+anyone but a phone owner. The app offers them when status lists
+`confirmations` in `control.features` (§11).
+
+**Without a phone owner** the browser is not asked for a confirmation nobody
+could give. A phone cannot go away and leave only browsers as owners
+(`last_owner`, §5.5). Beside another kind of owner, such as ff-cli, the last
+phone may leave, and the browser then runs every owner command directly.
+
+**A lost phone** still counts as a phone owner, so the browser keeps waiting
+for it. Another phone or ff-cli owner can revoke it; if there is none, only a
+factory reset that does not go through the browser helps.
+
+**What it does not cover.** `platform` is what the controller called itself,
+shown to the owner who added it. A program that claims to be `cli` is trusted
+like ff-cli. Playback, input, `shutdown`, updates and the other commands in
+the list run directly.
+
 ## 6. Replay window
 
 Each controller record holds `hi` (the highest accepted `ctr`) and a 64-bit
@@ -836,7 +928,7 @@ Unknown commands fail closed: they are owner-only.
 
 | Tier | Commands |
 |---|---|
-| owner | everything not listed below; specifically `sshAccess`, `clearDisplayCache`, `factoryReset`, `startWifiSetup`, `updateToLatestVersion`, `setAutoUpdate`, `setDeviceName`, `showPairingQRCode`, `getMintPairingSession`, `startMintPairingSession`, `joinMintPairingChannel`, `closeMintPairingSession`, `mintPairingApprovalDecision`, `setContentPolicy`, `setSeriesPlayback`, `analyticsToggle`, `betaFeaturesToggle`, `shutdown`, `disconnect`, `approveController`, `revokeController` (a controller may name only its own `ctl`, §5.5), `listControllers`, `registerController`, `releaseOwnership`, `setLanControl` |
+| owner | everything not listed below; specifically `sshAccess`, `clearDisplayCache`, `getArtworkPermissions`, `setArtworkPermissions`, `factoryReset`, `startWifiSetup`, `updateToLatestVersion`, `setAutoUpdate`, `setDeviceName`, `showPairingQRCode`, `getMintPairingSession`, `startMintPairingSession`, `joinMintPairingChannel`, `closeMintPairingSession`, `mintPairingApprovalDecision`, `setContentPolicy`, `setSeriesPlayback`, `analyticsToggle`, `betaFeaturesToggle`, `shutdown`, `disconnect`, `approveController`, `revokeController` (a controller may name only its own `ctl`, §5.5), `listControllers`, `registerController`, `releaseOwnership`, `setLanControl`, `captureScreenshot`; `listConfirmations` and `answerConfirmation` (phone owners only, §5.8) |
 | controller | playback: `displayPlaylist`, `displayDefaultPlaylist`, `refreshArtwork`, `checkStatus`, `moveToArtwork`, `setShuffle`, `setLoop`, `updateArtFraming`, `updateDisplaySettings`, `updateDefaultDuration`, `getRecentlyPlayed`, `playRecentlyPlayed`; status form (§9.1): `setStatusForm`, `getPlaylistItems`; offline cache: `downloadPlaylistItem`, `downloadPlaylist`, `clearPlaylistItemCache`, `clearPlaylistCache`, `getOfflineCacheStatus`; claim: `connect` (see below); device: `getDeviceStatus`, `deviceMetrics`, `rotate`, `setVolume`, `toggleMute`, `ddcPanelControl`, `ddcPanelStatus`, `setSleepSchedule`, `setSleepMode`, `sleepNow`, `wakeNow`, `reboot`, `runNetworkDiagnostics`, `getContentPolicy`, `getSeriesPlayback`, `getAutoUpdate`, `uploadLogs`; input to the work on screen: `sendKeyboardEvent`, `tapGesture`, `doubleTapGesture`, `longPressGesture`, `dragGesture`, `clickAndDragGesture`, `zoomGesture` |
 | internal | never accepted from any external principal, owner included (`permission_denied`): `resolveRecentlyPlayed` (router-internal), `mintPairingDisplay` (controld → player paint command that would otherwise fall through to the player), and `ff1Envelope` (an envelope inside an envelope) |
 | display (§5.7) | not a tier but a role outside the table: `displayPlaylist` in the exact Play shape (§5.7), the relay v2 orientation query (`getDeviceStatus` with `{}`), and the self-revoke; everything else `permission_denied`. `control.Permits(principal, cmd, req)` decides it, in the authority and in the router's re-check |
@@ -907,6 +999,10 @@ LAN to plaintext altogether with `setLanControl` (§5.5).
 | `legacy` | no active owner grant | the LAN-open set and `showPairingQRCode` (any arguments; the first-owner path); anything else → `enrollment_required` | allowed | `enroll` (with inv, on every route); `requestAccess` and `enroll` without inv → `not_approved`; a `grants.json` `cmd` → `not_approved`; a display grant's display (§5.7) is admitted |
 | `enrolled` | ≥1 active owner grant | owner's switch open (`lan.json`, §8; the default): the LAN-open set; anything else, and everything while the switch is closed → `enrollment_required` | controller tier only; anything else → `envelope_required` | full |
 | `locked` | identity or grant store unreadable/corrupt | refused: `locked` | controller tier only, else `locked` | refused: public `locked` (display grants included) |
+
+`clearDisplayCache`, `getArtworkPermissions` and `setArtworkPermissions` need
+an owner's envelope in every state: the legacy relayer's `allowed` above does
+not cover them.
 
 The first-owner path in `legacy` needs nothing more in plaintext:
 `showPairingQRCode` puts the invitation on the physical screen, `connect`
@@ -1205,7 +1301,7 @@ stored rows would be whichever controller's copy came last. A reconnecting
 controller refetches state by envelope (`getDeviceStatus` and the other
 status queries) instead. `messageID` is copied from the plaintext
 notification the copy stands for (absent for the device's own
-`controller_approval_request`): an opaque random id the device minted (mint
+`controller_approval_request` and `confirmation_request`): an opaque random id the device minted (mint
 pairing uses its approval request id). Nothing of the notification's content
 leaves the ciphertext. Live delivery works on the deployed relayer too (the
 type string is forwarded as is).
@@ -1214,7 +1310,7 @@ What is sent in each state:
 
 | State | Sealed copies | LAN WebSocket plaintext | Relayer plaintext |
 |---|---|---|---|
-| `enrolled` | one per active grant for every notification type, except `controller_approval_request`, which goes to active owners only | owner's switch open (§7.2): `device_status`, `player_status`, `ddc_status` and `offline_cache_status` only, which tell a LAN peer what the LAN-open set already lets it read; never mint pairing or `controller_approval_request`. Switch closed: none | unchanged, for old apps |
+| `enrolled` | one per active grant for every notification type, except `controller_approval_request`, which goes to active owners only, and `confirmation_request`, which goes to phone owners only (§5.8) | owner's switch open (§7.2): `device_status`, `player_status`, `ddc_status` and `offline_cache_status` only, which tell a LAN peer what the LAN-open set already lets it read; never mint pairing or `controller_approval_request`. Switch closed: none | unchanged, for old apps |
 | `legacy` | — | unchanged | unchanged |
 | `locked` | — (no readable grants) | unchanged | unchanged |
 
@@ -1410,6 +1506,18 @@ body at the bound.
 The `request` carrier is parsed strictly (§1): exactly the members `v` (the
 integer 1) and `jwe` (a non-empty string), no duplicate, case-variant or
 extra member; anything else is `bad_envelope`.
+
+The LAN hub refuses every request a browser marks as its own (`Origin` or
+`Sec-Fetch-Site`), with one exception: a request whose `Origin` begins with
+`chrome-extension://` and whose `Content-Type` is `application/json` reaches
+`POST /api/cast` for `ff1Envelope` alone. A page cannot set `Origin`, and a
+browser sends JSON across origins without a preflight (which the hub never
+answers) only for an extension the user gave access to that address. Such an
+extension stands where any native program on the LAN stands, `requestAccess`
+(§5.2) included, and the envelope proves its sender, so a paired extension
+is answered on the LAN as on the relay; its plaintext is refused like a page's
+(403, in plain text). An extension that gets that 403 for an envelope is
+talking to firmware without the exception and uses the relay.
 
 The LAN hub caps the whole request body at 4 MiB, so on the LAN the compact
 must leave room for the ~50-byte command wrapper. The v2 relay caps the whole
@@ -1623,9 +1731,9 @@ reply rather than `bad_envelope`.
   the keyed channel of §10, and there is no separate token for that). It reports configuration, not whether a socket is
   up right now. Clients treat an absent `transports` as `["lan","relayer"]`.
   `control.features` lists optional request forms this firmware accepts:
-  `"dp1_call_gz"` (§10, compressed inline playlists) and
+  `"dp1_call_gz"` (§10, compressed inline playlists),
   `"player_status_summary"` (§9.1, player status without the full item
-  list). Clients ignore names
+  list) and `"confirmations"` (§5.8). Clients ignore names
   they do not know and read an absent `features` as empty. It is a hint from
   an unauthenticated document: a forged entry costs a verified refusal and a
   plain resend (§10), nothing more. A display grant reads, from its

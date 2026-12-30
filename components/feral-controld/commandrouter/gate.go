@@ -130,6 +130,9 @@ func DefaultGateConfig() GateConfig {
 		// setSeriesPlayback calls the gate admits.
 		commands.CMD_SET_SERIES_PLAYBACK: {Rate: heavy.Rate, Burst: heavy.Burst, Weight: heavy.Weight, Dedupe: false},
 		commands.CMD_SET_AUTO_UPDATE:     {Rate: heavy.Rate, Burst: heavy.Burst, Weight: heavy.Weight, Dedupe: false},
+		// A change is a durable write in the player and restarts the work on
+		// screen. A setter, so not deduped, for the same reason as above.
+		commands.CMD_SET_ARTWORK_PERMISSIONS: {Rate: heavy.Rate, Burst: heavy.Burst, Weight: heavy.Weight, Dedupe: false},
 
 		// User-initiated power toggles: loosely capped (executor coalesces).
 		commands.CMD_SLEEP_NOW: userAction,
@@ -209,6 +212,9 @@ func DefaultGateConfig() GateConfig {
 		// same unlisted-Default concurrency-slot reason as getContentPolicy.
 		commands.CMD_GET_SERIES_PLAYBACK: query,
 		commands.CMD_GET_AUTO_UPDATE:     query,
+		// One player snapshot; a non-empty request is rejected for the same
+		// dedupe-key reason as getContentPolicy.
+		commands.CMD_GET_ARTWORK_PERMISSIONS: query,
 		// getMediaHealth reads the local store plus one serialized player
 		// status round trip for the item list, so it is deduped at the
 		// query tier like getRecentlyPlayed; the handler rejects a non-empty

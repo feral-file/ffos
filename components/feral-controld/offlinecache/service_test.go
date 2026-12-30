@@ -3285,6 +3285,134 @@ func TestService_Stop_WithQueuedBacklogDoesNotNotifyPerJob(t *testing.T) {
 		"the in-flight capture is a real attempt and must still report its outcome")
 }
 
+// slowSource answers a command's classification only when its time is up, as
+// arweave.net does for a file nobody has read lately, and the worker's with
+// answer.
+func slowSource(ts *serviceTestSetup, source string, answer offlinecache.MediaClass, answerErr error) {
+	gomock.InOrder(
+		ts.mockClassifier.EXPECT().Classify(gomock.Any(), source).DoAndReturn(
+			func(ctx context.Context, _ string) (offlinecache.MediaClass, error) {
+				<-ctx.Done()
+				return offlinecache.ClassUnknown, fmt.Errorf("classify GET request failed: %w", ctx.Err())
+			}),
+		ts.mockClassifier.EXPECT().Classify(gomock.Any(), source).Return(answer, answerErr),
+	)
+}
+
+func shortCommand(t *testing.T) context.Context {
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Millisecond)
+	t.Cleanup(cancel)
+	return ctx
+}
+
+// A source too slow for the command is classified by the worker and then
+// takes the path of its class (feral-file/ffos#336).
+func TestService_DownloadItem_SlowSourceIsClassifiedFromTheQueue(t *testing.T) {
+	item := dp1playlist.PlaylistItem{ID: "item-1", Source: "https://example.com/slow"}
+	rec := &offlinecache.ItemRecord{Item: item, Entry: item.Source, Coverage: offlinecache.Coverage{Complete: true}}
+
+	for _, tc := range []struct {
+		name  string
+		class offlinecache.MediaClass
+		err   error
+		want  []offlinecache.ItemState
+	}{
+		{"media", offlinecache.ClassMedia, nil,
+			[]offlinecache.ItemState{offlinecache.StateQueued, offlinecache.StateDownloading, offlinecache.StateReady}},
+		{"software", offlinecache.ClassSoftware, nil,
+			[]offlinecache.ItemState{offlinecache.StateQueued, offlinecache.StateDownloading, offlinecache.StateReady}},
+		{"streaming", offlinecache.ClassStreaming, nil,
+			[]offlinecache.ItemState{offlinecache.StateQueued, offlinecache.StateFailed}},
+		{"still no answer", offlinecache.ClassUnknown, errors.New("no answer"),
+			[]offlinecache.ItemState{offlinecache.StateQueued, offlinecache.StateFailed}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			observer := &recordingObserver{}
+			ts := setupService(t, 0, observer)
+			defer ts.ctrl.Finish()
+			slowSource(ts, item.Source, tc.class, tc.err)
+			save := func() (*offlinecache.ItemRecord, error) { return rec, ts.store.SaveItem(rec) }
+			if tc.class == offlinecache.ClassMedia {
+				ts.mockMediaCapturer.EXPECT().Capture(gomock.Any(), item).DoAndReturn(
+					func(context.Context, dp1playlist.PlaylistItem) (*offlinecache.ItemRecord, error) { return save() })
+			}
+			if tc.class == offlinecache.ClassSoftware {
+				ts.mockCapturer.EXPECT().Capture(gomock.Any(), item, 5000).DoAndReturn(
+					func(context.Context, dp1playlist.PlaylistItem, int) (*offlinecache.ItemRecord, error) { return save() })
+			}
+
+			require.NoError(t, ts.service.Start(context.Background()))
+			defer ts.service.Stop()
+			require.NoError(t, ts.service.DownloadItem(shortCommand(t), item))
+
+			states := func() []offlinecache.ItemState {
+				observer.mu.Lock()
+				defer observer.mu.Unlock()
+				var got []offlinecache.ItemState
+				for _, status := range observer.statuses {
+					got = append(got, status.State)
+				}
+				return got
+			}
+			require.Eventually(t, func() bool { return len(states()) >= len(tc.want) }, 2*time.Second, 5*time.Millisecond)
+			assert.Equal(t, tc.want, states())
+		})
+	}
+}
+
+// A final answer still fails the command, also when it comes at the deadline.
+func TestService_DownloadItem_UnsafeSlowSourceIsRefused(t *testing.T) {
+	ts := setupService(t, 0, nil)
+	defer ts.ctrl.Finish()
+	item := dp1playlist.PlaylistItem{Source: "https://example.com/redirects-inside"}
+	ts.mockClassifier.EXPECT().Classify(gomock.Any(), item.Source).DoAndReturn(
+		func(ctx context.Context, _ string) (offlinecache.MediaClass, error) {
+			<-ctx.Done()
+			return offlinecache.ClassUnknown, offlinecache.ErrUnsafeSource
+		})
+	require.NoError(t, ts.service.Start(context.Background()))
+	defer ts.service.Stop()
+	require.ErrorIs(t, ts.service.DownloadItem(shortCommand(t), item), offlinecache.ErrUnsafeSource)
+}
+
+// Slow sources must not hold the worker before an item known to be fine, also
+// one from a later command.
+func TestService_DownloadItem_GoesAheadOfSlowSources(t *testing.T) {
+	ts := setupService(t, 0, nil)
+	defer ts.ctrl.Finish()
+	item := func(name string) dp1playlist.PlaylistItem {
+		return dp1playlist.PlaylistItem{Source: "https://example.com/" + name}
+	}
+	busy, slow, fine := item("busy.png"), item("slow"), item("fine.png")
+
+	slowSource(ts, slow.Source, offlinecache.ClassMedia, nil)
+	for _, known := range []dp1playlist.PlaylistItem{busy, fine} {
+		ts.mockClassifier.EXPECT().Classify(gomock.Any(), known.Source).Return(offlinecache.ClassMedia, nil)
+	}
+	started, release := make(chan struct{}), make(chan struct{})
+	var order []string
+	ts.mockMediaCapturer.EXPECT().Capture(gomock.Any(), gomock.Any()).DoAndReturn(
+		func(_ context.Context, item dp1playlist.PlaylistItem) (*offlinecache.ItemRecord, error) {
+			if item.Source == busy.Source {
+				close(started)
+				<-release
+			}
+			order = append(order, item.Source)
+			rec := &offlinecache.ItemRecord{Item: item, Coverage: offlinecache.Coverage{Complete: true}}
+			return rec, ts.store.SaveItem(rec)
+		}).Times(3)
+
+	require.NoError(t, ts.service.Start(context.Background()))
+	defer ts.service.Stop()
+	require.NoError(t, ts.service.DownloadItem(context.Background(), busy))
+	<-started
+	require.NoError(t, ts.service.DownloadItem(shortCommand(t), slow))
+	require.NoError(t, ts.service.DownloadItem(context.Background(), fine))
+	close(release)
+	waitForState(t, ts.service, slow.Source, offlinecache.StateReady)
+	assert.Equal(t, []string{busy.Source, fine.Source, slow.Source}, order)
+}
+
 // TestService_DownloadPlaylist_ClassificationIsBoundedAndConcurrent is the
 // regression test for downloadPlaylist holding its acknowledgment behind
 // serial network classification. Every classify here hangs until its
@@ -3330,7 +3458,7 @@ func TestService_DownloadPlaylist_ClassificationIsBoundedAndConcurrent(t *testin
 			defer inFlight.Add(-1)
 			<-ctx.Done()
 			return offlinecache.ClassUnknown, ctx.Err()
-		}).Times(itemCount)
+		}).MinTimes(itemCount) // The worker classifies the queued items again.
 
 	require.NoError(t, ts.service.Start(context.Background()))
 	defer ts.service.Stop()
@@ -3339,11 +3467,9 @@ func TestService_DownloadPlaylist_ClassificationIsBoundedAndConcurrent(t *testin
 	queued, total, err := ts.service.DownloadPlaylist(context.Background(), raw, "", 0, nil, nil)
 	elapsed := time.Since(start)
 
-	// Nothing could be classified, so this is the documented
-	// "classification itself is broken" error rather than a false
-	// ok/queuedCount:0 — the bound must not change that contract.
-	require.Error(t, err)
-	assert.Equal(t, 0, queued)
+	// Slow is not failed: every item waits in the queue for the worker.
+	require.NoError(t, err)
+	assert.Equal(t, itemCount, queued)
 	assert.Equal(t, itemCount, total)
 
 	assert.Less(t, elapsed, 30*time.Second,

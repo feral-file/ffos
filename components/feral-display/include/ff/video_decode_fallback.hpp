@@ -14,7 +14,7 @@
 // Keep recovery for other upload paths and unavailable canvas contexts.
 // Software-decoded frames are plain CPU frames that WebGL uploads through a
 // single-plane RGBA intermediate, which works. Hardware decoding stays the
-// default because embedded 4K H.264 and HEVC need it (HOMELAB-PARITY.md).
+// default because embedded 4K H.264 and HEVC need it.
 // A work that hits the failure once is remembered here and every later launch
 // of it decodes in software: it goes black at most once per device.
 #include "ff/json.hpp"

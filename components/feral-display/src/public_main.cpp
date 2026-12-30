@@ -154,7 +154,8 @@ extern "C" int ff_host(int argc, char** argv) {
       auto it = media.find(id);
       ff::require(it != media.end(), "unsupported",
                   "This artwork has no native media seek control");
-      ff::require(it->second->status.contains("seekable") && it->second->status["seekable"] == true,
+      // The worker can start any source again (media_rewind.hpp).
+      ff::require(seconds == 0 || (it->second->status.contains("seekable") && it->second->status["seekable"] == true),
                   "unsupported", "This media source is not seekable");
       it->second->seek(seconds);
     });
