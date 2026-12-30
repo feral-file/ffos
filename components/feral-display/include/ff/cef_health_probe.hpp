@@ -42,6 +42,10 @@ class CefHealthProbe {
     observed_ = {};
     last_poll_ = now;
   }
+  bool needs_pressure_check() const {
+    return phase_ == Phase::awaiting_reply && observed_ >= std::chrono::seconds(1) &&
+           allowance_ > Clock::duration::zero();
+  }
   void answered() { phase_ = Phase::idle; }
 
  private:

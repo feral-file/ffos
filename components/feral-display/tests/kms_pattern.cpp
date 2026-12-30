@@ -1,4 +1,5 @@
 #include "../src/atomic_output.hpp"
+#include "ff/cover_plane.hpp"
 #include "ff/presentation_feedback.hpp"
 #include <EGL/egl.h>
 #include <EGL/eglext.h>
@@ -142,11 +143,28 @@ int main() {
   auto bad = images.front();
   bad.dma.width--;
   assert(!out.prepare(bad, false));
+  // Keep the same primary under a fading native title, then replace the
+  // title with a GPU overlay. Both must pass a real atomic test.
+  std::vector<uint8_t> card(size_t(w) * h * 4, 255);
+  for (int y = 0; y < h; ++y)
+    for (int x = 0; x < w; ++x) {
+      auto p = card.data() + (size_t(y) * w + x) * 4;
+      p[0] = x < w / 2 ? 255 : 0;
+      p[1] = y < h / 2 ? 255 : 0;
+      p[2] = x == 0 || y == 0 ? 255 : 0;
+    }
   for (int i = 1; i <= 90; i++) {
     bool ui = i > 5 && i < 85;
     auto &img = images[i <= 30 ? 0 : i % 3];
-    assert(out.prepare(img, ui));
-    if (ui) {
+    const bool cover = i >= 7 && i <= 30;
+    if (cover) {
+      CoverPlane title{CoverPlane::Title, card, w, h, (i - 7) / 23.f};
+      title.title_key = "pattern";
+      assert(out.prepare_cover(img, title));
+    } else {
+      assert(out.prepare(img, ui));
+    }
+    if (ui && !cover) {
       glDisable(GL_SCISSOR_TEST);
       glClearColor(0, 0, 0, 0);
       glClear(GL_COLOR_BUFFER_BIT);
@@ -164,7 +182,7 @@ int main() {
       assert(!out.finish_overlay() && !reject && out.available());
       ui = false;
       assert(out.prepare(img, false));
-    } else if (ui) {
+    } else if (ui && !cover) {
       assert(out.finish_overlay());
     }
     if (i == 42 || i == 43) {

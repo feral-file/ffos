@@ -1,5 +1,6 @@
 #include "ff/presentation.hpp"
 #include "atomic_output.hpp"
+#include "ff/cover_plane.hpp"
 #include "ff/artwork_fade.hpp"
 #include "ff/overlay.hpp"
 #include "ff/pointer_ease.hpp"
@@ -154,6 +155,7 @@ int64_t Presentation::wake(std::vector<int> &fds) const {
   return kms_->wake(fds);
 }
 bool Presentation::sync_capable() const { return kms_ && kms_->sync_capable(); }
+bool Presentation::gpu_saturated() const { return kms_ && kms_->gpu_saturated(); }
 bool Presentation::admission_open() const { return !kms_ || kms_->available(); }
 int64_t Presentation::period() const { return kms_->period(); }
 int Presentation::wake_fd() const {
@@ -360,10 +362,7 @@ void Presentation::draw_loading(uint64_t ticks) {
   glClearColor(0,0,0,1);glClear(GL_COLOR_BUFFER_BIT);
   quad(ui_,{x,y,ui_width_,ui_height_});
   // Shipping loader has two identical bars moving consecutively over 3s.
-  const double t=((ticks-loading_started_-loading_cover_delay_ms)%3000)/3000.;
-  const double phase=t<.66?t/.66:(t-.66)/.34;
-  const int left=int(ui_width_*(-.6+1.6*artwork_ease(phase)));
-  const int start=std::max(0,left),end=std::min(ui_width_,left+int(.6*ui_width_));
+  const auto [start,end]=loading_bar(ui_width_,ticks-loading_started_-loading_cover_delay_ms);
   if(end>start){
     glEnable(GL_SCISSOR_TEST);glScissor(x+start,height_-y-ui_height_,end-start,4);
     glClearColor(160/255.f,160/255.f,160/255.f,1);glClear(GL_COLOR_BUFFER_BIT);glDisable(GL_SCISSOR_TEST);
@@ -570,14 +569,56 @@ std::optional<FrameSubmission> Presentation::draw(const Surface* artwork, const 
   pending_layout_.height = height_;
   pending_layout_.occurrence = occurrence ? occurrence->id : "";
   pending_covered_ = false;
+  opaque_card_ = card_opacity == 1;
   plane_ui_ = card_visible_ || (pointer_visible && playback.allows_input());
-  const bool scanout =
-      kms_ && stage && artwork && artwork->valid() && blend.opacity == 1 &&
-      !blend.outgoing && !backdrop && !overlay_panel && !show_loading &&
+  if (card_covering) {
+    auto key="card:"+card_work->id+":"+std::to_string(card_work->index)+card_work->document->digest+std::to_string(width_)+":"+std::to_string(height_);
+    if (key != card_key_) {
+      card_ = render_title_card(*card_work, width_, height_);
+      card_key_ = key;
+    }
+  } else if (!card_visible_) {
+    card_ = {};
+    card_key_.clear();
+  }
+  const bool fullscreen =
+      kms_ && stage && artwork && artwork->valid() &&
+      !blend.outgoing && !backdrop && !overlay_panel &&
       !show_notice && !playback.display_rejected() &&
       !playback.state()["sleeping"].get<bool>() && eased.bounds.x == 0 &&
       eased.bounds.y == 0 && eased.bounds.width == width_ &&
-      eased.bounds.height == height_ && kms_->prepare(*artwork, plane_ui_);
+      eased.bounds.height == height_;
+  // A slow WebGL job can hold the graphics ring for seconds. Keep the
+  // opaque artwork on its own plane and paint just the native UI without
+  // queueing GL behind that job. Composite complex layer stacks as usual.
+  if (fullscreen && !pointer_visible && !playback.offline_playback_degraded()) {
+    std::optional<CoverPlane> cover;
+    if (loading_cover_) {
+      if (loader_.rgba.empty())
+        loader_ = render_loading_label();
+      cover = CoverPlane{CoverPlane::Loading, loader_.rgba, loader_.width, loader_.height, 1,
+                         loading_bar(loader_.width, ticks-loading_started_-loading_cover_delay_ms)};
+    } else if (card_visible_ && !card_.rgba.empty()) {
+      cover = CoverPlane{CoverPlane::Title, card_.rgba, card_.width, card_.height, card_opacity};
+      cover->title_key = card_key_;
+      cover->art_opacity = blend.opacity;
+      cover->red = eased.red;
+      cover->green = eased.green;
+      cover->blue = eased.blue;
+    } else if (!card_visible_ && blend.opacity < 1) {
+      cover = CoverPlane{CoverPlane::Fade, {}, 0, 0, 1-blend.opacity, {},
+                         eased.red, eased.green, eased.blue};
+    }
+    if (cover && kms_->prepare_cover(*artwork, *cover)) {
+      plane_ui_ = true;
+      pending_covered_ = card_visible_ || loading_cover_;
+      if (blend.opacity > 0)
+        pending_layout_.artwork = eased.bounds;
+      return FrameSubmission{blend.opacity > 0 ? artwork : nullptr};
+    }
+  }
+  const bool scanout = fullscreen && blend.opacity == 1 && !show_loading &&
+                       kms_->prepare(*artwork, plane_ui_);
   if (!scanout || plane_ui_) {
     glBindFramebuffer(GL_FRAMEBUFFER, 0);
     glViewport(0, 0, width_, height_);
@@ -639,12 +680,15 @@ std::optional<FrameSubmission> Presentation::draw(const Surface* artwork, const 
   else if (show_loading && !card_visible_) draw_loading(ticks);
   else if(show_notice) ui("Offline artwork is incomplete\n"+playback.runtime_notice().value("message","Unavailable live dependencies"),"",!artwork);
   else if (card_visible_) {
-    if (card_covering) {
-      auto key="card:"+card_work->id+":"+std::to_string(card_work->index)+card_work->document->digest+std::to_string(width_)+":"+std::to_string(height_);
-      if(key!=ui_key_)upload_ui(render_title_card(*card_work,width_,height_),key);
+    // A fade can switch back to GL after a plane test or pointer change.
+    if (!card_.rgba.empty()) {
+      if (card_key_ != ui_key_) {
+        upload_raster(ui_, card_);
+        ui_key_ = card_key_;
+      }
+      quad(ui_, {0,0,width_,height_}, card_opacity);
+      pending_covered_ = true;
     }
-    // Fading out, the card keeps the raster it last showed.
-    if (ui_key_.starts_with("card:")) { quad(ui_,{0,0,width_,height_},card_opacity); pending_covered_ = true; }
   }
   if (pointer_visible && playback.allows_input() && !card_visible_) draw_pointer(pointer_pressed);
   // Clean: the work the device means to show, presented, drawn alone at full
@@ -676,7 +720,7 @@ void Presentation::dispatch_output() {
   kms_->dispatch(*feedback_);
   if (pending && kms_->available())
     layout_record_.publish(pending_layout_, LayoutRecord::Clock::now());
-  kms_->capture([](const DmaFrame& art, const DmaFrame* ui, unsigned char* pixels) {
+  kms_->capture([](const DmaFrame& art, const DmaFrame* ui, uint16_t alpha, unsigned char* pixels) {
     // Imported DMA-BUF row zero is the top logical row. Read only the
     // completed front while both leases are held, never a queued page.
     auto read_plane = [](const DmaFrame& dma, unsigned char* target) {
@@ -707,7 +751,7 @@ void Presentation::dispatch_output() {
     for (size_t i = 0; i < bytes; i += 4) {
       if (ui)
         for (size_t c = i; c < i + 3; ++c)
-          pixels[c] = std::min(255, overlay[c] + (pixels[c] * (255 - overlay[i + 3]) + 127) / 255);
+          pixels[c] = cover_channel(pixels[c], overlay[c], overlay[i + 3], alpha);
       pixels[i + 3] = 255;
     }
   });

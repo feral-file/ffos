@@ -1,4 +1,5 @@
 #include "ff/browser_reservation.hpp"
+#include "ff/cover_plane.hpp"
 #include "ff/output_timing.hpp"
 #include "ff/retire_order.h"
 #include "ff/scanout.hpp"
@@ -6,6 +7,51 @@
 #include <cassert>
 #include <deque>
 #include <vector>
+
+static void cover_pixels() {
+  using ff::CoverPlane;
+  assert(ff::cover_channel(128, 20, 255, 0) == 128);
+  assert(ff::cover_channel(128, 20, 255, 65535) == 20);
+  assert(ff::cover_channel(128, 20, 255, 32768) == 74);
+  assert(ff::cover_channel(128, 20, 128, 65535) == 84);
+  // Preserve origin, channel order, premultiplication and scanline padding.
+  const uint8_t pixels[]{255,0,0,255, 0,128,0,128, 0,0,255,255, 0,0,0,0};
+  CoverPlane title{CoverPlane::Title, pixels, 2, 2, .5f};
+  uint32_t out[6]{0, 0, 42, 0, 0, 43};
+  assert(title.paint(out, 2, 2, 3, false));
+  assert(out[0] == 0x80800000 && out[1] == 0x40004000 && out[2] == 42);
+  assert(out[3] == 0x80000080 && !out[4] && out[5] == 43);
+  assert(!title.paint(out, 2, 2, 1, false));
+  assert(!title.paint(out, 2, 2, 4, false));
+  assert(!title.paint(out, 1, 2, 3, false));
+  const uint8_t white[]{255, 255, 255, 255};
+  CoverPlane combined{CoverPlane::Title, white, 1, 1, .5f};
+  combined.art_opacity = .5f;
+  combined.blue = 1;
+  assert(combined.paint(out, 1, 1, 1, false));
+  assert(out[0] == 0xbf8080bf);
+  assert(ff::cover_channel(255, 128, 191, 65535) == 192);
+  combined.art_opacity = 0;
+  assert(combined.paint(out, 1, 1, 1, false) && out[0] == 0xff8080ff);
+  title.art_opacity = .25f;
+  assert(!title.paint(out, 2, 2, 3, false)); // title must be opaque
+  CoverPlane fade{CoverPlane::Fade, {}, 0, 0, .5f, {}, 1, 0, .5f};
+  assert(fade.paint(out, 2, 2, 3, false));
+  assert(out[0] == 0x80800040 && out[4] == out[0] && out[5] == 43);
+
+  std::vector<uint8_t> label(4 * 2 * 5);
+  label[0] = label[3] = 100;
+  CoverPlane loader{CoverPlane::Loading, label, 2, 5, 1, {0, 1}};
+  uint32_t screen[4 * 7]{};
+  assert(loader.paint(screen, 4, 7, 4, false));
+  assert(screen[0] == 0xff000000 && screen[5] == 0xff640000);
+  assert(screen[9] == 0xffa0a0a0 && screen[21] == screen[9]);
+  loader.bar = {1, 2};
+  assert(loader.paint(screen, 4, 7, 4, true));
+  assert(screen[9] == 0xff000000 && screen[10] == 0xffa0a0a0);
+  loader.bar.end = 3;
+  assert(!loader.paint(screen, 4, 7, 4, true));
+}
 
 static void scanout_lease() {
   int released = 0;
@@ -274,6 +320,7 @@ int main() {
   browser_events({316673, 16667}, false);
   browser_events({21277}, false);
   browser_events({8333}, true);
+  cover_pixels();
   scanout_lease();
   cadence();
   media_deadlines();

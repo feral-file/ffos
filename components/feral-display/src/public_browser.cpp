@@ -272,9 +272,18 @@ void PublicBrowser::collect() {
       ++produced_;
       queue_.push_back({frame, lease, ff_browser_view_take_commit(view_),
                         occurrence_.display_revision, epoch_, mono_ns()});
-      ff_browser_view_frame_requested(view_);
-      ff_browser_flush(server_);
+      frame_due_ = true;
     }
+  }
+  // Once the full-screen UI hides the outgoing browser, stop asking
+  // it to submit more work to the same GPU as the new renderer. Flush any
+  // pending callback if the switch is cancelled and it becomes visible again.
+  const auto &desired = playback_.desired();
+  if (frame_due_ && !(presentation_.obscures_outgoing() && desired && desired->id != id &&
+                      playback_.visible() && playback_.visible()->id == id)) {
+    ff_browser_view_frame_requested(view_);
+    ff_browser_flush(server_);
+    frame_due_ = false;
   }
   for (auto it = queue_.begin(); it != queue_.end();) {
     if ((it->revision != occurrence_.display_revision || it->epoch != epoch_)) {
@@ -309,7 +318,7 @@ void PublicBrowser::collect() {
                 "browser_acceleration", "Producer fence stalled");
       else {
         require(p.revents & POLLIN, "browser_acceleration", "Lost DMA buffer");
-        if (it->recheck) {
+        if (it->recheck && it->frame.acquire < 0) {
           it->recheck = false;
           it->ready_ns = mono_ns();
           if (getenv("FF_KMS_TRACE"))
@@ -322,6 +331,24 @@ void PublicBrowser::collect() {
                         info.status > 0,
                     "browser_acceleration", "Explicit acquire failed");
           }
+          // On the first scene from a new producer the display driver can
+          // still be migrating a fresh allocation. Don't pin that buffer in
+          // the flip slot. Keep the explicit acquire for KMS, and watch the
+          // allocation separately while the old front and UI remain usable.
+          if (!confirmed_ && it->frame.acquire >= 0) {
+            pollfd writer{it->frame.fd[0], POLLIN, 0};
+            const int ready = ::poll(&writer, 1, 0);
+            if (ready < 0 && errno == EINTR)
+              return;
+            require(ready >= 0 && (!ready || (writer.revents & POLLIN)),
+                    "browser_acceleration", "Lost startup allocation");
+            if (!ready) {
+              it->recheck = true;
+              ++it;
+              continue;
+            }
+          }
+          it->recheck = false;
           ++ready_;
           it->ready_ns = mono_ns();
           reservation_.observe(it->ready_ns, presentation_.period());
@@ -1188,7 +1215,10 @@ void PublicBrowser::poll() {
     const bool waiting_for_gpu =
         std::any_of(queue_.begin(), queue_.end(),
                     [](const Candidate& q) { return !q.ready; }) ||
-        (!submissions_.empty() && !presentation_.admission_open());
+        (!submissions_.empty() && !presentation_.admission_open()) ||
+        // A long shader can block the renderer before it commits a buffer.
+        // This consumes the same finite allowance as a pending acquire.
+        (confirmed_ && health_.needs_pressure_check() && presentation_.gpu_saturated());
     const auto probe = health_.poll(std::chrono::steady_clock::now(), loaded_,
                                     waiting_for_gpu);
     if (!offline_ && !capture_ && !bundled_ && !decoration_ && work_origin_.empty() && loaded_ && !live_observed_emitted_ &&

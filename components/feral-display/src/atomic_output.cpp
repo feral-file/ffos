@@ -1,4 +1,5 @@
 #include "atomic_output.hpp"
+#include "ff/cover_plane.hpp"
 #include "ff/presentation_feedback.hpp"
 #include "ff/scanout.hpp"
 #include "ff/scanout_sync.hpp"
@@ -17,7 +18,10 @@ extern "C" {
 #include <chrono>
 #include <cstring>
 #include <drm_fourcc.h>
+#include <fstream>
 #include <linux/dma-buf.h>
+#include <sys/mman.h>
+#include <sys/sysmacros.h>
 #include <map>
 #include <poll.h>
 #include <stdexcept>
@@ -52,12 +56,80 @@ struct FB {
       close(pinned);
   }
 };
+// A mapped linear plane is independent of the graphics queue. Do not
+// import these FBs into the client cache: each reference outside the pool
+// is a hardware or capture reader and prevents writing to this slot.
+struct CoverBuffer {
+  std::shared_ptr<FB> fb;
+  uint32_t handle = 0;
+  uint64_t size = 0;
+  void *map = MAP_FAILED;
+  bool loading = false;
+  std::string title;
+
+  ~CoverBuffer() {
+    if (map != MAP_FAILED)
+      munmap(map, size);
+    if (handle)
+      drmModeDestroyDumbBuffer(fb->fd, handle);
+  }
+  bool create(int fd, int w, int h) {
+    fb = std::make_shared<FB>();
+    fb->fd = fd;
+    uint32_t pitch = 0;
+    uint64_t offset = 0;
+    if (drmModeCreateDumbBuffer(fd, w, h, 32, 0, &handle, &pitch, &size) ||
+        pitch % 4 || pitch < 4u * w || size < uint64_t(pitch) * h ||
+        drmModeMapDumbBuffer(fd, handle, &offset) ||
+        drmPrimeHandleToFD(fd, handle, DRM_CLOEXEC | DRM_RDWR, &fb->pinned))
+      return false;
+    map = mmap(nullptr, size, PROT_READ | PROT_WRITE, MAP_SHARED, fd, offset);
+    uint32_t handles[4]{handle}, pitches[4]{pitch}, offsets[4]{};
+    if (map == MAP_FAILED ||
+        drmModeAddFB2(fd, w, h, DRM_FORMAT_ARGB8888, handles, pitches, offsets,
+                      &fb->id, 0))
+      return false;
+    auto &d = fb->dma;
+    d.width = w;
+    d.height = h;
+    d.format = DRM_FORMAT_ARGB8888;
+    d.modifier = DRM_FORMAT_MOD_LINEAR;
+    d.count = 1;
+    d.planes[0] = {fb->pinned, pitch, 0};
+    return true;
+  }
+  bool paint(const CoverPlane &cover) {
+    pollfd fence{fb->pinned, POLLOUT, 0};
+    if (fb.use_count() != 1 || poll(&fence, 1, 0) != 1 || !(fence.revents & POLLOUT))
+      return false;
+    auto sync = [&](uint64_t flags) {
+      dma_buf_sync op{flags | DMA_BUF_SYNC_WRITE};
+      int rc;
+      do {
+        rc = ioctl(fb->pinned, DMA_BUF_IOCTL_SYNC, &op);
+      } while (rc < 0 && errno == EINTR);
+      return rc == 0;
+    };
+    if (!sync(DMA_BUF_SYNC_START))
+      return false;
+    auto &d = fb->dma;
+    title.clear();
+    const bool painted = cover.paint({static_cast<uint32_t *>(map), size / 4},
+                                     d.width, d.height, d.planes[0].stride / 4, loading);
+    const bool ok = sync(DMA_BUF_SYNC_END) && painted;
+    loading = ok && cover.kind == CoverPlane::Loading;
+    if (ok && cover.kind == CoverPlane::Title && cover.opacity == 1)
+      title = cover.title_key;
+    return ok;
+  }
+};
 struct Image {
   std::shared_ptr<FB> fb;
   std::shared_ptr<void> lease;
   bool client = false;
   int acquire = -1;
   int explicit_fd = -1;
+  uint16_t alpha = 65535;
 };
 struct Page {
   Image art, ui;
@@ -118,6 +190,13 @@ struct AtomicOutput::State {
   EGLSurface surface = EGL_NO_SURFACE;
   EGLContext context = EGL_NO_CONTEXT;
   Image candidate, prepared_ui;
+  // Front, replacement, and at most one asynchronous screen capture.
+  std::array<std::unique_ptr<CoverBuffer>, 3> covers{};
+  bool cover_rejected = false;
+  const char *writer = "none";
+  int64_t cover_start = 0;
+  unsigned cover_flips = 0;
+  int64_t max_paint = 0, max_admission = 0, max_flip = 0;
   bool ui_rejected = false;
   uint64_t next_probe = 0;
   Page front, next, captured;
@@ -126,6 +205,8 @@ struct AtomicOutput::State {
   bool sync_enabled = false;
   PageProgress progress;
   int waiting_fd = -1;
+  int64_t next_busy_sample = 0;
+  bool busy = false;
   bool validate = false;
   std::map<std::pair<uint32_t, std::string>, std::pair<uint32_t, uint64_t>>
       props;
@@ -156,6 +237,8 @@ struct AtomicOutput::State {
   void plane(Request &r, uint32_t id, const Image &image) {
     if (!id)
       return;
+    if (id == overlay && props.contains({id, "alpha"}))
+      put(r, id, "alpha", image.alpha);
     put(r, id, "FB_ID", image.fb ? image.fb->id : 0);
     put(r, id, "CRTC_ID", image.fb ? crtc : 0);
     if (!image.fb)
@@ -505,6 +588,21 @@ struct AtomicOutput::State {
     }
     if (flip) {
       check(submitted, "unexpected flip");
+      if (cover_start) {
+        ++cover_flips;
+        max_paint = std::max(max_paint, progress.queued - cover_start);
+        max_admission = std::max(max_admission, progress.accepted - progress.queued);
+        max_flip = std::max(max_flip, int64_t(flip * 1000) - progress.accepted);
+        cover_start = 0;
+      } else if (cover_flips) {
+        fprintf(stderr, "KMS cover flips=%u max_paint_us=%ld max_admit_us=%ld max_flip_us=%ld\n",
+                cover_flips, max_paint / 1000, max_admission / 1000, max_flip / 1000);
+        // Retire the temporary linear buffers when ordinary scanout
+        // resumes. A capture still owns its FB and exported descriptor.
+        covers = {};
+        cover_flips = 0;
+        max_paint = max_admission = max_flip = 0;
+      }
       auto old = front.art.fb ? front.art.fb->id : 0;
       front = std::move(next);
       if (!old)
@@ -560,6 +658,13 @@ struct AtomicOutput::State {
       check(false, stage);
     };
     if (submitted) {
+      if (progress.expired(mono_ns())) {
+        pollfd f{next.art.fb->pinned, POLLIN, 0};
+        poll(&f, 1, 0);
+        fprintf(stderr, "KMS late client=%d explicit=%d ready=%d cover=%d busy=%d\n",
+                next.art.client, next.art.explicit_fd >= 0, f.revents,
+                cover_start != 0, int(busy));
+      }
       timeout("page flip");
       return;
     }
@@ -580,6 +685,7 @@ struct AtomicOutput::State {
       } while (result < 0 && errno == EINTR);
       if (!result) {
         waiting_fd = f.fd;
+        writer = image == &next.art ? "primary" : "overlay";
         timeout(image == &next.art ? "primary writer" : "overlay writer");
         return;
       }
@@ -611,9 +717,9 @@ struct AtomicOutput::State {
     }
     progress.accepted = mono_ns();
     if (progress.accepted - progress.queued > 1000000000LL)
-      fprintf(stderr, "KMS slow admission ms=%ld swap=%lu ui=%d\n",
+      fprintf(stderr, "KMS slow admission ms=%ld swap=%lu ui=%d writer=%s client=%d cover=%d\n",
               (progress.accepted - progress.queued) / 1000000, next.swap,
-              !!next.ui.fb);
+              !!next.ui.fb, writer, next.art.client, cover_start != 0);
     submitted = true;
   }
   ~State() {
@@ -642,6 +748,7 @@ struct AtomicOutput::State {
     candidate = {};
     front = {};
     next = {};
+    covers = {};
     cache = {};
     if (display) {
       eglMakeCurrent(display, EGL_NO_SURFACE, EGL_NO_SURFACE, EGL_NO_CONTEXT);
@@ -680,7 +787,7 @@ void AtomicOutput::activate() {
         "current");
 }
 void AtomicOutput::capture(const std::function<void(
-    const DmaFrame &, const DmaFrame *, unsigned char *)> &read) {
+    const DmaFrame &, const DmaFrame *, uint16_t, unsigned char *)> &read) {
   auto &s = *state;
   // Only the host thread may drop producer leases. Keep the exact front
   // until the single readback worker has finished, even across replacements.
@@ -699,7 +806,7 @@ void AtomicOutput::capture(const std::function<void(
       const auto &page = s.captured;
       KmsSession::serve(peer, s.display, s.capture_config, s.width, s.height,
                         [&](unsigned char *pixels) {
-        read(page.art.fb->dma, page.ui.fb ? &page.ui.fb->dma : nullptr, pixels);
+        read(page.art.fb->dma, page.ui.fb ? &page.ui.fb->dma : nullptr, page.ui.alpha, pixels);
       });
     });
   } catch (const std::system_error &) {
@@ -711,6 +818,23 @@ void AtomicOutput::input(const std::function<void(const Json &)> &emit) {
   state->input->poll(emit);
 }
 bool AtomicOutput::sync_capable() const { return state->sync_enabled; }
+bool AtomicOutput::gpu_saturated() {
+  auto &s = *state;
+  auto now = mono_ns();
+  if (now >= s.next_busy_sample) {
+    s.next_busy_sample = now + 100000000;
+    s.busy = false;
+    struct stat st{};
+    if (!fstat(s.card, &st)) {
+      std::ifstream metric("/sys/dev/char/" + std::to_string(major(st.st_rdev)) +
+                           ":" + std::to_string(minor(st.st_rdev)) +
+                           "/device/gpu_busy_percent");
+      unsigned percent;
+      s.busy = metric >> percent && percent >= 95 && percent <= 100;
+    }
+  }
+  return s.busy;
+}
 bool AtomicOutput::available() const { return !state->next.art.fb; }
 int64_t AtomicOutput::wake(std::vector<int> &fds) const {
   auto &s = *state;
@@ -798,6 +922,55 @@ bool AtomicOutput::prepare(const Surface &surface, bool ui) {
   s.candidate = candidate;
   return true;
 }
+bool AtomicOutput::prepare_cover(const Surface &art, const CoverPlane &cover) {
+  auto &s = *state;
+  const auto start = mono_ns();
+  if (s.cover_rejected || !prepare(art, true))
+    return false;
+  // The card is immutable throughout its fade. Change only plane alpha
+  // when supported, including on a page retained by a capture reader.
+  auto pixels = cover;
+  uint16_t alpha = 65535;
+  if (cover.kind == CoverPlane::Title && cover.art_opacity == 1 &&
+      s.props.contains({s.overlay, "alpha"})) {
+    pixels.opacity = 1;
+    alpha = std::lround(cover.opacity * 65535);
+  }
+  std::shared_ptr<FB> existing;
+  if (pixels.opacity == 1 && !pixels.title_key.empty())
+    for (auto &slot : s.covers)
+      if (slot && slot->title == pixels.title_key)
+        existing = slot->fb;
+  for (auto &slot : s.covers) {
+    if (existing && (!slot || existing != slot->fb))
+      continue;
+    if (!slot) {
+      slot = std::make_unique<CoverBuffer>();
+      if (!slot->create(s.card, s.width, s.height)) {
+        slot.reset();
+        s.cover_rejected = true;
+        fprintf(stderr, "kms fallback=cover-allocation errno=%d\n", errno);
+        break;
+      }
+    }
+    if (!existing && !slot->paint(pixels))
+      continue;
+    Page test{};
+    test.art = s.candidate;
+    test.ui.fb = slot->fb;
+    test.ui.alpha = alpha;
+    if (!s.commit(test, true)) {
+      s.cover_start = start;
+      s.prepared_ui = std::move(test.ui);
+      return true;
+    }
+    s.cover_rejected = errno == EINVAL || errno == EOPNOTSUPP;
+    fprintf(stderr, "kms fallback=cover-test errno=%d\n", errno);
+    break;
+  }
+  s.candidate = {};
+  return false;
+}
 bool AtomicOutput::finish_overlay() {
   auto &s = *state;
   Page test{};
@@ -837,6 +1010,7 @@ void AtomicOutput::submit(uint64_t serial, uint64_t swap, bool ui) {
                s.applied != (s.range.eligible(mono_ns()) && s.allow_vrr);
   s.retry = 0;
   s.next = std::move(page);
+  s.writer = "none";
   s.progress = {mono_ns()};
 }
 } // namespace ff

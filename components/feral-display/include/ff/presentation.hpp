@@ -58,6 +58,7 @@ class Presentation {
   // then follows it directly, as on the 3.1.0 player: a fade would bring the
   // previous work back from under the cover first.
   bool loading_cover() const { return loading_cover_; }
+  bool obscures_outgoing() const { return loading_cover_ || opaque_card_; }
   int width() const { return width_; }
   int height() const { return height_; }
   void pointer(double x, double y, bool button_down, bool ease = false);
@@ -71,6 +72,7 @@ class Presentation {
   int64_t period() const;
   bool sync_capable() const;
   bool admission_open() const;
+  bool gpu_saturated() const;
   int wake_fd() const;
   int64_t wake(std::vector<int> &) const;
   // The layout of the last submitted frame (presentation.layout). Safe to
@@ -99,9 +101,11 @@ class Presentation {
   uint64_t fast_=0;
   GLuint program_ = 0, ui_ = 0, pointer_texture_ = 0;
   std::string ui_key_;
+  UIRaster card_, loader_;
+  std::string card_key_;
   std::string drawing_occurrence_, card_cast_;
   TitleCardClock card_clock_;
-  bool card_visible_ = false;
+  bool card_visible_ = false, opaque_card_ = false;
   int ui_width_ = 0, ui_height_ = 0;
   double pointer_x_ = 0, pointer_y_ = 0;
   // Where the pointer is drawn; it eases toward the input position above.

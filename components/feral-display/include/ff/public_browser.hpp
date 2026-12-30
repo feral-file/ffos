@@ -118,7 +118,7 @@ class PublicBrowser {
     int64_t ready_ns = 0;
     bool recheck = false;
     int watch_fd() const {
-      return frame.acquire >= 0 ? frame.acquire : frame.fd[0];
+      return frame.acquire >= 0 && !recheck ? frame.acquire : frame.fd[0];
     }
   };
   std::deque<Candidate> queue_;
@@ -128,7 +128,7 @@ class PublicBrowser {
            displayed_ = 0;
   uint64_t epoch_ = 0;
   uint32_t latched_ = 0;
-  bool confirmed_ = false;
+  bool confirmed_ = false, frame_due_ = false;
   void reset_reservation();
   void collect();
   void discard(uint32_t, const char *reason = "invalid");
