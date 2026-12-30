@@ -16,7 +16,7 @@ GitHub Actions builds the FF1 CEF archive with `tools/build-ff1.sh`; the CEF ver
 Requires CMake 3.24+, C++20, and SQLite development headers. `fetch-dependencies.py` verifies every archive SHA-256.
 
 ```sh
-python3 tools/fetch-dependencies.py --without-cef
+python3 tools/fetch-dependencies.py --core-only
 cmake -S . -B build-core -DCMAKE_BUILD_TYPE=Debug
 cmake --build build-core -j 3
 ctest --test-dir build-core --output-on-failure
