@@ -249,7 +249,7 @@ func TestCommandsThatNeedAPhone(t *testing.T) {
 	}
 	slices.Sort(got)
 	want := []string{CmdAnswerConfirmation, CmdApproveController, "factoryReset", CmdListConfirmations, "mintPairingApprovalDecision",
-		CmdRegisterController, CmdReleaseOwnership, CmdRevokeController, CmdSetLanControl, "sshAccess", "startWifiSetup"}
+		CmdRegisterController, CmdReleaseOwnership, CmdRevokeController, "setArtworkPermissions", CmdSetLanControl, "sshAccess", "startWifiSetup"}
 	if !slices.Equal(got, want) {
 		t.Fatalf("need a phone: %v\nwant %v", got, want)
 	}

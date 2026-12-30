@@ -16,8 +16,8 @@ echo "$digest  $archive" | sha256sum -c -
 rm -rf "$trial/sdk"
 mkdir "$trial/sdk"
 tar -xf "$archive" -C "$trial/sdk" --strip-components=1
-python3 tools/fetch-dependencies.py --without-cef
-python3 tools/verify-vendor.py --without-cef
+python3 tools/fetch-dependencies.py
+python3 tools/verify-vendor.py
 sh tools/build-presentation.sh
 export PATH="$PWD/build-presentation/prefix/bin:$PATH"
 export PKG_CONFIG_PATH="$PWD/build-presentation/prefix/lib/pkgconfig:$PWD/build-presentation/prefix/share/pkgconfig"

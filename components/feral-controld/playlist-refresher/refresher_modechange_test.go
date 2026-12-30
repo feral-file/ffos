@@ -117,8 +117,11 @@ func TestRefresher_SeriesModeChangeKeepsTheQueryResults(t *testing.T) {
 			poller := mocks.NewMockStatusPoller(ctrl)
 			poller.EXPECT().ForceRefresh().AnyTimes()
 			poller.EXPECT().FetchPlayerStatus(gomock.Any()).DoAndReturn(func(ctx context.Context) (*status.PlayerStatus, error) {
+				// Signal after the read: a startup pass still to read would see
+				// the cast and spend the query's only answer.
+				playing, err := host.status(ctx)
 				polled <- struct{}{}
-				return host.status(ctx)
+				return playing, err
 			}).AnyTimes()
 			ticker := mocks.NewMockTicker(ctrl)
 			ticker.EXPECT().C().Return(make(chan time.Time)).AnyTimes()

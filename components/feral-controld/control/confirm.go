@@ -41,6 +41,7 @@ const (
 var unconfirmedOwnerCommands = map[string]bool{
 	string(commands.CMD_DISPLAY_CAPSULE):            true,
 	string(commands.CMD_CLEAR_DISPLAY_CACHE):        true,
+	string(commands.CMD_GET_ARTWORK_PERMISSIONS):    true,
 	string(commands.CMD_UPDATE_TO_LATEST):           true,
 	string(commands.CMD_SET_DEVICE_NAME):            true,
 	string(commands.CMD_SHOW_PAIRING_QR_CODE):       true,

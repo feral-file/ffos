@@ -49,7 +49,7 @@ func deny(code string) Decision { return Decision{Code: code} }
 // showPairingQRCode, which puts the first-owner invitation on the physical
 // screen (§5.1); enroll itself is an envelope.
 func Policy(state State, lanOpen bool, route Route, cmd string, req json.RawMessage) Decision {
-	if cmd == string(commands.CMD_CLEAR_DISPLAY_CACHE) {
+	if RequiresEnvelope(cmd) {
 		return envelopeRefusal(state)
 	}
 	if route == RouteRelayV2 {

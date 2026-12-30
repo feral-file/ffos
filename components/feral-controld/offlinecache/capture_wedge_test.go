@@ -551,11 +551,14 @@ func TestCapturer_SourceGuard_CoversChildTargets(t *testing.T) {
 				return child != nil && child.handler("Fetch.requestPaused") != nil
 			}, 2*time.Second, 5*time.Millisecond,
 				"the guard must be armed on the child target, not only the root")
+			// The resume is the last thing sent, some time after arming.
+			require.Eventually(t, func() bool {
+				return indexOf(child.verdicts(), "Runtime.runIfWaitingForDebugger") >= 0
+			}, 2*time.Second, 5*time.Millisecond, "the child must be resumed")
 
 			// Armed and enabled before resume — never the other way round.
 			sent := child.verdicts()
 			require.Contains(t, sent, "Fetch.enable")
-			require.Contains(t, sent, "Runtime.runIfWaitingForDebugger")
 			assert.Less(t, indexOf(sent, "Fetch.enable"), indexOf(sent, "Runtime.runIfWaitingForDebugger"),
 				"a child resumed before interception is armed can race its first request out")
 

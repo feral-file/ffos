@@ -87,7 +87,8 @@ for relayer topic assignment:
   below).
 - `getMediaHealth` is likewise a controld-owned commandrouter special case, owned by
   the `mediahealth` package (see "getMediaHealth" below).
-- `refreshArtwork`, `clearDisplayCache`, `checkStatus`, `moveToArtwork`,
+- `refreshArtwork`, `clearDisplayCache`, `getArtworkPermissions`,
+  `setArtworkPermissions`, `checkStatus`, `moveToArtwork`,
   `setShuffle`, `setLoop`, `updateArtFraming`, `updateDisplaySettings` and
   `updateDefaultDuration` are typed native host operations, fenced on the
   snapshot they were judged against (`commandrouter/native_controls.go`).
@@ -966,6 +967,29 @@ Send a signed `ff1Envelope` as an enrolled Owner with command
 The display uses a fresh HTTP and media cache for subsequent artwork loads.
 An already-running renderer can keep data it has loaded. The display reclaims
 retired data after renderers release it. Saved offline artwork stays available.
+
+### getArtworkPermissions, setArtworkPermissions
+
+Read or change what artworks may use on this FF1 (feral-file/ffos#303). Send
+either in a signed `ff1Envelope` as an enrolled Owner. The player stores and
+enforces the grants for every artwork (`global-policy.json`); a playlist or an
+artwork cannot set them. Only `gamepad` is exposed: whether web works can read
+gamepads. It is off by default. Nintendo Switch controllers are not supported.
+
+`getArtworkPermissions` takes `{}`:
+
+```json
+{ "message": { "ok": true, "artworkPermissions": { "gamepad": false } } }
+```
+
+`setArtworkPermissions` takes exactly `{"gamepad": true | false}`. Success is
+`message.ok: true` with `outcome` `"accepted"` (the change restarts the work on
+screen) or `"applied"` (nothing had to restart).
+
+Error cases (each `message.ok: false` with a `code`): `invalid_params`;
+`unsupported`, the installed player has no gamepad permission, so clients should
+hide the setting; and, as for `refreshArtwork`, `unavailable`,
+`invalid_response`, `outcome_unknown` or any refusal code the player returns.
 
 ### sendKeyboardEvent
 
@@ -2562,6 +2586,10 @@ Error cases: `invalid_request` (missing `source`), `resolve_failed`,
 byte-for-byte, no URL normalization), `unsupported_media`,
 `busy`, `offline_cache_error`.
 
+A source that does not answer within 10s is queued and classified later. If it
+then turns out to be a stream, it is reported by `offline_cache_status` as
+`failed`, not by `unsupported_media`.
+
 `busy` here (retryable) covers a `clearPlaylistItemCache`/
 `clearPlaylistCache` for the same item that landed while this download was
 still resolving and queuing. The clear wins by design — the alternative
@@ -2722,11 +2750,12 @@ starve a large playlist or let one dead host hold the whole command:
   acknowledges inside the LAN hub's 30s response deadline. Reaching it
   truncates the phase.
 
-An item not classified before whichever bound it meets first is treated
-exactly like a classification failure: logged, skipped, and absent from
-`queuedCount`. Re-issuing the command retries those items — and because
-the per-item bound is independent, a retry after a transient failure at
-one host is not penalized by how slow the rest of the playlist was.
+An item that meets a bound is slow, not failed: it is queued behind the
+others, counts in `queuedCount`, and is classified by the capture worker,
+which waits longer. If it still gets no answer there, or turns out to be a
+stream, `offline_cache_status` reports it as `failed` with the reason. Any
+other classification error (a host that does not resolve, a refusal) is
+logged and skipped, and re-issuing the command retries it.
 
 An item excluded because a concurrent clear won the race (see
 `downloadPlaylistItem`'s `busy` case) is likewise absent from
@@ -2806,7 +2835,8 @@ Error cases: `invalid_request` (missing `source`), `not_found` (the device
 has no cached record, queued download, or other tracked state for `source`
 — nothing to clear), `busy` (retryable — `source` is the one item currently
 mid-capture; retry once its in-flight download finishes, typically within a
-few seconds up to the configured capture window), `offline_cache_error`.
+few seconds up to the configured capture window, or up to 35s more for a
+source that is slow to answer), `offline_cache_error`.
 
 ### clearPlaylistCache
 

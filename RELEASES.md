@@ -25,22 +25,129 @@ Once the update is available on its release channel, follow the
 [post-release device health check](docs/post-release-health-check.md) and record
 the results in the private issue tracker.
 
-## Next release (version to be chosen) — full-image Staging build request
+## 3.2.7 — full-image Staging build request
 
 After `develop` is promoted to `staging`, the release operator dispatches
-`build-image-to-cf.yml` on `staging`. No agent dispatches it. Take the image
-that passed the bench checks below: the entry must be final before the Staging
-build.
+`build-image-to-cf.yml` on `staging`. No agent dispatches it. The entry must be
+final before the Staging build.
 
 | Input | Value |
 | --- | --- |
-| version | to be chosen by the release operator (3.2.5 is on `release`; a Staging image of 3.2.6 exists without #299 and #300, and a device on it does not update to the same version; development images used 3.2.6 and 3.2.7) |
+| version | 3.2.7 |
 | environment | Staging |
 | pacman_snapshot | 2026/07/13 |
 | dev_iso | false |
 | update_min_version | true |
 | update_required_version | false |
 | update_recovery_version | false |
+
+- **Unsigned playlists stop playing (#316).** A playlist plays only when a
+  `feed` or `curator` signature on it verifies and no checked signature fails;
+  a legacy `signature` is checked against the keys of the server the playlist
+  came from. Anything else is refused with `sigInvalid` and the screen stays as
+  it is. The image build writes `signatureVerification.disabled: false`, so
+  this is on for every device. On the first start after the update the saved
+  cast and scheduled casts are cleared once, the default playlist plays, and
+  works played before the update cannot be replayed from history. **Confirm
+  before the Staging build that the app, ff-cli and the feeds sign what they
+  send.**
+- **Contents since 3.2.6, for people who use an FF1.**
+  - A video from a server that ignores HTTP Range, such as arweave.net, repeats
+    instead of freezing on its last frame (#339, #336). A file larger than the
+    player's buffer is downloaded again on every loop, with a short pause.
+  - An offline download no longer fails because the server is slow to answer.
+    A playlist of dead sources is now accepted, and its items fail afterwards in
+    `offline_cache_status` (#340).
+  - `ar://` works play: controld reads them from Arweave and checks them against
+    their id, up to 16 MiB; `arweave.disabled` turns it off (feral-file#3661, #279).
+  - `tezos-storage://` works play: controld reads them from the contract on
+    Tezos mainnet, up to 1 MiB (#280).
+  - An IPFS work chosen on the phone asks a gateway after 2 s without waiting
+    for peers to give up; every block is still checked (#318). The phone hears
+    sooner that a work is on screen (#308).
+  - A playlist with its own works and a `dynamicQuery` shows its works at once,
+    and the query's works join after them. Title cards show the artist's
+    `alias`. An `override.display.margin` in a unit DP-1 does not define is
+    refused (#317).
+  - A playlist with a work at an address the FF1 cannot play (another scheme,
+    or a malformed one) plays the other works and passes that one over, instead
+    of showing nothing. It is refused only when no work in it can be played (#312).
+  - A web work over its memory limit is stopped by its own watchdog, a warning
+    shows for five seconds, and the next work plays (#309).
+  - Web works are no longer told that they are automated and offline; YouTube
+    stopped such a player after about 43 seconds (#333).
+  - Web works can read gamepads (#303, #311). **Off by default**: the owner turns
+    it on with `setArtworkPermissions {"gamepad": true}`; no app has the switch
+    yet. A pad that connects or wakes up does not reload the work. The image has
+    no way to pair a Bluetooth pad yet, so this is for USB pads and receivers.
+    Nintendo Switch controllers are not supported.
+  - A browser with full control asks the owner's phone before it resets the
+    FF1, opens SSH, changes its Wi-Fi or changes who has access
+    (`docs/ff1-control-v1.md` §5.8, #332). The phone needs an app version that
+    shows the question.
+  - A browser with full control cannot remove or lower a phone or ff-cli
+    that has full control, give full control to anyone while one has it, nor
+    release the FF1 while one has: that is done from the phone or ff-cli
+    (`docs/ff1-control-v1.md` §5.8, #335).
+  - A paired browser extension on the same network as the FF1 reaches it
+    there instead of through the relay, for sealed requests only
+    (`docs/ff1-control-v1.md` §10, #334). Web pages are refused as before.
+- **Contents, underneath.** `feralfile` is no longer in group `input`: cage gets
+  its devices from seatd, nothing else may open the keyboard, and logind no
+  longer opens input nodes to a tty2 login (#303, #311, #338). vmagent listens on
+  loopback only (#327). Only Staging and release images are signed; an image
+  from another branch carries a marker that lets its device take unsigned
+  updates, and the build stops if a Staging or release image carries it (#330).
+  A Staging image builds every package from its own checkout (#328). The build
+  refuses an image without the control protocol (#310). The GPU clock signal of
+  #307 is off unless `FF_NATIVE_FRAME_BUDGET=1` is set. The unused CEF 156 pin is
+  gone; the shipped engine is still `cef-158.0.7-p1` (#322).
+- **Not in this release.** The atomic KMS compositor (#337) and the WebGL
+  fragment guard (#320).
+- **Update flags.** `update_min_version: true` matches the earlier Staging
+  builds. The Production request keeps all three `false`. Development images
+  used 3.2.7, 3.2.8 and 3.2.9: a device already on 3.2.7 or later does not update
+  to this version.
+- **Before promoting to `release`.** Bench the Staging image:
+  - a 3.2.6 → 3.2.7 and a 3.2.5 → 3.2.7 OTA with a cast saved: the image is
+    signed, the saved cast is cleared once and the default playlist plays, and
+    nothing is cleared at the next restart;
+  - signatures: a playlist from the app, from ff-cli and from each feed plays;
+    an unsigned one and an altered one are refused and the screen stays. A cast
+    made after the update resumes after a restart, and a capsule cast plays;
+  - an arweave.net video for several loops, with `loop` on and off, and the
+    offline download of the same file;
+  - an `ar://` work, a `tezos-storage://` work, and an IPFS work that is not
+    stored yet, chosen while another one plays;
+  - a playlist with two works and a `dynamicQuery`: both show at once and the
+    rest join without restarting the work on screen; the same after a reboot;
+  - a playlist with one unplayable address among good ones;
+  - memory: Orchids #336 (the URL is in #288) at 4K portrait in a playlist: the
+    warning, then the next work, and the device stays on the network;
+  - a YouTube work for more than a minute;
+  - a browser paired as owner beside a phone: Factory reset waits, **Don't
+    allow** stops it, and **Allow** runs it once;
+  - a USB keyboard and mouse still work in an artwork. Gamepads: with the
+    permission off a work sees none; turn it on, connect a pad, unplug it and
+    connect it again while a work that reads gamepads runs: it sees every change
+    and never reloads; turn it off and the work restarts without it. Logged in
+    on tty2, `getfacl /dev/input/event*` has no entry for `feralfile`;
+  - `/usr/share/feral-display/dependencies.json` names `cef-158.0.7-p1`.
+
+## 3.2.6 — full-image Production release
+
+Built on `release` on 2026-12-22 from `d7e2629e`, after a Staging build of the
+same version and the same tree (`e2b4261a`) on the same day.
+
+| Input | Staging | Production |
+| --- | --- | --- |
+| version | 3.2.6 | 3.2.6 |
+| environment | Staging | Production |
+| pacman_snapshot | 2026/07/13 | 2026/07/13 |
+| dev_iso | false | false |
+| update_min_version | true | false |
+| update_required_version | false | false |
+| update_recovery_version | false | false |
 
 This is the first release built from this repository alone. There is no
 `ffos_user_ref`, and a Production build takes the package set its Staging build
@@ -67,22 +174,6 @@ recorded, so both must come from the same source tree.
   - An update that cannot start returns to the version before it by itself, and
     from this version on, one cut off while it installs no longer makes the next
     update fail (#299, #300).
-  - `ar://` works play: controld reads them from Arweave and checks them against
-    their id, up to 16 MiB; `arweave.disabled` turns it off (feral-file#3661, #279).
-  - A playlist with a work at an address the FF1 cannot play (another scheme,
-    or a malformed one) plays the other works and passes that one over, instead
-    of showing nothing. It is refused only when no work in it can be played.
-  - A browser with full control asks the owner's phone before it resets the
-    FF1, opens SSH, changes its Wi-Fi or changes who has access
-    (`docs/ff1-control-v1.md` §5.8). The phone needs an app version that shows
-    the question.
-  - A browser with full control cannot remove or lower a phone or ff-cli
-    that has full control, give full control to anyone while one has it, nor
-    release the FF1 while one has: that is done from the phone or ff-cli
-    (`docs/ff1-control-v1.md` §5.8).
-  - A paired browser extension on the same network as the FF1 reaches it
-    there instead of through the relay, for sealed requests only
-    (`docs/ff1-control-v1.md` §10). Web pages are refused as before.
 - **Contents, underneath.** The device calls neither loopback nor the LAN for a
   playlist: `playlistUrl`, `dynamicQuery` and catalog fetches go through the
   source guard, so a playlist hosted on a LAN address is refused, and
@@ -92,9 +183,7 @@ recorded, so both must come from the same source tree.
   longer supported". The CEF SDK is `cef-158.0.7-p1`, which backports the fix
   for CVE-2026-155242; its version strings are unchanged (#290). The device
   package updater is gone: everything arrives in a full image (#209, #211).
-- **Update flags.** `update_min_version: true` matches the earlier Staging
-  builds. The Production request keeps all three `false`.
-- **Before promoting to `release`.** Bench the Staging image:
+- **Bench list for the Staging image.** The results are not recorded here:
   - a 3.2.5 → this-version OTA, and a 3.0.1 or 3.1.x → this-version OTA with a
     cast saved: expect "Legacy playback migration: active" in the
     `btrfs-subvolume-manager` journal and the cast resuming;
@@ -122,8 +211,6 @@ recorded, so both must come from the same source tree.
     `/sys/module/ttm/parameters/pages_limit` reads 1073741824 after a cold boot;
   - a cast by `playlistUrl`, a dynamicQuery playlist, and the default playlist
     after a reboot;
-  - a browser paired as owner beside a phone: Factory reset waits, **Don't
-    allow** stops it, and **Allow** runs it once;
   - on the `cef-158.0.7-p1` SDK: a web work that loads media through blob URLs,
     live HTML/JS and WebGL works, 4K30 H.264 on the hardware decoder and the
     4096×4096 fallback. `/usr/share/feral-display/dependencies.json` must name

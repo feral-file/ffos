@@ -2,6 +2,7 @@
 #include "ff/media_ipc.hpp"
 #include "ff/media_kind.hpp"
 #include "ff/media_load.hpp"
+#include "ff/media_rewind.hpp"
 #include "ff/output_timing.hpp"
 #include "ff/presentation_feedback.hpp"
 #include "ff/raster_filter.hpp"
@@ -162,6 +163,7 @@ class Worker {
     auto source=ff::string_field(config,"source",16384);
     ff::require(cached_fd>=0||source.starts_with("https://")||source.starts_with("http://")||source.starts_with("data:"),"media_source","Expected HTTP(S), inline media, or a broker-opened cached file");
     if(cached_fd>=0){cached_fd_=dup(cached_fd);ff::require(cached_fd_>=0,"cache_file","Cannot retain cached media descriptor");source="fd://"+std::to_string(cached_fd_);}
+    rewind_.source(source);
     command(player_,{"loadfile",source,"replace"});
     ff::send_media(channel,{{"event","initialized"},{"version",mpv_client_api_version()}});
   }
@@ -170,7 +172,11 @@ class Worker {
     if(player_ && p.contains("paused"))property(player_,"pause",p.at("paused").get<bool>()?"yes":"no");
     if(player_ && p.contains("volume"))property(player_,"volume",std::to_string(std::clamp(p.at("volume").get<double>(),0.0,1.0)*100));
     if(player_ && p.contains("muted"))property(player_,"mute",p.at("muted").get<bool>()?"yes":"no");
-    if(player_ && p.contains("seekSeconds"))command(player_,{"seek",std::to_string(p.at("seekSeconds").get<double>()),"absolute+exact"});
+    if(player_ && p.contains("seekSeconds")){
+      const auto seconds=p.at("seekSeconds").get<double>();
+      if(seconds==0)rewind_.start(player_);
+      else command(player_,{"seek",std::to_string(seconds),"absolute+exact"});
+    }
     if(player_ && p.contains("display")&&p.value("displayRevision",uint64_t(1))!=requested_display_){
       requested_display_=p.value("displayRevision",uint64_t(1));
       const bool previous_pixelated=display_.value("imageRendering","auto")=="pixelated";
@@ -178,7 +184,8 @@ class Worker {
       if(previous_pixelated!=(display_.value("imageRendering","auto")=="pixelated"))update_raster_filter();
       // An animated image always repeats, as an <img> did on the 3.1.0
       // player: `loop: false` there only applied to video and audio.
-      configure("loop-file",(raster_texture_limit_||display_.value("loop",true))?"inf":"no");
+      repeats_=raster_texture_limit_||display_.value("loop",true);
+      configure("loop-file",repeats_&&rewind_.seekable()?"inf":"no");
       auto scaling=display_.value("scaling","fit");
       configure("keepaspect",scaling=="stretch"?"no":"yes");
       configure("panscan",scaling=="fill"?"1":"0");
@@ -248,6 +255,11 @@ class Worker {
         // A failure waits here for its log lines, over more than one pass when
         // this one ends at its limit.
         if(auto outcome=load_.take(player_,*event))ff::send_media(channel,*outcome);
+        const bool could_seek=rewind_.seekable(),was_reloading=rewind_.reloading();
+        rewind_.take(player_,*event);
+        if(was_reloading&&!rewind_.reloading())pending=true;
+        // libmpv's own loop cannot repeat this source; its end is handled below.
+        if(could_seek&&!rewind_.seekable()&&repeats_)property(player_,"loop-file","no");
         if(event->event_id==MPV_EVENT_NONE)break;
         if(event->event_id==MPV_EVENT_HOOK){
           auto* hook=static_cast<mpv_event_hook*>(event->data);
@@ -273,7 +285,10 @@ class Worker {
             ff::send_media(channel,{{"event","property"},{"name",value->name},{"value",v}});
             // With keep-open, EOF never unloads the file, so END_FILE does not
             // fire; the flag rising is the end of this play-through.
-            if(std::string_view(value->name)=="eof-reached" && v==true)ff::send_media(channel,{{"event","ended"}});
+            if(std::string_view(value->name)=="eof-reached" && v==true){
+              if(repeats_)rewind_.start(player_);
+              else ff::send_media(channel,{{"event","ended"}});
+            }
           }
         }
         if(event->event_id==MPV_EVENT_COMMAND_REPLY||event->event_id==MPV_EVENT_SET_PROPERTY_REPLY)
@@ -389,10 +404,11 @@ class Worker {
         }
         pending = true;
       }
+      if(pending&&rewind_.reloading()){skip_frame();pending=false;}
       // Set filtering before advertising a frame at the new display revision.
       // Paused videos also repaint when mpv acknowledges the last scaler change.
       if(player_ && (pending||configuration_dirty_))configure_scaler();
-      if(configuration_tags_.empty()&&(pending||configuration_dirty_)&&!in_flight){draw(++sequence);pending=false;configuration_dirty_=false;in_flight=!direct();
+      if(configuration_tags_.empty()&&(pending||configuration_dirty_)&&!in_flight&&!rewind_.reloading()){draw(++sequence);pending=false;configuration_dirty_=false;in_flight=!direct();
         if(leaving_direct_&&!leave_sequence_)leave_sequence_=sequence;}
     }
   }
@@ -439,6 +455,13 @@ class Worker {
       configure("dscale",hard?"nearest":default_scalers_[1]);
       hard_edges_=hard;
     }
+  }
+  // Lets libmpv's video output go on while the last frame stays on screen.
+  void skip_frame() {
+    mpv_opengl_fbo target{static_cast<int>(fbo_),width_,height_,GL_RGBA8};int skip=1;
+    mpv_render_param params[]={{MPV_RENDER_PARAM_OPENGL_FBO,&target},{MPV_RENDER_PARAM_SKIP_RENDERING,&skip},{MPV_RENDER_PARAM_INVALID,nullptr}};
+    check(mpv_render_context_render(render_,params),"skip media frame");
+    mpv_render_context_report_swap(render_);
   }
   void draw(uint64_t sequence) {
     // Host composition samples the top row at v=0, matching CEF DMA-BUFs.
@@ -554,8 +577,11 @@ class Worker {
   bool leaving_direct_=false;uint64_t leave_sequence_=0;
   std::chrono::steady_clock::time_point leave_started_;
   bool direct() const { return feedback_ && !leaving_direct_; }
-  // One worker loads one source, once, so nothing here is reset.
+  // One worker loads one source, and only a rewind loads it again, so nothing
+  // here is reset.
   ff::MediaLoad load_;
+  ff::MediaRewind rewind_;
+  bool repeats_=true;
   int cached_fd_=-1;
   uint64_t sync_sequence_ = 0;
   bool leased_ = false;

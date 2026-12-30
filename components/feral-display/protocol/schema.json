@@ -2412,6 +2412,9 @@
         "notifications": {
           "type": "boolean"
         },
+        "gamepad": {
+          "type": "boolean"
+        },
         "cache": {
           "type": "object",
           "properties": {

@@ -34,7 +34,7 @@ These instructions apply to `components/feral-display/`. The player takes admitt
 
 ## Verification
 
-Run these commands from this directory for playback and display changes. On a fresh checkout, fetch the pinned core headers first with `python3 tools/fetch-dependencies.py --without-cef`.
+Run these commands from this directory for playback and display changes. On a fresh checkout, fetch the pinned core headers first with `python3 tools/fetch-dependencies.py --core-only`.
 
 ```sh
 cmake -S . -B build-core

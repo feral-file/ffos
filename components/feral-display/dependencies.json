@@ -1,13 +1,4 @@
 {
-  "cef": {
-    "version": "156.0.30+g6028375+chromium-156.0.8078.96",
-    "platform": "linux64",
-    "archive": "cef_binary_156.0.30+g6028375+chromium-156.0.8078.96_linux64_minimal.tar.bz2",
-    "sha256": "356db99d653698aa9ba78b22965032b4fa5b23ba079ffdbaa5d28a8530f04011",
-    "upstreamSha1": "0b4c2189e3b93033bbef13add1a86f66849c1e62",
-    "url": "https://cef-builds.spotifycdn.com/cef_binary_156.0.30+g6028375+chromium-156.0.8078.96_linux64_minimal.tar.bz2",
-    "file": "cef.tar.bz2"
-  },
   "nlohmann_json": {
     "version": "3.12.0",
     "url": "https://raw.githubusercontent.com/nlohmann/json/v3.12.0/single_include/nlohmann/json.hpp",
