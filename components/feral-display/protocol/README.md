@@ -251,10 +251,12 @@ stage until the final layout is submitted. Showing-specific writes return
 not promote a later renderer frame over the last exposed configuration.
 
 The host requires a matching renderer configuration and captured frame before
-submitting changed geometry. Bundled renderers acknowledge layout, then the
-host requests another frame; mpv replies to the tagged property operations and
-tags its next exported frame. Software documents receive viewport resize, with
-no injected bridge. Input is released/blocked while an established composition
+submitting changed geometry. mpv replies to the tagged property operations and
+tags its next exported frame. A web work or model whose viewport changes size
+(a margin change, or a rotated output) is reopened at the new size, as the same
+occurrence, once the size has been stable for 500 ms. A model page reads a
+background change from its configuration within 250 ms and does not hold back
+the composition. Input is released/blocked while an established composition
 is changing, then restored with the new coordinate conversion. No composition
 success is persisted across process restarts. These acknowledgments establish
 host composition, not arbitrary artwork correctness or physical scanout.
