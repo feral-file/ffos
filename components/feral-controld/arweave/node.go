@@ -24,6 +24,9 @@ const maxAnswerBytes = 1 << 20
 // errMissing is a node saying it does not have the thing (HTTP 404).
 var errMissing = errors.New("arweave: not found on this node")
 
+// errBadRequest is HTTP 400. Only Header gives it a meaning.
+var errBadRequest = errors.New("HTTP 400")
+
 // Node is one Arweave HTTP endpoint. Nothing it returns is trusted: the
 // reader verifies headers and chunks itself.
 type Node interface {
@@ -93,6 +96,8 @@ func (n *HTTPNode) do(ctx context.Context, method, path string, body io.Reader, 
 		return b, nil
 	case http.StatusNotFound:
 		return nil, errMissing
+	case http.StatusBadRequest:
+		return nil, fmt.Errorf("arweave: %s%s: %w", n.Base, path, errBadRequest)
 	}
 	// 202 is a pending transaction; 402 a gateway asking payment; 429/5xx a
 	// busy node. All are "ask
@@ -100,9 +105,15 @@ func (n *HTTPNode) do(ctx context.Context, method, path string, body io.Reader, 
 	return nil, fmt.Errorf("arweave: %s%s: HTTP %d", n.Base, path, resp.StatusCode)
 }
 
-// Header implements Node.
+// Header implements Node. arweave.net answers 400, not 404, for the id of a
+// bundled data item (seen 2026-12-30), so here 400 also means "no such
+// transaction" and the reader goes on to ask for an item.
 func (n *HTTPNode) Header(ctx context.Context, id string) ([]byte, error) {
-	return n.get(ctx, "/tx/"+id)
+	b, err := n.get(ctx, "/tx/"+id)
+	if errors.Is(err, errBadRequest) {
+		return nil, errMissing
+	}
+	return b, err
 }
 
 // Offset implements Node. The node answers both numbers as decimal strings.
