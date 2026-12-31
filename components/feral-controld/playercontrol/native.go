@@ -53,6 +53,15 @@ func WithOnlyIfPlaylistURL(ctx context.Context, url string) context.Context {
 	return context.WithValue(ctx, onlyIfPlaylistURLKey{}, url)
 }
 
+type afterReplaceKey struct{}
+
+// WithAfterReplace runs after once the host takes a replacing cast sent under
+// ctx. The router calls Send under its player-push lock, so no other cast lands
+// before after returns.
+func WithAfterReplace(ctx context.Context, after func()) context.Context {
+	return context.WithValue(ctx, afterReplaceKey{}, after)
+}
+
 func WithFence(ctx context.Context, fence *playerlink.Preconditions) context.Context {
 	return context.WithValue(ctx, fenceKey{}, fence)
 }
@@ -191,6 +200,9 @@ func (h *Native) Send(ctx context.Context, command commands.Command) (interface{
 	}
 	if receipt.Outcome != "accepted" && receipt.Outcome != "applied" {
 		return controlFailure("outcome_unknown", "Native player returned an invalid receipt")
+	}
+	if after, ok := ctx.Value(afterReplaceKey{}).(func()); ok && method == "playback.replace" {
+		after()
 	}
 	if command.Type == commands.CMD_SET_CONTENT_POLICY {
 		return map[string]any{"message": map[string]any{"ok": true, "active": true, "contentPolicy": command.Arguments["contentPolicy"]}}, nil

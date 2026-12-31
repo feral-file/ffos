@@ -5,7 +5,9 @@ import (
 	"encoding/json"
 	"errors"
 	"path/filepath"
+	"sync"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/require"
 	"go.uber.org/zap"
@@ -251,29 +253,116 @@ func TestFollowWithoutARecordStartsFromTheBuiltInDefault(t *testing.T) {
 	require.Equal(t, newDefault, recorded(t, f))
 }
 
+// castHost is a host and the router in front of it: one cast at a time goes
+// through playercontrol.Native.Send, as under the router's player-push lock.
+type castHost struct {
+	playercontrol.Player
+	push sync.Mutex
+
+	mu sync.Mutex
+	// state is what the host answers, on screen under the URL last cast.
+	state playerlink.Snapshot
+	err   error
+	// remoteErr refuses the replace.
+	remoteErr error
+	// stall holds up the snapshot that follows the first replace.
+	stall, stalling  bool
+	stalled, release chan struct{}
+}
+
+func newCastHost(state playerlink.Snapshot) *castHost {
+	state.Instance, state.Generation, state.Revision, state.Host = "i", 1, 1, "responsive"
+	return &castHost{state: state, stalled: make(chan struct{}), release: make(chan struct{})}
+}
+
+func (h *castHost) Snapshot(context.Context) (playerlink.Snapshot, error) {
+	h.mu.Lock()
+	state, err, stalling := h.state, h.err, h.stalling
+	h.stalling = false
+	h.mu.Unlock()
+	if stalling {
+		close(h.stalled)
+		<-h.release
+	}
+	return state, err
+}
+
+func (h *castHost) Call(_ context.Context, _ string, _, out any, _ *playerlink.Preconditions) error {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if h.remoteErr != nil {
+		return h.remoteErr
+	}
+	h.stalling, h.stall = h.stall, false
+	*out.(*playerlink.Receipt) = playerlink.Receipt{Outcome: "accepted", Generation: 2}
+	return nil
+}
+
+func (h *castHost) Process(ctx context.Context, c commands.Command) (any, error) {
+	h.push.Lock()
+	defer h.push.Unlock()
+	h.mu.Lock()
+	if h.remoteErr == nil && h.state.PlaylistRef != nil && !h.state.CohortWaiting {
+		h.state.PlaylistURL, _ = c.Arguments["playlistUrl"].(string)
+	}
+	h.mu.Unlock()
+	c.Arguments["dp1_call"] = map[string]any{"items": []any{}}
+	delete(c.Arguments, "onlyIfNoPlaylist")
+	return (&playercontrol.Native{Player: h}).Send(ctx, c)
+}
+
+func pushDefault(host *castHost, url string, pushed func(string)) {
+	player := &playercontrol.Native{Player: host}
+	wireNativeDefault(player, host, func(context.Context) string { return url }, pushed)
+	_, _ = player.Default(context.Background(), false)
+}
+
 func TestOnlyAPushThatReachedTheWallIsRecorded(t *testing.T) {
 	// A timed default over another work: taken, not yet on screen.
 	deferred := playing("https://feed.example/mine")
 	deferred.CohortWaiting = true
 	blank := playerlink.Snapshot{CohortWaiting: true, WaitingSource: &playerlink.WaitingSource{PlaylistURL: oldDefault}}
+	unreadable := newCastHost(playing(newDefault))
+	unreadable.err = errors.New("no socket")
+	refused := newCastHost(playing(oldDefault))
+	refused.remoteErr = &playerlink.RemoteError{Code: "content_blocked"}
 	for name, tc := range map[string]struct {
-		router *followRouter
-		player *followPlayer
-		want   []string
+		host *castHost
+		want []string
 	}{
-		"on screen":         {&followRouter{}, &followPlayer{state: playing(oldDefault)}, []string{oldDefault}},
-		"player unreadable": {&followRouter{}, &followPlayer{err: errors.New("no socket")}, []string{oldDefault}},
-		"waiting on blank":  {&followRouter{}, &followPlayer{state: blank}, nil},
-		"held for later":    {&followRouter{}, &followPlayer{state: deferred}, nil},
-		"refused":           {&followRouter{notOK: true}, &followPlayer{state: playing(oldDefault)}, nil},
-		"failed":            {&followRouter{refuse: errors.New("x")}, &followPlayer{state: playing(oldDefault)}, nil},
+		"on screen":         {newCastHost(playing(newDefault)), []string{oldDefault}},
+		"player unreadable": {unreadable, nil},
+		"waiting on blank":  {newCastHost(blank), nil},
+		"held for later":    {newCastHost(deferred), nil},
+		"refused":           {refused, nil},
 	} {
 		t.Run(name, func(t *testing.T) {
 			var pushed []string
-			player := &playercontrol.Native{Player: tc.player}
-			wireNativeDefault(player, tc.router, func(context.Context) string { return oldDefault }, func(url string) { pushed = append(pushed, url) })
-			_, _ = player.Default(context.Background(), false)
+			pushDefault(tc.host, oldDefault, func(url string) { pushed = append(pushed, url) })
 			require.Equal(t, tc.want, pushed)
 		})
 	}
+}
+
+// A push that lands while another is still being confirmed waits for it, so the
+// record names what was put on the wall last.
+func TestDefaultPushesAreRecordedInTheOrderOfPlayback(t *testing.T) {
+	host := newCastHost(playing(oldDefault))
+	host.stall = true
+	record := &defaultRecord{path: filepath.Join(t.TempDir(), "default-playlist")}
+	save := func(url string) { require.NoError(t, record.save(url)) }
+	first, later := make(chan struct{}), make(chan struct{})
+	go func() { defer close(first); pushDefault(host, newDefault, save) }()
+	<-host.stalled
+	go func() { defer close(later); pushDefault(host, oldDefault, save) }()
+	select {
+	case <-later:
+	case <-time.After(50 * time.Millisecond):
+	}
+	close(host.release)
+	<-first
+	<-later
+	url, _, _, err := record.load()
+	require.NoError(t, err)
+	require.Equal(t, oldDefault, url)
 }
