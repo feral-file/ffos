@@ -7,6 +7,8 @@ import (
 	"io"
 	"net/http"
 	"os"
+	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -46,7 +48,11 @@ type fakeControl struct {
 	protected bool
 	owner     bool
 	pins      []string
+	// gone are the controllers that are no owner any more.
+	gone map[string]bool
 }
+
+func (f *fakeControl) OwnerActive(ctl string) bool { return !f.gone[ctl] }
 
 func (f *fakeControl) ClaimQRPins() ([]string, bool) { return f.pins, f.pins != nil }
 
@@ -201,6 +207,7 @@ func TestControlOwnersRemoved_ClosesWhatTheRemovedOwnerOpened(t *testing.T) {
 				mockOS.EXPECT().ReadFile(constants.SSH_OPENERS_FILE).Return(tc.record, nil)
 			}
 			mockOS.EXPECT().IsNotExist(gomock.Any()).Return(true).AnyTimes()
+			mockOS.EXPECT().Remove(constants.SSH_EXPIRES_FILE).Return(nil).AnyTimes()
 			mockCmd := mocks.NewMockExecCmd(ctrl)
 			mockCmd.EXPECT().CombinedOutput().Return(nil, nil).AnyTimes()
 			mockExec := mocks.NewMockExec(ctrl)
@@ -277,22 +284,16 @@ func TestSshAccess_RecordsWhoOpensIt(t *testing.T) {
 	}
 }
 
-// An sshAccess admitted just before its sender's removal may reach its turn
-// after it: it is refused, or SSH would open for an owner nobody removes
-// again. The mocks fail the test on any write or command.
-func TestSshAccess_RefusedForAnOwnerJustRemoved(t *testing.T) {
+// An sshAccess admitted before its sender's removal may reach its turn after
+// it, however long it waited: it is refused, or SSH would open for an owner
+// nobody removes again. The mocks fail the test on any write or command.
+func TestSshAccess_RefusedForAnOwnerRemovedMeanwhile(t *testing.T) {
 	ctrl := gomock.NewController(t)
-	mockOS := mocks.NewMockOS(ctrl)
-	mockOS.EXPECT().ReadFile(constants.SSH_OPENERS_FILE).Return([]byte("phone\n"), nil)
-	e := &executor{logger: zap.NewNop(), os: mockOS, exec: mocks.NewMockExec(ctrl), json: wrapper.NewJSON()}
-	e.ControlOwnersRemoved([]string{"laptop"})
+	e := &executor{logger: zap.NewNop(), os: mocks.NewMockOS(ctrl), exec: mocks.NewMockExec(ctrl), json: wrapper.NewJSON()}
+	e.SetControl(&fakeControl{gone: map[string]bool{"laptop": true}})
 	laptop := control.WithPrincipal(context.Background(), control.Principal{ControllerID: "laptop", Role: control.RoleOwner})
 	_, err := e.setSshAccessInOrder(laptop, []byte(`{"enabled":true,"publicKey":"ssh-ed25519 AAAA"}`))
-	require.ErrorContains(t, err, "just removed")
-
-	// Added back later, it opens SSH again.
-	e.sshRemoved["laptop"] = time.Now().Add(-2 * sshRemovedHold)
-	assert.False(t, e.removedJustNow(laptop))
+	require.ErrorContains(t, err, "was removed")
 }
 
 func TestRefreshInvitationQR_OnlyWhileShowing(t *testing.T) {
@@ -572,4 +573,68 @@ func TestSshTtlIsBounded(t *testing.T) {
 	assert.Equal(t, maxSshTtlSeconds, normalizeSshTtlSeconds(&zero))
 	assert.Equal(t, maxSshTtlSeconds, normalizeSshTtlSeconds(&week))
 	assert.Equal(t, 3600, normalizeSshTtlSeconds(&hour))
+}
+
+// SSH that was open is opened again after a restart, until the time it was
+// given; past that time, or without its key, it is closed and stays closed.
+// The record of who opened it is left alone: it answers for Tailscale too.
+func TestRestoreSshAccess(t *testing.T) {
+	ahead := time.Now().Add(time.Hour)
+	for name, tc := range map[string]struct {
+		record []byte // nil: no record
+		key    bool
+		opens  bool
+		closes bool
+	}{
+		"time left":      {[]byte(strconv.FormatInt(ahead.Unix(), 10) + "\n"), true, true, false},
+		"time ran out":   {[]byte(strconv.FormatInt(time.Now().Add(-time.Minute).Unix(), 10)), true, false, true},
+		"key is gone":    {[]byte(strconv.FormatInt(ahead.Unix(), 10)), false, false, true},
+		"unreadable":     {[]byte("soon"), true, false, true},
+		"was never open": {nil, false, false, false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			ctrl := gomock.NewController(t)
+			mockOS := mocks.NewMockOS(ctrl)
+			if tc.record == nil {
+				mockOS.EXPECT().ReadFile(constants.SSH_EXPIRES_FILE).Return(nil, errors.New("absent"))
+			} else {
+				mockOS.EXPECT().ReadFile(constants.SSH_EXPIRES_FILE).Return(tc.record, nil)
+				if tc.key {
+					mockOS.EXPECT().Stat(constants.SSH_AUTHORIZED_KEYS_FILE).Return(nil, nil)
+				} else {
+					mockOS.EXPECT().Stat(constants.SSH_AUTHORIZED_KEYS_FILE).Return(nil, errors.New("absent"))
+				}
+			}
+			if tc.closes {
+				mockOS.EXPECT().IsNotExist(gomock.Any()).Return(true).AnyTimes()
+				mockOS.EXPECT().Remove(constants.SSH_EXPIRES_FILE).Return(nil)
+			}
+			mockCmd := mocks.NewMockExecCmd(ctrl)
+			mockCmd.EXPECT().CombinedOutput().Return(nil, nil).AnyTimes()
+			mockExec := mocks.NewMockExec(ctrl)
+			var mu sync.Mutex
+			var ran []string
+			mockExec.EXPECT().CommandContext(gomock.Any(), "sudo", gomock.Any()).
+				DoAndReturn(func(_ context.Context, _ string, args ...string) wrapper.ExecCmd {
+					mu.Lock()
+					defer mu.Unlock()
+					ran = append(ran, strings.Join(args, " "))
+					return mockCmd
+				}).AnyTimes()
+			e := &executor{logger: zap.NewNop(), os: mockOS, exec: mockExec, json: wrapper.NewJSON()}
+			e.RestoreSshAccess()
+			prev, done := e.sshTurn()
+			<-prev
+			done()
+			mu.Lock()
+			defer mu.Unlock()
+			all := strings.Join(ran, "\n")
+			assert.Equal(t, tc.opens, slices.Contains(ran, "systemctl start sshd.service"), all)
+			assert.Equal(t, tc.closes, slices.Contains(ran, "systemctl stop sshd.service"), all)
+			if tc.opens {
+				// The close is set to the recorded wall-clock time.
+				assert.Contains(t, all, "--on-calendar "+ahead.UTC().Format("2006-01-02 15:04:05 UTC"))
+			}
+		})
+	}
 }

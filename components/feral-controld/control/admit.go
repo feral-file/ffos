@@ -1898,6 +1898,14 @@ func marshalRes(res any) (json.RawMessage, error) {
 	return marshalJSON(res)
 }
 
+// OwnerActive reports whether ctl is an active owner right now.
+func (a *Authority) OwnerActive(ctl string) bool {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	g, ok := a.store.Grant(ctl)
+	return ok && g.Role == RoleOwner && g.Active(a.now().Unix())
+}
+
 // GrantActive reports whether ctl holds an active grant right now.
 func (a *Authority) GrantActive(ctl string) bool {
 	a.mu.Lock()

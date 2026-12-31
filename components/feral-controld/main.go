@@ -968,6 +968,11 @@ func initializeApp(
 		logger,
 	)
 
+	// SSH an owner opened lasts until its time, across restarts.
+	if r, ok := executor.(interface{ RestoreSshAccess() }); ok {
+		r.RestoreSshAccess()
+	}
+
 	nativeInput := playerlink.New(playerlink.SocketPath())
 	devicectl.SetInputPlayer(executor, nativeInput, logger)
 	go func() { <-context.Done(); _ = nativeInput.Close() }()

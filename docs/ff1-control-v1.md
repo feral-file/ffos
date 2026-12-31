@@ -525,15 +525,16 @@ a controller's and the device keeps another owner:
 - otherwise nothing is closed: removing an owner that never opened SSH
   leaves the others' access alone.
 
-Closing SSH also ends the sessions that are open. For two minutes after its
-removal an owner's `sshAccess{"enabled":true}` fails: one admitted just
-before the removal would otherwise open SSH after it.
+Closing SSH, by an owner's `sshAccess{"enabled":false}` too, also ends the
+sessions that are open. An `sshAccess{"enabled":true}` whose sender is no
+active owner any more when it runs fails: one admitted just before the
+removal would otherwise open SSH after it.
 
 The record is `/home/feralfile/.state/ssh-openers`, outside the control
 state. A first owner's enrollment and a release close SSH for everyone,
 reset owner Tailscale and start the record afresh too. When a Tailscale
-reset fails the record is removed, so the next removal closes everything
-again. It is cleanup, not a guarantee (§13): root that was used before the
+reset fails the record is removed, in turn with the `sshAccess` commands
+that write it, so the next removal closes everything again. It is cleanup, not a guarantee (§13): root that was used before the
 removal may have left something behind.
 
 **Self-revoke.** `revokeController` whose `ctl` is the signer's own is the
@@ -929,7 +930,9 @@ there for automation, so it is asked little and may do less:
 
 SSH always ends: `ttlSeconds` omitted, `0` or over 604800 is 604800 (7 days),
 for every sender, and the reply's `ttlSeconds` and `expiresAt` say what was
-applied.
+applied. That time holds across a restart of the device: it keeps when SSH
+closes in `/home/feralfile/.state/ssh-expires`, opens SSH again on start for
+the time that is left, and closes it for good when the time has passed.
 
 **Which commands.** Every owner-tier command, unknown names included, except
 the ones listed in `control/confirm.go` (`unconfirmedOwnerCommands`). Today

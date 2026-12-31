@@ -28,7 +28,7 @@ The owner listener permits only `feralfile`, public-key authentication and the
 registered source IPv4; forwarding and user SSH rc scripts are disabled.
 
 Normal support SSH remains controlled by `ff-cli ssh enable --ttl …` on port 22.
-It does not enroll or revoke owner access. Existing support expiry uses a global
+It does not enroll or revoke owner access. Support expiry and `ff-cli ssh disable` use a global
 `pkill -u feralfile sshd`; it may interrupt an open owner session, but cannot
 remove its key or stop the owner listener. Reconnect on port 2222 if that occurs.
 Do not describe `ff-cli ssh disable` as revoking the persistent owner grant.

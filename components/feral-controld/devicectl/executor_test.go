@@ -57,6 +57,10 @@ func setup(t *testing.T) *testSetup {
 	mockJSON := mocks.NewMockJSON(ctrl)
 	mockClock := mocks.NewMockClock(ctrl)
 	mockOS := mocks.NewMockOS(ctrl)
+	// The SSH expiry record is written on every enable and removed on
+	// every disable; the tests that are about it look at it themselves.
+	mockOS.EXPECT().Remove(constants.SSH_EXPIRES_FILE).Return(nil).AnyTimes()
+	mockOS.EXPECT().WriteFile(constants.SSH_EXPIRES_FILE, gomock.Any(), gomock.Any()).Return(nil).AnyTimes()
 	mockExec := mocks.NewMockExec(ctrl)
 	mockExecCmd := mocks.NewMockExecCmd(ctrl)
 	mockDeviceStatus := mocks.NewMockDeviceStatus(ctrl)
@@ -1246,8 +1250,8 @@ func TestExecutor_SshAccess_Enable_CapsTtlAndSchedulesDisable(t *testing.T) {
 				"systemd-run",
 				"--unit",
 				constants.SSH_DISABLE_UNIT,
-				"--on-active",
-				"604800s",
+				"--on-calendar",
+				gomock.Any(),
 				"/bin/bash",
 				"-c",
 				"pkill -u feralfile sshd || true; systemctl stop sshd.service",
@@ -1324,6 +1328,13 @@ func TestExecutor_SshAccess_Disable_StopsService(t *testing.T) {
 		ts.mockExecCmd.EXPECT().
 			CombinedOutput().
 			Return([]byte(""), nil),
+		// Open sessions end with it: nothing else would end them now.
+		ts.mockExec.EXPECT().
+			CommandContext(gomock.Any(), "sudo", "pkill", "-u", "feralfile", "sshd").
+			Return(ts.mockExecCmd),
+		ts.mockExecCmd.EXPECT().
+			CombinedOutput().
+			Return([]byte(""), errors.New("exit status 1")),
 	)
 
 	result, err := ts.executor.Execute(ts.ctx, cmd)
