@@ -1,0 +1,8 @@
+#pragma once
+namespace ff {
+inline constexpr char webgl_fragment_guard[] = R"FFJS((() => {
+'use strict';
+@guard_script@
+install(String.raw`@simplex_source@`, specialize, eligible);
+})())FFJS";
+}
