@@ -637,3 +637,32 @@ func TestRestoreSshAccess(t *testing.T) {
 		})
 	}
 }
+
+// SSH that cannot be given an end is closed whole: a session may be open
+// from before the request, and stopping sshd alone would leave it running.
+func TestSshAccess_ClosesWholeWhenItsEndCannotBeSet(t *testing.T) {
+	ctrl := gomock.NewController(t)
+	mockOS := mocks.NewMockOS(ctrl)
+	mockOS.EXPECT().MkdirAll(gomock.Any(), gomock.Any()).Return(nil)
+	mockOS.EXPECT().WriteFile(gomock.Any(), gomock.Any(), gomock.Any()).Return(nil).AnyTimes()
+	mockOS.EXPECT().IsNotExist(gomock.Any()).Return(true).AnyTimes()
+	mockOS.EXPECT().Remove(constants.SSH_EXPIRES_FILE).Return(nil)
+	var ran []string
+	mockExec := mocks.NewMockExec(ctrl)
+	mockExec.EXPECT().CommandContext(gomock.Any(), "sudo", gomock.Any()).
+		DoAndReturn(func(_ context.Context, _ string, args ...string) wrapper.ExecCmd {
+			ran = append(ran, strings.Join(args, " "))
+			cmd := mocks.NewMockExecCmd(ctrl)
+			if args[0] == "systemd-run" {
+				cmd.EXPECT().CombinedOutput().Return(nil, errors.New("no timer"))
+			} else {
+				cmd.EXPECT().CombinedOutput().Return(nil, nil)
+			}
+			return cmd
+		}).AnyTimes()
+	e := &executor{logger: zap.NewNop(), os: mockOS, exec: mockExec, json: wrapper.NewJSON()}
+
+	_, err := e.setSshAccess(context.Background(), []byte(`{"enabled":true,"publicKey":"ssh-ed25519 AAAA","ttlSeconds":60}`))
+	assert.ErrorContains(t, err, "failed to schedule SSH disable")
+	assert.Equal(t, "/bin/bash -c "+sshCloseCmd, ran[len(ran)-1], strings.Join(ran, "\n"))
+}

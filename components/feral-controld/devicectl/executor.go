@@ -2400,12 +2400,13 @@ func (e *executor) setSshAccess(ctx context.Context, args []byte) (interface{}, 
 					zap.Error(err),
 					zap.Int("ttlSeconds", ttlSeconds))
 
-				if stopErr := e.runSudoCommand(ctx, "systemctl", "stop", "sshd.service"); stopErr != nil {
-					e.logger.Error("Rollback failed: could not stop sshd service", zap.Error(stopErr))
-				}
-
-				if removeErr := e.removeFileIfExists(constants.SSH_AUTHORIZED_KEYS_FILE); removeErr != nil {
-					e.logger.Error("Rollback failed: could not remove authorized_keys", zap.Error(removeErr))
+				// The whole close, sessions included: one may be open from
+				// before this request, and its timer is gone. On its own
+				// time: the request's may be what ran out.
+				closeCtx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+				defer cancel()
+				if _, closeErr := e.setSshAccess(closeCtx, []byte(`{"enabled":false}`)); closeErr != nil {
+					e.logger.Error("Rollback failed: could not close SSH", zap.Error(closeErr))
 				}
 
 				return nil, fmt.Errorf("failed to schedule SSH disable: %w", err)
