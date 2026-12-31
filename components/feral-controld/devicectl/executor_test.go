@@ -1178,16 +1178,16 @@ func TestExecutor_SshAccess_Enable_CapsTtlAndSchedulesDisable(t *testing.T) {
 		Arguments: map[string]interface{}{
 			"enabled":    true,
 			"publicKey":  "ssh-ed25519 AAAA-test",
-			"ttlSeconds": 90000,
+			"ttlSeconds": 700000,
 		},
 	}
 
 	ts.mockJSON.EXPECT().
 		Marshal(cmd.Arguments).
-		Return([]byte(`{"enabled":true,"publicKey":"ssh-ed25519 AAAA-test","ttlSeconds":90000}`), nil)
+		Return([]byte(`{"enabled":true,"publicKey":"ssh-ed25519 AAAA-test","ttlSeconds":700000}`), nil)
 	ts.mockJSON.EXPECT().
 		Unmarshal(
-			[]byte(`{"enabled":true,"publicKey":"ssh-ed25519 AAAA-test","ttlSeconds":90000}`),
+			[]byte(`{"enabled":true,"publicKey":"ssh-ed25519 AAAA-test","ttlSeconds":700000}`),
 			gomock.Any(),
 		).
 		DoAndReturn(func(_ []byte, v interface{}) error {
@@ -1196,7 +1196,7 @@ func TestExecutor_SshAccess_Enable_CapsTtlAndSchedulesDisable(t *testing.T) {
 				PublicKey  string `json:"publicKey"`
 				TTLSeconds *int   `json:"ttlSeconds"`
 			})
-			ttl := 90000
+			ttl := 700000
 			args.Enabled = true
 			args.PublicKey = "ssh-ed25519 AAAA-test"
 			args.TTLSeconds = &ttl
@@ -1247,7 +1247,7 @@ func TestExecutor_SshAccess_Enable_CapsTtlAndSchedulesDisable(t *testing.T) {
 				"--unit",
 				constants.SSH_DISABLE_UNIT,
 				"--on-active",
-				"86400s",
+				"604800s",
 				"/bin/bash",
 				"-c",
 				"pkill -u feralfile sshd || true; systemctl stop sshd.service",
@@ -1264,7 +1264,7 @@ func TestExecutor_SshAccess_Enable_CapsTtlAndSchedulesDisable(t *testing.T) {
 	response, ok := result.(map[string]interface{})
 	if assert.True(t, ok) {
 		assert.Equal(t, true, response["enabled"])
-		assert.Equal(t, 86400, response["ttlSeconds"])
+		assert.Equal(t, 604800, response["ttlSeconds"])
 	}
 }
 

@@ -927,7 +927,7 @@ there for automation, so it is asked little and may do less:
 - Every other command runs directly, `factoryReset`, `startWifiSetup` and
   `shutdown` among them.
 
-SSH always ends: `ttlSeconds` omitted, `0` or over 86400 is 86400 (24 hours),
+SSH always ends: `ttlSeconds` omitted, `0` or over 604800 is 604800 (7 days),
 for every sender, and the reply's `ttlSeconds` and `expiresAt` say what was
 applied.
 

@@ -2453,7 +2453,7 @@ func (e *executor) setSshAccess(ctx context.Context, args []byte) (interface{}, 
 
 // maxSshTtlSeconds is the longest SSH stays open: it always ends on its own,
 // and a request that names no end, or a later one, gets this.
-const maxSshTtlSeconds = 86400
+const maxSshTtlSeconds = 7 * 86400
 
 func normalizeSshTtlSeconds(ttlSeconds *int) int {
 	if ttlSeconds == nil || *ttlSeconds <= 0 || *ttlSeconds > maxSshTtlSeconds {

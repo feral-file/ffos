@@ -567,7 +567,7 @@ func TestShowPairingQRDoesNotPaintAfterEnrollmentDuringGate(t *testing.T) {
 
 // SSH always ends: no duration, or one past the bound, gets the bound.
 func TestSshTtlIsBounded(t *testing.T) {
-	zero, hour, week := 0, 3600, 7*86400
+	zero, hour, week := 0, 3600, 8*86400
 	assert.Equal(t, maxSshTtlSeconds, normalizeSshTtlSeconds(nil))
 	assert.Equal(t, maxSshTtlSeconds, normalizeSshTtlSeconds(&zero))
 	assert.Equal(t, maxSshTtlSeconds, normalizeSshTtlSeconds(&week))
