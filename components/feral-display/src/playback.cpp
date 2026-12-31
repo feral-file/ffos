@@ -1547,6 +1547,31 @@ Json Playback::snapshot(bool references) const {
           {"pendingUpdate",state_.value("pendingUpdate",Json(nullptr)).is_null()?Json(nullptr):Json{
             {"id",state_["pendingUpdate"]["id"]},{"itemCount",doc(state_["pendingUpdate"]["playlist"])["items"].size()}}},
           {"updateOutcome",state_.value("updateOutcome",Json(nullptr))}};
+  // waitingSource names a timed cast only while nothing is on screen. A cast
+  // accepted over a playing one shows up here alone.
+  if (state_.contains("cohortPlan") && !state_["cohortPlan"].is_null()) {
+    const auto& plan = state_["cohortPlan"];
+    // Its URL can be the one on screen, so a URL cannot tell a cast
+    // still to come from the one playing. It waits while the screen shows none
+    // of its current works and one can still get there: a later activation is
+    // left, or a current work is selected and has attempts left. A refused or
+    // failed last activation waits for nothing.
+    const auto active = plan.value("activeAt", Json(nullptr));
+    const auto& times = plan["activationTimes"];
+    const auto& items = doc(plan["playlist"])["items"];
+    const bool failed = selected_ && selected_->stage == "failed" && retries_exhausted();
+    bool shown = false, coming = false;
+    for (size_t i = 0; i < times.size(); ++i) {
+      if (!times[i].is_null() && (active.is_null() || times[i].get<int64_t>() > active.get<int64_t>())) {
+        coming = true;
+        continue;
+      }
+      if (!times[i].is_null() && times[i] != active) continue;
+      shown |= presented_ && same_publisher_item(items[i], presented_->item);
+      coming |= selected_ && !failed && same_publisher_item(items[i], selected_->item);
+    }
+    snapshot["cohortWaiting"] = !shown && coming;
+  }
   if (references) {
     snapshot["playlistRef"] = playlist_reference(documents_.of(state_["playlist"]));
     snapshot["presentedPlaylistRef"] = presented_ ? playlist_reference(presented_->document) : Json(nullptr);

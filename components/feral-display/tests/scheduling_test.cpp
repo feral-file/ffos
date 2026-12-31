@@ -365,15 +365,22 @@ int main(){
     {
       ff::Store store(path);ff::Playback p(store);p.tick(1,1000);
       p.command("playback.replace",{{"playlist",playlist()}});auto old=p.desired()->id;
+      check(!p.snapshot().contains("cohortWaiting"),"Untimed cast reports no timed source");
       p.command("schedule.set",{{"playlist",playlist()},{"atMs",1500}});
       auto planned=playlist();planned["items"][0]["source"]="https://example.org/morning";planned["items"][1]["source"]="https://example.org/evening";
       p.command("playback.replace",{{"playlist",planned},{"activationTimes",{2000,3000}},{"boot",true}});
       check(p.desired()->id==old,"Future-only cohort must retain current artwork");
+      check(p.snapshot()["waitingSource"].is_null()&&p.snapshot().contains("cohortWaiting"),
+            "A pending timed cast over a playing one must be visible to controld");
+      check(p.snapshot()["cohortWaiting"]==true,"A timed cast with nothing due must report that it waits");
       check(p.state()["schedule"].is_null(),"Deferred cast must cancel the superseded one-shot schedule");
       p.tick(2,1500);check(p.desired()->id==old,"Superseded schedule must not erase the new plan");
       p.command("schedule.set",{{"playlist",playlist()},{"atMs",4000}});
       p.tick(2,2000);check(p.desired()->item["source"]=="https://example.org/morning","Host must execute timed cohort");
       check(!p.state()["schedule"].is_null(),"Cohort progression must retain a later accepted scheduled cast");
+      check(p.snapshot()["cohortWaiting"]==true,"A timed cast still loading must report that it waits");
+      auto current=p.desired()->id;p.committed(current);p.presented(current);
+      check(p.snapshot()["cohortWaiting"]==false,"A timed cast on screen no longer waits");
       check(p.document(p.state()["boot"]["playlist"])==planned,"Boot intent must retain complete source");
     }
     {
@@ -406,6 +413,45 @@ int main(){
       p.system_boot("second-boot");check(p.snapshot()["scheduleOutcome"]["outcome"]=="failed","Blocked boot intent must leave usable host and explicit failure");
       p.system_boot("second-boot");
       p.command("playback.stop",ff::Json::object());p.tick(2,4000);check(!p.desired(),"Stop cancels timed progression");
+    }
+    {
+      ff::Store store((directory/"waiting.sqlite").string());ff::Playback p(store);p.tick(1,1000);
+      p.command("policy.set",{{"version",1},{"showMatureContent",false},{"strictPersonal",false},{"blockUnratedCurated",false}});
+      auto planned=playlist();planned["items"][1]["contentRating"]="mature";
+      planned["items"][0]["source"]="https://example.org/morning";
+      p.command("playback.replace",{{"playlist",playlist()}});
+      p.command("playback.replace",{{"playlist",planned},{"activationTimes",{2000,3000}}});
+      p.tick(2,2000);
+      auto current=p.desired()->id;p.committed(current);p.presented(current);
+      p.command("schedule.set",{{"playlist",playlist("mature")},{"atMs",2500}});
+      p.tick(2,2500);
+      check(p.snapshot()["scheduleOutcome"]["outcome"]=="failed"&&p.snapshot()["cohortWaiting"]==false,
+            "A refused one-shot cast must not make an active timed cast wait");
+      p.tick(2,3000);
+      check(p.snapshot()["cohortWaiting"]==false,"A refused last activation waits for nothing");
+      p.command("playback.replace",{{"playlist",planned},{"activationTimes",{3500,3200}}});
+      p.tick(2,3200);
+      check(p.snapshot()["cohortWaiting"]==true,"A refused activation with a later one left still waits");
+      auto retimed=playlist();retimed["items"][0]=planned["items"][0];retimed["items"][0]["duration"]=5;
+      p.command("playback.replace",{{"playlist",retimed},{"activationTimes",{4000,5000}}});
+      p.tick(2,4000);
+      check(p.snapshot()["cohortWaiting"]==true,"A new work from the source on screen still waits while it loads");
+      p.tick(2,5000);
+      check(p.snapshot()["cohortWaiting"]==true,"A last activation still loading must report that it waits");
+      for(int64_t now=10000;now<=40000;now+=10000){p.failed(p.desired()->id,"dead");p.tick(now,5000);}
+      check(p.snapshot()["recovery"]["exhausted"]==true&&p.snapshot()["cohortWaiting"]==false,
+            "A last activation that failed every attempt waits for nothing");
+    }
+    {
+      ff::Store store((directory/"refused-blank.sqlite").string());ff::Playback p(store);p.tick(1,1000);
+      p.command("policy.set",{{"version",1},{"showMatureContent",false},{"strictPersonal",false},{"blockUnratedCurated",false}});
+      auto planned=playlist();planned["items"][1]["contentRating"]="mature";
+      p.command("playback.replace",{{"playlist",planned},{"activationTimes",{2000,3000}}});
+      check(p.snapshot()["cohortWaiting"]==true,"A timed cast with nothing due waits on a blank screen too");
+      // The clock jumps past the first slot, so only the blocked one is due.
+      p.tick(2,3000);
+      check(!p.snapshot()["waitingSource"].is_null()&&p.snapshot()["cohortWaiting"]==false,
+            "A refused cast on a blank screen keeps its source but waits for nothing");
     }
     std::filesystem::remove_all(directory);std::cout<<"Scheduling, durable failure and pause recovery checks passed\n";
   }catch(const std::exception& error){std::filesystem::remove_all(directory);std::cerr<<error.what()<<'\n';return 1;}

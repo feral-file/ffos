@@ -12,7 +12,10 @@ const (
 	SLEEP_SCHEDULE_FILE      = "/home/feralfile/.state/sleep-schedule.json"
 	DISPLAY_AT_PLAYLIST_FILE = "/home/feralfile/.state/display-at-playlist.json"
 	CONTENT_POLICY_FILE      = "/home/feralfile/.state/content-policy.json"
-	SERIES_PLAYBACK_FILE     = "/home/feralfile/.state/series-playback.json"
+	// DEFAULT_PLAYLIST_FILE records the default playlist URL this FF1 is on
+	// (default_follower.go).
+	DEFAULT_PLAYLIST_FILE = "/home/feralfile/.state/default-playlist"
+	SERIES_PLAYBACK_FILE  = "/home/feralfile/.state/series-playback.json"
 	// SIGNATURE_BASELINE_FILE records what the player held when signature
 	// verification was first enforced (commandrouter.SignatureBaseline).
 	SIGNATURE_BASELINE_FILE = "/home/feralfile/.state/signature-baseline.json"

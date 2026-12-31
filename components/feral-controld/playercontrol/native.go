@@ -44,6 +44,24 @@ type Native struct {
 
 type fenceKey struct{}
 
+type onlyIfPlaylistURLKey struct{}
+
+// WithOnlyIfPlaylistURL makes a replacing cast sent under ctx apply only while
+// the player is still on url with no cast pending. It travels on the context so
+// that no controller can ask for it.
+func WithOnlyIfPlaylistURL(ctx context.Context, url string) context.Context {
+	return context.WithValue(ctx, onlyIfPlaylistURLKey{}, url)
+}
+
+type afterReplaceKey struct{}
+
+// WithAfterReplace runs after once the host takes a replacing cast sent under
+// ctx. The router calls Send under its player-push lock, so no other cast lands
+// before after returns.
+func WithAfterReplace(ctx context.Context, after func()) context.Context {
+	return context.WithValue(ctx, afterReplaceKey{}, after)
+}
+
 func WithFence(ctx context.Context, fence *playerlink.Preconditions) context.Context {
 	return context.WithValue(ctx, fenceKey{}, fence)
 }
@@ -148,6 +166,12 @@ func (h *Native) Send(ctx context.Context, command commands.Command) (interface{
 	if only, _ := params["onlyIfNoPlaylist"].(bool); only && method == "playback.replace" && state.HoldsPlayback() {
 		return controlFailure("playlist_present", "A playlist is already selected; fallback playback skipped")
 	}
+	// The default follower's switch is for a device still on the old default,
+	// and is asked here for the same reason as above.
+	if from, ok := ctx.Value(onlyIfPlaylistURLKey{}).(string); ok && method == "playback.replace" &&
+		(!state.PlaysPlaylistURL(from) || state.HasPendingCast()) {
+		return controlFailure("playlist_changed", "Playback changed; playlist switch skipped")
+	}
 	if command.Type == commands.CMD_DISPLAY_PLAYLIST {
 		h.Broken.Sync(ctx, state)
 	}
@@ -176,6 +200,9 @@ func (h *Native) Send(ctx context.Context, command commands.Command) (interface{
 	}
 	if receipt.Outcome != "accepted" && receipt.Outcome != "applied" {
 		return controlFailure("outcome_unknown", "Native player returned an invalid receipt")
+	}
+	if after, ok := ctx.Value(afterReplaceKey{}).(func()); ok && method == "playback.replace" {
+		after()
 	}
 	if command.Type == commands.CMD_SET_CONTENT_POLICY {
 		return map[string]any{"message": map[string]any{"ok": true, "active": true, "contentPolicy": command.Arguments["contentPolicy"]}}, nil

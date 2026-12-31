@@ -80,13 +80,16 @@ type Snapshot struct {
 	PresentedPlaylist    json.RawMessage `json:"presentedPlaylist"`
 	PresentedPlaylistRef *PlaylistRef    `json:"presentedPlaylistRef,omitempty"`
 	PresentedPlaylistURL string          `json:"presentedPlaylistUrl"`
-	Context              string          `json:"context"`
-	Stopped              bool            `json:"stopped"`
-	Sleeping             bool            `json:"sleeping"`
-	Paused               bool            `json:"paused"`
-	MediaPaused          bool            `json:"mediaPaused"`
-	Loop                 string          `json:"loop"`
-	Shuffle              bool            `json:"shuffle"`
+	// CohortWaiting reports that the screen shows none of the held timed
+	// cast's current works and one can still get there.
+	CohortWaiting bool   `json:"cohortWaiting,omitempty"`
+	Context       string `json:"context"`
+	Stopped       bool   `json:"stopped"`
+	Sleeping      bool   `json:"sleeping"`
+	Paused        bool   `json:"paused"`
+	MediaPaused   bool   `json:"mediaPaused"`
+	Loop          string `json:"loop"`
+	Shuffle       bool   `json:"shuffle"`
 	// Order lists the current playlist's document indices in play order. It
 	// differs from document order only while shuffled.
 	Order []int `json:"order,omitempty"`
@@ -132,6 +135,27 @@ func (s Snapshot) HoldsPlayback() bool {
 		return false
 	}
 	return s.PlaylistRef != nil && s.PlaylistRef.ItemCount > 0
+}
+
+// PlaysPlaylistURL reports whether what the player is on was cast from url.
+// With nothing on screen the player names its timed cast as waiting: that one
+// counts only once nothing of it is still to come.
+func (s Snapshot) PlaysPlaylistURL(url string) bool {
+	if s.WaitingSource != nil {
+		return !s.CohortWaiting && s.WaitingSource.PlaylistURL == url
+	}
+	return !s.Stopped && s.PlaylistRef != nil && s.PlaylistRef.ItemCount > 0 && s.PlaylistURL == url
+}
+
+// HasPendingCast reports a cast still to take the screen, which a replace would
+// cancel: a scheduled one, or a timed one still waiting. CohortWaiting alone
+// says whether a timed cast waits, whatever its source: the player keeps naming
+// one that failed for good in WaitingSource.
+func (s Snapshot) HasPendingCast() bool {
+	if len(s.Schedule) > 0 && string(s.Schedule) != "null" {
+		return true
+	}
+	return s.CohortWaiting
 }
 
 // ArtworkPermissions is the part of the player's global grants that controld

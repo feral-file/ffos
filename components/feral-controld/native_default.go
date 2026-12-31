@@ -91,7 +91,9 @@ func readDisplayConfig(ctx context.Context, client *http.Client, configURL strin
 	return raw, nil
 }
 
-func wireNativeDefault(player *playercontrol.Native, router commandrouter.Handler, playlistURL func(context.Context) string) {
+// Every default push the player takes is recorded, for the follower
+// (default_follower.go) to know what this device's default is.
+func wireNativeDefault(player *playercontrol.Native, router commandrouter.Handler, playlistURL func(context.Context) string, record *defaultRecord, logger *zap.Logger) {
 	player.Default = func(ctx context.Context, only bool) (interface{}, error) {
 		if only {
 			snapshot, err := player.Player.Snapshot(ctx)
@@ -102,7 +104,8 @@ func wireNativeDefault(player *playercontrol.Native, router commandrouter.Handle
 				return map[string]any{"message": map[string]any{"ok": true, "outcome": "applied"}}, nil
 			}
 		}
-		return router.Process(ctx, commands.Command{Type: commands.CMD_DISPLAY_PLAYLIST, Arguments: map[string]any{"playlistUrl": playlistURL(ctx), "contentContext": "curated", "onlyIfNoPlaylist": only}})
+		url := playlistURL(ctx)
+		return router.Process(record.recording(ctx, player.Player, url, logger), commands.Command{Type: commands.CMD_DISPLAY_PLAYLIST, Arguments: map[string]any{"playlistUrl": url, "contentContext": "curated", "onlyIfNoPlaylist": only}})
 	}
 }
 

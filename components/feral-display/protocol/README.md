@@ -90,6 +90,14 @@ artwork output or a working physical panel.
 including while another playlist loads. Never attach the current generation's
 verification verdict to an outgoing occurrence from an earlier generation.
 
+`cohortWaiting` is present while the host holds a timed cast. A timed cast with
+nothing due yet leaves `playlist`/`playlistUrl` on the work still showing, so
+this field is the only sign of it, and a replacing cast would cancel it. It is
+true while the screen shows none of the timed cast's current works and one can
+still get there (a later activation is left, or a current work is selected and
+has load attempts left). A refused or failed last activation is not waiting,
+even while `waitingSource` still names the cast.
+
 An accepted playback/seek response identifies its occurrence. Follow snapshots
 for presentation or failure of that occurrence. `outcome: applied` means the
 host applied the command's state operation, not that a physical display
