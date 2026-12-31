@@ -132,7 +132,7 @@ snapshot=obj({'instance':identifier,'generation':uint,'revision':uint,'host':enu
     'renderer':enum('absent','loading','committed','presented','failed'),
     'selected':nullable(ref('occurrence')),'presented':nullable(ref('occurrence')),
     'composition':nullable(obj({'occurrence':identifier,'revision':uint,'displayRevision':uint,'display':ref('display')},('occurrence','revision','displayRevision','display'))),
-    'playlist':nullable(ref('playlist')),'playlistUrl':{'type':'string'},'presentedPlaylist':nullable(ref('playlist')),'presentedPlaylistUrl':{'type':'string'},'cohortPlaylistUrl':{'type':'string'},'cohortWaiting':boolean,
+    'playlist':nullable(ref('playlist')),'playlistUrl':{'type':'string'},'presentedPlaylist':nullable(ref('playlist')),'presentedPlaylistUrl':{'type':'string'},'cohortWaiting':boolean,
     'playlistRef':nullable(ref('playlistRef')),'presentedPlaylistRef':nullable(ref('playlistRef')),
     'stopped':boolean,'sleeping':boolean,'paused':boolean,'mediaPaused':boolean,'loop':enum('none','playlist','one'),'shuffle':boolean,'order':{'type':'array','maxItems':max_items,'items':{'type':'integer','minimum':0}},'playOutcomes':{'type':'array','maxItems':32,'items':obj({'seq':{'type':'integer','minimum':1},'atMs':{'type':'integer'},'source':text(4096),'ok':{'type':'boolean'},'mediaType':{'enum':['image','video']},'stage':{'enum':['detect','decode','other']},'code':text(8)},('seq','atMs','source','ok'))},'skippedIndices':{'type':'array','maxItems':max_items,'items':{'type':'integer','minimum':0}},
     'artworkPermissions':ref('artworkPermissions'),'online':boolean,'context':context,'settings':ref('settings'),'overlay':nullable({'type':'object'}),'media':nullable({'type':'object'}),

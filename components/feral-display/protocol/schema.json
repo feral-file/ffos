@@ -1850,9 +1850,6 @@
         "presentedPlaylistUrl": {
           "type": "string"
         },
-        "cohortPlaylistUrl": {
-          "type": "string"
-        },
         "cohortWaiting": {
           "type": "boolean"
         },

@@ -1551,8 +1551,7 @@ Json Playback::snapshot(bool references) const {
   // accepted over a playing one shows up here alone.
   if (state_.contains("cohortPlan") && !state_["cohortPlan"].is_null()) {
     const auto& plan = state_["cohortPlan"];
-    snapshot["cohortPlaylistUrl"] = plan.value("playlistUrl", "");
-    // Its URL can be the one on screen, so the URL alone cannot tell a cast
+    // Its URL can be the one on screen, so a URL cannot tell a cast
     // still to come from the one playing. It waits while the screen shows none
     // of its current works and one can still get there: a later activation is
     // left, or a current work is selected and has attempts left. A refused or

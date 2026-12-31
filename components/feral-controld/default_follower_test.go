@@ -33,6 +33,8 @@ type followRouter struct {
 	ctx      context.Context
 	refuse   error
 	notOK    bool
+	// onCast is what the host does with a cast it accepts.
+	onCast func()
 }
 
 func (r *followRouter) Process(ctx context.Context, c commands.Command) (any, error) {
@@ -40,6 +42,9 @@ func (r *followRouter) Process(ctx context.Context, c commands.Command) (any, er
 	r.commands = append(r.commands, c)
 	if r.refuse != nil {
 		return nil, r.refuse
+	}
+	if !r.notOK && r.onCast != nil {
+		r.onCast()
 	}
 	return map[string]any{"message": map[string]any{"ok": !r.notOK}}, nil
 }
@@ -64,14 +69,15 @@ func newFollower(t *testing.T, player *followPlayer, router *followRouter, point
 func recorded(t *testing.T, f *defaultFollower) string {
 	t.Helper()
 	// A second record over the same file is what a restarted daemon reads.
-	url, _, err := (&defaultRecord{path: f.record.path}).load()
+	url, _, _, err := (&defaultRecord{path: f.record.path}).load()
 	require.NoError(t, err)
 	return url
 }
 
 func TestFollowSwitchesADeviceOnTheOldDefault(t *testing.T) {
-	router := &followRouter{}
-	f := newFollower(t, &followPlayer{state: playing(oldDefault)}, router, newDefault)
+	player := &followPlayer{state: playing(oldDefault)}
+	router := &followRouter{onCast: func() { player.state = playing(newDefault) }}
+	f := newFollower(t, player, router, newDefault)
 
 	require.NoError(t, f.follow(context.Background()))
 
@@ -108,7 +114,8 @@ func TestFollowLeavesWhatElseIsPlaying(t *testing.T) {
 			f := newFollower(t, &followPlayer{state: state}, router, newDefault)
 			require.NoError(t, f.follow(context.Background()))
 			require.Empty(t, router.commands)
-			require.Equal(t, newDefault, recorded(t, f))
+			// Never seen on the wall: coming back to the old one still moves.
+			require.Equal(t, oldDefault, recorded(t, f))
 		})
 	}
 }
@@ -119,26 +126,11 @@ func TestFollowWaitsForAPendingCast(t *testing.T) {
 	scheduled := playing(oldDefault)
 	scheduled.Schedule = json.RawMessage(`{"atMs":1}`)
 	timed := playing(oldDefault)
-	other := "https://feed.example/later"
-	timed.CohortPlaylistURL = &other
 	timed.CohortWaiting = true
-	old := oldDefault
-	// The old default itself is still to come, with nothing or something else
-	// on screen meanwhile.
-	waiting := playerlink.Snapshot{CohortPlaylistURL: &old, CohortWaiting: true, WaitingSource: &playerlink.WaitingSource{PlaylistURL: oldDefault}}
-	queuedUnder := playing("https://feed.example/mine")
-	queuedUnder.CohortPlaylistURL = &old
-	queuedUnder.CohortWaiting = true
-	scheduledUnder := playing("https://feed.example/mine")
-	scheduledUnder.Schedule = json.RawMessage(`{"atMs":1,"playlistUrl":"` + oldDefault + `"}`)
-	// A new timed cast of the URL on screen, none of it due yet.
-	queuedOverItself := playing(oldDefault)
-	queuedOverItself.CohortPlaylistURL = &old
-	queuedOverItself.CohortWaiting = true
+	// Nothing on screen yet: the old default is the waiting source.
+	waiting := playerlink.Snapshot{CohortWaiting: true, WaitingSource: &playerlink.WaitingSource{PlaylistURL: oldDefault}}
 	for name, state := range map[string]playerlink.Snapshot{
 		"scheduled": scheduled, "timed": timed, "waiting for its first item": waiting,
-		"timed cast of the old default still to come": queuedOverItself,
-		"old default queued under another":            queuedUnder, "old default scheduled": scheduledUnder,
 	} {
 		t.Run(name, func(t *testing.T) {
 			router := &followRouter{}
@@ -150,49 +142,76 @@ func TestFollowWaitsForAPendingCast(t *testing.T) {
 	}
 }
 
-// The default playlist may itself be timed; its own plan holds nothing back.
-func TestFollowSwitchesATimedDefault(t *testing.T) {
-	state := playing(oldDefault)
-	own := oldDefault
-	state.CohortPlaylistURL = &own
-	router := &followRouter{}
-	f := newFollower(t, &followPlayer{state: state}, router, newDefault)
+// The old default still to come under another playlist is recognized once it
+// takes the screen.
+func TestFollowSwitchesAQueuedOldDefaultOnceItShows(t *testing.T) {
+	queued := playing("https://feed.example/mine")
+	queued.CohortWaiting = true
+	player := &followPlayer{state: queued}
+	router := &followRouter{onCast: func() { player.state = playing(newDefault) }}
+	f := newFollower(t, player, router, newDefault)
+	require.NoError(t, f.follow(context.Background()))
+	require.Empty(t, router.commands)
+
+	player.state = playing(oldDefault)
 	require.NoError(t, f.follow(context.Background()))
 	require.Len(t, router.commands, 1)
+	require.Equal(t, newDefault, recorded(t, f))
+}
+
+// A timed new default is accepted while the old one stays up. The record waits
+// for it to show, so one refused at its time is sent again.
+func TestFollowRecordsADeferredDefaultOnlyOnceItShows(t *testing.T) {
+	player := &followPlayer{state: playing(oldDefault)}
+	router := &followRouter{}
+	router.onCast = func() { player.state.CohortWaiting = true }
+	f := newFollower(t, player, router, newDefault)
+
+	require.NoError(t, f.follow(context.Background()))
+	require.Equal(t, oldDefault, recorded(t, f))
+	require.NoError(t, f.follow(context.Background()))
+	require.Len(t, router.commands, 1, "still to come: not sent again")
+
+	player.state.CohortWaiting = false // refused at its last activation
+	require.NoError(t, f.follow(context.Background()))
+	require.Len(t, router.commands, 2)
+
+	player.state = playing(newDefault)
+	require.NoError(t, f.follow(context.Background()))
+	require.Len(t, router.commands, 2)
+	require.Equal(t, newDefault, recorded(t, f))
+}
+
+// On a screen that never showed anything the player names the timed cast it
+// still waits for. That one has not reached the wall either.
+func TestFollowDoesNotRecordAWaitingDefaultOnABlankScreen(t *testing.T) {
+	state := playerlink.Snapshot{CohortWaiting: true, WaitingSource: &playerlink.WaitingSource{PlaylistURL: newDefault}}
+	f := newFollower(t, &followPlayer{state: state}, &followRouter{}, newDefault)
+	require.NoError(t, f.follow(context.Background()))
+	require.Equal(t, oldDefault, recorded(t, f))
+}
+
+// A default push that lands while a pass is deciding wins over that pass.
+func TestFollowDoesNotOverwriteANewerDefaultPush(t *testing.T) {
+	player := &followPlayer{state: playing(oldDefault)}
+	router := &followRouter{}
+	f := newFollower(t, player, router, newDefault)
+	router.onCast = func() {
+		player.state = playing(newDefault)
+		require.NoError(t, f.record.save("https://feed.example/pushed"))
+	}
+	require.NoError(t, f.follow(context.Background()))
+	require.Equal(t, "https://feed.example/pushed", recorded(t, f))
 }
 
 // A timed default refused with nothing on screen is still named as the waiting
 // source, but nothing of it can arrive any more.
 func TestFollowSwitchesAFailedTimedDefault(t *testing.T) {
-	old := oldDefault
-	state := playerlink.Snapshot{CohortPlaylistURL: &old, WaitingSource: &playerlink.WaitingSource{PlaylistURL: oldDefault}}
+	state := playerlink.Snapshot{WaitingSource: &playerlink.WaitingSource{PlaylistURL: oldDefault}}
 	router := &followRouter{}
 	f := newFollower(t, &followPlayer{state: state}, router, newDefault)
 	require.NoError(t, f.follow(context.Background()))
 	require.Len(t, router.commands, 1)
-}
-
-// A timed cast that failed for good is still named by the player. It holds back
-// neither the switch nor the record, whichever playlist it came from.
-func TestFollowIgnoresATimedCastThatCanNoLongerArrive(t *testing.T) {
-	for name, tc := range map[string]struct {
-		screen, cohort string
-		switched       int
-	}{
-		"of another source over the default": {oldDefault, "https://feed.example/later", 1},
-		"of the default under another":       {"https://feed.example/mine", oldDefault, 0},
-	} {
-		t.Run(name, func(t *testing.T) {
-			state := playing(tc.screen)
-			cohort := tc.cohort
-			state.CohortPlaylistURL = &cohort
-			router := &followRouter{}
-			f := newFollower(t, &followPlayer{state: state}, router, newDefault)
-			require.NoError(t, f.follow(context.Background()))
-			require.Len(t, router.commands, tc.switched)
-			require.Equal(t, newDefault, recorded(t, f))
-		})
-	}
 }
 
 func TestFollowRetriesAFailedSwitch(t *testing.T) {
@@ -223,26 +242,35 @@ func TestFollowIgnoresAnUnreadablePointerAndAnAbsentPlayer(t *testing.T) {
 }
 
 func TestFollowWithoutARecordStartsFromTheBuiltInDefault(t *testing.T) {
-	router := &followRouter{}
-	f := newFollower(t, &followPlayer{state: playing(nativeDefaultPlaylistURL)}, router, newDefault)
+	player := &followPlayer{state: playing(nativeDefaultPlaylistURL)}
+	router := &followRouter{onCast: func() { player.state = playing(newDefault) }}
+	f := newFollower(t, player, router, newDefault)
 	f.record = &defaultRecord{path: filepath.Join(t.TempDir(), "default-playlist")}
 	require.NoError(t, f.follow(context.Background()))
 	require.Len(t, router.commands, 1)
 	require.Equal(t, newDefault, recorded(t, f))
 }
 
-func TestOnlyAPushThePlayerTookIsRecorded(t *testing.T) {
+func TestOnlyAPushThatReachedTheWallIsRecorded(t *testing.T) {
+	// A timed default over another work: taken, not yet on screen.
+	deferred := playing("https://feed.example/mine")
+	deferred.CohortWaiting = true
+	blank := playerlink.Snapshot{CohortWaiting: true, WaitingSource: &playerlink.WaitingSource{PlaylistURL: oldDefault}}
 	for name, tc := range map[string]struct {
 		router *followRouter
+		player *followPlayer
 		want   []string
 	}{
-		"taken":   {&followRouter{}, []string{oldDefault}},
-		"refused": {&followRouter{notOK: true}, nil},
-		"failed":  {&followRouter{refuse: errors.New("x")}, nil},
+		"on screen":         {&followRouter{}, &followPlayer{state: playing(oldDefault)}, []string{oldDefault}},
+		"player unreadable": {&followRouter{}, &followPlayer{err: errors.New("no socket")}, []string{oldDefault}},
+		"waiting on blank":  {&followRouter{}, &followPlayer{state: blank}, nil},
+		"held for later":    {&followRouter{}, &followPlayer{state: deferred}, nil},
+		"refused":           {&followRouter{notOK: true}, &followPlayer{state: playing(oldDefault)}, nil},
+		"failed":            {&followRouter{refuse: errors.New("x")}, &followPlayer{state: playing(oldDefault)}, nil},
 	} {
 		t.Run(name, func(t *testing.T) {
 			var pushed []string
-			player := &playercontrol.Native{Player: &followPlayer{}}
+			player := &playercontrol.Native{Player: tc.player}
 			wireNativeDefault(player, tc.router, func(context.Context) string { return oldDefault }, func(url string) { pushed = append(pushed, url) })
 			_, _ = player.Default(context.Background(), false)
 			require.Equal(t, tc.want, pushed)

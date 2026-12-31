@@ -365,12 +365,12 @@ int main(){
     {
       ff::Store store(path);ff::Playback p(store);p.tick(1,1000);
       p.command("playback.replace",{{"playlist",playlist()}});auto old=p.desired()->id;
-      check(!p.snapshot().contains("cohortPlaylistUrl"),"Untimed cast reports no timed source");
+      check(!p.snapshot().contains("cohortWaiting"),"Untimed cast reports no timed source");
       p.command("schedule.set",{{"playlist",playlist()},{"atMs",1500}});
       auto planned=playlist();planned["items"][0]["source"]="https://example.org/morning";planned["items"][1]["source"]="https://example.org/evening";
       p.command("playback.replace",{{"playlist",planned},{"activationTimes",{2000,3000}},{"boot",true}});
       check(p.desired()->id==old,"Future-only cohort must retain current artwork");
-      check(p.snapshot()["waitingSource"].is_null()&&p.snapshot()["cohortPlaylistUrl"]=="",
+      check(p.snapshot()["waitingSource"].is_null()&&p.snapshot().contains("cohortWaiting"),
             "A pending timed cast over a playing one must be visible to controld");
       check(p.snapshot()["cohortWaiting"]==true,"A timed cast with nothing due must report that it waits");
       check(p.state()["schedule"].is_null(),"Deferred cast must cancel the superseded one-shot schedule");

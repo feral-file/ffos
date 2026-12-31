@@ -80,11 +80,8 @@ type Snapshot struct {
 	PresentedPlaylist    json.RawMessage `json:"presentedPlaylist"`
 	PresentedPlaylistRef *PlaylistRef    `json:"presentedPlaylistRef,omitempty"`
 	PresentedPlaylistURL string          `json:"presentedPlaylistUrl"`
-	// CohortPlaylistURL is the playlist URL of the timed cast the player
-	// holds, started or not; "" for an inline one, nil when there is none.
-	CohortPlaylistURL *string `json:"cohortPlaylistUrl,omitempty"`
-	// CohortWaiting reports that the screen shows none of that cast's current
-	// works and one can still get there.
+	// CohortWaiting reports that the screen shows none of the held timed
+	// cast's current works and one can still get there.
 	CohortWaiting bool   `json:"cohortWaiting,omitempty"`
 	Context       string `json:"context"`
 	Stopped       bool   `json:"stopped"`
@@ -141,9 +138,11 @@ func (s Snapshot) HoldsPlayback() bool {
 }
 
 // PlaysPlaylistURL reports whether what the player is on was cast from url.
+// With nothing on screen the player names its timed cast as waiting: that one
+// counts only once nothing of it is still to come.
 func (s Snapshot) PlaysPlaylistURL(url string) bool {
 	if s.WaitingSource != nil {
-		return s.WaitingSource.PlaylistURL == url
+		return !s.CohortWaiting && s.WaitingSource.PlaylistURL == url
 	}
 	return !s.Stopped && s.PlaylistRef != nil && s.PlaylistRef.ItemCount > 0 && s.PlaylistURL == url
 }
@@ -151,23 +150,12 @@ func (s Snapshot) PlaysPlaylistURL(url string) bool {
 // HasPendingCast reports a cast still to take the screen, which a replace would
 // cancel: a scheduled one, or a timed one still waiting. CohortWaiting alone
 // says whether a timed cast waits, whatever its source: the player keeps naming
-// one that failed for good, in CohortPlaylistURL and WaitingSource alike.
+// one that failed for good in WaitingSource.
 func (s Snapshot) HasPendingCast() bool {
 	if len(s.Schedule) > 0 && string(s.Schedule) != "null" {
 		return true
 	}
 	return s.CohortWaiting
-}
-
-// HoldsCastOf reports whether url is on screen or still to come.
-func (s Snapshot) HoldsCastOf(url string) bool {
-	if s.PlaysPlaylistURL(url) || (s.CohortWaiting && s.CohortPlaylistURL != nil && *s.CohortPlaylistURL == url) {
-		return true
-	}
-	var scheduled struct {
-		PlaylistURL string `json:"playlistUrl"`
-	}
-	return json.Unmarshal(s.Schedule, &scheduled) == nil && scheduled.PlaylistURL == url
 }
 
 // ArtworkPermissions is the part of the player's global grants that controld

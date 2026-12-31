@@ -92,8 +92,9 @@ func readDisplayConfig(ctx context.Context, client *http.Client, configURL strin
 	return raw, nil
 }
 
-// pushed is told the URL of every default the player took, for the follower
-// (default_follower.go) to know what this device's default is.
+// pushed is told the URL of every default push that reached the wall, for the
+// follower (default_follower.go) to know what this device's default is. One the
+// player only holds for later is left to the follower to see arrive.
 func wireNativeDefault(player *playercontrol.Native, router commandrouter.Handler, playlistURL func(context.Context) string, pushed func(string)) {
 	player.Default = func(ctx context.Context, only bool) (interface{}, error) {
 		if only {
@@ -108,7 +109,10 @@ func wireNativeDefault(player *playercontrol.Native, router commandrouter.Handle
 		url := playlistURL(ctx)
 		result, err := router.Process(ctx, commands.Command{Type: commands.CMD_DISPLAY_PLAYLIST, Arguments: map[string]any{"playlistUrl": url, "contentContext": "curated", "onlyIfNoPlaylist": only}})
 		if err == nil && playerresponse.OK(result) {
-			pushed(url)
+			// An unreadable player leaves the push's own answer to stand.
+			if state, stateErr := player.Player.Snapshot(ctx); stateErr != nil || state.PlaysPlaylistURL(url) {
+				pushed(url)
+			}
 		}
 		return result, err
 	}

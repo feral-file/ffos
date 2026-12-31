@@ -31,36 +31,55 @@ var (
 var errDefaultFollowPlayerNotReady = errors.New("player not ready")
 
 // defaultRecord is the default playlist URL this FF1 last recorded: the last
-// default it put on the wall, or the last pointer it saw while playing
-// something else. It is what tells "playing the default" after display.json
+// default seen on the wall. It is what tells "playing the default" after display.json
 // has moved on, so it survives restarts, reboots and OTA updates.
 type defaultRecord struct {
 	path string
 	mu   sync.Mutex
+	// pushes counts the default pushes recorded since start, so the follower
+	// cannot overwrite one with what it decided before it.
+	pushes uint64
 }
 
 // load returns the recorded URL. A device that never recorded one is taken to
 // be on the built-in default, which is what it played unless display.json had
 // already moved.
-func (r *defaultRecord) load() (url string, found bool, err error) {
+func (r *defaultRecord) load() (url string, found bool, pushes uint64, err error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	raw, err := os.ReadFile(r.path)
 	if errors.Is(err, fs.ErrNotExist) {
-		return nativeDefaultPlaylistURL, false, nil
+		return nativeDefaultPlaylistURL, false, r.pushes, nil
 	}
 	if err != nil {
-		return "", false, err
+		return "", false, 0, err
 	}
 	if url = strings.TrimSpace(string(raw)); url == "" {
-		return nativeDefaultPlaylistURL, false, nil
+		return nativeDefaultPlaylistURL, false, r.pushes, nil
 	}
-	return url, true, nil
+	return url, true, r.pushes, nil
 }
 
+// save records a default push.
 func (r *defaultRecord) save(url string) error {
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	r.pushes++
+	return r.write(url)
+}
+
+// advance records what the follower found on the wall, unless a default push
+// was recorded since the load that returned pushes.
+func (r *defaultRecord) advance(pushes uint64, url string) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.pushes != pushes {
+		return nil
+	}
+	return r.write(url)
+}
+
+func (r *defaultRecord) write(url string) error {
 	if err := os.MkdirAll(filepath.Dir(r.path), 0750); err != nil {
 		return err
 	}
@@ -115,8 +134,9 @@ func (f *defaultFollower) run(ctx context.Context) {
 	}
 }
 
-// follow is one pass. The record moves only once the device is where the new
-// pointer says, or is playing something else, so a failed switch is retried.
+// follow is one pass. The record moves only once the wall shows the new
+// pointer. A cast the player merely accepted may never get there (a timed one
+// can be refused later), so until it does the old URL stays and is retried.
 func (f *defaultFollower) follow(ctx context.Context) error {
 	if _, err := f.player.Snapshot(ctx); err != nil {
 		return errDefaultFollowPlayerNotReady
@@ -125,7 +145,7 @@ func (f *defaultFollower) follow(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	previous, found, err := f.record.load()
+	previous, found, pushes, err := f.record.load()
 	if err != nil {
 		return err
 	}
@@ -133,15 +153,14 @@ func (f *defaultFollower) follow(ctx context.Context) error {
 		if found {
 			return nil
 		}
-		return f.record.save(next)
+		return f.record.advance(pushes, next)
 	}
 	// Read after the fetch above: playback may have changed during it.
 	state, err := f.player.Snapshot(ctx)
 	if err != nil {
 		return errDefaultFollowPlayerNotReady
 	}
-	switch {
-	case state.PlaysPlaylistURL(previous) && !state.HasPendingCast():
+	if state.PlaysPlaylistURL(previous) && !state.HasPendingCast() {
 		// The same pipeline as any cast. The host is asked again, after the
 		// playlist has been fetched, that nothing else was selected meanwhile.
 		castCtx := playercontrol.WithOnlyIfPlaylistURL(commandrouter.WithoutRejectionNotice(ctx), previous)
@@ -158,11 +177,13 @@ func (f *defaultFollower) follow(ctx context.Context) error {
 		if !playerresponse.OK(result) {
 			return errors.New("the player did not take the new default playlist")
 		}
-		f.logger.Info("Default playlist moved; now playing the new one", zap.String("url", next))
-	case state.HoldsCastOf(previous):
-		// The old default is still to come, or a replace would cancel a cast
-		// that is. Keep the record and look again once it has taken the screen.
+		if state, err = f.player.Snapshot(ctx); err != nil {
+			return errDefaultFollowPlayerNotReady
+		}
+	}
+	if !state.PlaysPlaylistURL(next) {
 		return nil
 	}
-	return f.record.save(next)
+	f.logger.Info("Default playlist moved; now playing the new one", zap.String("url", next))
+	return f.record.advance(pushes, next)
 }
