@@ -650,10 +650,10 @@ opens the owner's app:
   version 1.
 - The reference is `control.ControllerLink` / `ParseControllerLink`; the
   `controller-link.json` vectors (§12) pin both directions.
-- Percent-encoding makes the link longer than the payload (~480 bytes for a
+- Percent-encoding makes the link longer than the payload (~505 bytes for a
   64-character ASCII label with `d`, about 9 bytes per CJK character), so
   the link QR uses error correction level **M**: QR version 20 or below for
-  every ASCII label and up to about 28 CJK characters. A longer non-ASCII
+  every ASCII label and up to about 25 CJK characters. A longer non-ASCII
   label gives a denser QR. A phone screen is a clean surface, so level M's
   margin is enough there.
 
@@ -759,8 +759,8 @@ the app link around it) and `na`, `nc` are the `b64u` strings.
   different `na` is ignored, and the code never changes for this QR: its
   sender already knows `nc`. So a QR is good for one scan. An app that gets
   no reveal (it scanned the QR a second time, or someone else answered it
-  first) says to show a new code, and the controller makes one with new
-  keys, `ps`, `nc` and `channelId`.
+  first) says to show a new code, and the controller makes one with a
+  new minter key, `ps`, `nc` and `channelId`; its `sig`/`enc` keys may stay.
 
 Why both nonces, and why `cc`. A hash of the QR alone could be matched
 before anything is shown: about 20 bits fall to generating keys until the
