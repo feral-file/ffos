@@ -145,13 +145,25 @@ func (s Snapshot) PlaysPlaylistURL(url string) bool {
 	return !s.Stopped && s.PlaylistRef != nil && s.PlaylistRef.ItemCount > 0 && s.PlaylistURL == url
 }
 
-// HasPendingCast reports a scheduled cast, or a timed cast of another source
-// than url that has not taken the screen: replacing url would cancel either.
+// HasPendingCast reports a cast that has not taken the screen and that
+// replacing url would cancel: a scheduled one, a timed one with nothing on
+// screen yet, or a timed one of another source.
 func (s Snapshot) HasPendingCast(url string) bool {
 	if len(s.Schedule) > 0 && string(s.Schedule) != "null" {
 		return true
 	}
-	return s.CohortPlaylistURL != nil && *s.CohortPlaylistURL != url
+	return s.WaitingSource != nil || (s.CohortPlaylistURL != nil && *s.CohortPlaylistURL != url)
+}
+
+// HoldsCastOf reports whether url is on screen or still to come.
+func (s Snapshot) HoldsCastOf(url string) bool {
+	if s.PlaysPlaylistURL(url) || (s.CohortPlaylistURL != nil && *s.CohortPlaylistURL == url) {
+		return true
+	}
+	var scheduled struct {
+		PlaylistURL string `json:"playlistUrl"`
+	}
+	return json.Unmarshal(s.Schedule, &scheduled) == nil && scheduled.PlaylistURL == url
 }
 
 // ArtworkPermissions is the part of the player's global grants that controld

@@ -44,6 +44,15 @@ type Native struct {
 
 type fenceKey struct{}
 
+type onlyIfPlaylistURLKey struct{}
+
+// WithOnlyIfPlaylistURL makes a replacing cast sent under ctx apply only while
+// the player is still on url with no cast pending. It travels on the context so
+// that no controller can ask for it.
+func WithOnlyIfPlaylistURL(ctx context.Context, url string) context.Context {
+	return context.WithValue(ctx, onlyIfPlaylistURLKey{}, url)
+}
+
 func WithFence(ctx context.Context, fence *playerlink.Preconditions) context.Context {
 	return context.WithValue(ctx, fenceKey{}, fence)
 }
@@ -150,7 +159,7 @@ func (h *Native) Send(ctx context.Context, command commands.Command) (interface{
 	}
 	// The default follower's switch is for a device still on the old default,
 	// and is asked here for the same reason as above.
-	if from, ok := command.Arguments[commands.ArgOnlyIfPlaylistURL].(string); ok && method == "playback.replace" &&
+	if from, ok := ctx.Value(onlyIfPlaylistURLKey{}).(string); ok && method == "playback.replace" &&
 		(!state.PlaysPlaylistURL(from) || state.HasPendingCast(from)) {
 		return controlFailure("playlist_changed", "Playback changed; playlist switch skipped")
 	}

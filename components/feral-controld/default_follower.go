@@ -140,20 +140,16 @@ func (f *defaultFollower) follow(ctx context.Context) error {
 	if err != nil {
 		return errDefaultFollowPlayerNotReady
 	}
-	if state.PlaysPlaylistURL(previous) {
-		// A replace cancels a scheduled or timed cast that has not started.
-		// Wait for it to start; the device is then playing something else.
-		if state.HasPendingCast(previous) {
-			return nil
-		}
+	switch {
+	case state.PlaysPlaylistURL(previous) && !state.HasPendingCast(previous):
 		// The same pipeline as any cast. The host is asked again, after the
 		// playlist has been fetched, that nothing else was selected meanwhile.
-		result, err := f.router.Process(commandrouter.WithoutRejectionNotice(ctx), commands.Command{
+		castCtx := playercontrol.WithOnlyIfPlaylistURL(commandrouter.WithoutRejectionNotice(ctx), previous)
+		result, err := f.router.Process(castCtx, commands.Command{
 			Type: commands.CMD_DISPLAY_PLAYLIST,
 			Arguments: map[string]any{
-				"playlistUrl":                 next,
-				"contentContext":              "curated",
-				commands.ArgOnlyIfPlaylistURL: previous,
+				"playlistUrl":    next,
+				"contentContext": "curated",
 			},
 		})
 		if err != nil {
@@ -163,6 +159,10 @@ func (f *defaultFollower) follow(ctx context.Context) error {
 			return errors.New("the player did not take the new default playlist")
 		}
 		f.logger.Info("Default playlist moved; now playing the new one", zap.String("url", next))
+	case state.HoldsCastOf(previous):
+		// The old default is still to come, or a replace would cancel a cast
+		// that is. Keep the record and look again once it has taken the screen.
+		return nil
 	}
 	return f.record.save(next)
 }

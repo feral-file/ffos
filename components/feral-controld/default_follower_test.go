@@ -30,11 +30,13 @@ func (p *followPlayer) Snapshot(context.Context) (playerlink.Snapshot, error) { 
 
 type followRouter struct {
 	commands []commands.Command
+	ctx      context.Context
 	refuse   error
 	notOK    bool
 }
 
-func (r *followRouter) Process(_ context.Context, c commands.Command) (any, error) {
+func (r *followRouter) Process(ctx context.Context, c commands.Command) (any, error) {
+	r.ctx = ctx
 	r.commands = append(r.commands, c)
 	if r.refuse != nil {
 		return nil, r.refuse
@@ -76,7 +78,15 @@ func TestFollowSwitchesADeviceOnTheOldDefault(t *testing.T) {
 	require.Len(t, router.commands, 1)
 	require.Equal(t, commands.CMD_DISPLAY_PLAYLIST, router.commands[0].Type)
 	require.Equal(t, newDefault, router.commands[0].Arguments["playlistUrl"])
-	require.Equal(t, oldDefault, router.commands[0].Arguments[commands.ArgOnlyIfPlaylistURL])
+	// The router's send carries the condition: a host that has moved on refuses.
+	moved := playing("https://feed.example/mine")
+	moved.Instance, moved.Generation, moved.Revision, moved.Host = "i", 1, 1, "responsive"
+	reply, err := (&playercontrol.Native{Player: &followPlayer{state: moved}}).Send(router.ctx, commands.Command{
+		Type:      commands.CMD_DISPLAY_PLAYLIST,
+		Arguments: map[string]any{"dp1_call": map[string]any{"items": []any{}}, "playlistUrl": newDefault},
+	})
+	require.NoError(t, err)
+	require.Equal(t, "playlist_changed", reply.(map[string]any)["message"].(map[string]any)["code"])
 	require.Equal(t, newDefault, recorded(t, f))
 
 	// The pointer has not moved since: nothing more to do.
@@ -111,7 +121,18 @@ func TestFollowWaitsForAPendingCast(t *testing.T) {
 	timed := playing(oldDefault)
 	other := "https://feed.example/later"
 	timed.CohortPlaylistURL = &other
-	for name, state := range map[string]playerlink.Snapshot{"scheduled": scheduled, "timed": timed} {
+	old := oldDefault
+	// The old default itself is still to come, with nothing or something else
+	// on screen meanwhile.
+	waiting := playerlink.Snapshot{CohortPlaylistURL: &old, WaitingSource: &playerlink.WaitingSource{PlaylistURL: oldDefault}}
+	queuedUnder := playing("https://feed.example/mine")
+	queuedUnder.CohortPlaylistURL = &old
+	scheduledUnder := playing("https://feed.example/mine")
+	scheduledUnder.Schedule = json.RawMessage(`{"atMs":1,"playlistUrl":"` + oldDefault + `"}`)
+	for name, state := range map[string]playerlink.Snapshot{
+		"scheduled": scheduled, "timed": timed, "waiting for its first item": waiting,
+		"old default queued under another": queuedUnder, "old default scheduled": scheduledUnder,
+	} {
 		t.Run(name, func(t *testing.T) {
 			router := &followRouter{}
 			f := newFollower(t, &followPlayer{state: state}, router, newDefault)
@@ -167,20 +188,6 @@ func TestFollowWithoutARecordStartsFromTheBuiltInDefault(t *testing.T) {
 	require.NoError(t, f.follow(context.Background()))
 	require.Len(t, router.commands, 1)
 	require.Equal(t, newDefault, recorded(t, f))
-}
-
-// The host is asked again after the fetch: a cast that landed meanwhile wins.
-func TestConditionalSwitchIsRefusedByTheHostWhenPlaybackChanged(t *testing.T) {
-	state := playing("https://feed.example/mine")
-	state.Instance, state.Generation, state.Revision, state.Host = "i", 1, 1, "responsive"
-	native := &playercontrol.Native{Player: &followPlayer{state: state}}
-	result, err := native.Send(context.Background(), commands.Command{Type: commands.CMD_DISPLAY_PLAYLIST, Arguments: map[string]any{
-		"dp1_call":                    map[string]any{"items": []any{}},
-		"playlistUrl":                 newDefault,
-		commands.ArgOnlyIfPlaylistURL: oldDefault,
-	}})
-	require.NoError(t, err)
-	require.Equal(t, "playlist_changed", result.(map[string]any)["message"].(map[string]any)["code"])
 }
 
 func TestOnlyAPushThePlayerTookIsRecorded(t *testing.T) {
