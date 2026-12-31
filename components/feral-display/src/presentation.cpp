@@ -1,22 +1,25 @@
-#include <charconv>
-#include <time.h>
-#include <cstring>
-#include <fcntl.h>
-#include <sys/socket.h>
-#include <cstdlib>
 #include "ff/presentation.hpp"
-#include "ff/overlay.hpp"
+#include "atomic_output.hpp"
+#include "ff/cover_plane.hpp"
 #include "ff/artwork_fade.hpp"
+#include "ff/overlay.hpp"
 #include "ff/pointer_ease.hpp"
 #include <EGL/eglext.h>
 #include <GLES2/gl2ext.h>
-#include <drm_fourcc.h>
-#include <pango/pangocairo.h>
-#include <qrencode.h>
 #include <algorithm>
+#include <charconv>
 #include <chrono>
 #include <cmath>
+#include <cstdlib>
+#include <cstring>
+#include <drm_fourcc.h>
+#include <fcntl.h>
 #include <iostream>
+#include <pango/pangocairo.h>
+#include <qrencode.h>
+#include <sys/socket.h>
+#include <sys/stat.h>
+#include <time.h>
 
 namespace ff {
 namespace {
@@ -44,20 +47,35 @@ void allocate(Surface& s, int width, int height) {
 }
 Presentation::Presentation(bool diagnostic_cpu, bool timing_samples, const std::string& fonts) : diagnostic_cpu_(diagnostic_cpu) {
   load_device_fonts(fonts);
-  require(SDL_Init(SDL_INIT_VIDEO | SDL_INIT_EVENTS) == 0, "display_unavailable", SDL_GetError());
-  SDL_GL_SetAttribute(SDL_GL_CONTEXT_PROFILE_MASK, SDL_GL_CONTEXT_PROFILE_ES);
-  SDL_GL_SetAttribute(SDL_GL_CONTEXT_MAJOR_VERSION, 3); SDL_GL_SetAttribute(SDL_GL_CONTEXT_MINOR_VERSION, 0);
-  SDL_GL_SetAttribute(SDL_GL_CONTEXT_RESET_NOTIFICATION, SDL_GL_CONTEXT_RESET_LOSE_CONTEXT);
-  SDL_GL_SetAttribute(SDL_GL_DOUBLEBUFFER, 1);
-  window_ = SDL_CreateWindow("Feral File", SDL_WINDOWPOS_UNDEFINED, SDL_WINDOWPOS_UNDEFINED, 1280, 720, SDL_WINDOW_OPENGL | SDL_WINDOW_FULLSCREEN_DESKTOP | SDL_WINDOW_ALLOW_HIGHDPI);
-  require(window_ != nullptr, "display_unavailable", SDL_GetError());
-  context_ = SDL_GL_CreateContext(window_); require(context_ != nullptr, "display_unavailable", SDL_GetError());
-  // Cage owns display synchronization. Waiting for its next frame callback on
-  // CEF's UI thread serializes browser capture behind the previous host swap.
-  // Submit without that wait; host composition remains bounded to 60 Hz.
-  require(SDL_GL_SetSwapInterval(0) == 0, "graphics_error", SDL_GetError()); SDL_GL_GetDrawableSize(window_, &width_, &height_); SDL_ShowCursor(SDL_DISABLE);
-  feedback_ = std::make_unique<PresentationFeedback>(window_, timing_samples);
-  SDL_StartTextInput();
+  if (const auto *card = std::getenv("FF_KMS_CARD")) {
+    kms_ = std::make_unique<AtomicOutput>(card, width_, height_);
+    feedback_ = std::make_unique<PresentationFeedback>(nullptr, timing_samples);
+  } else {
+    require(SDL_Init(SDL_INIT_VIDEO | SDL_INIT_EVENTS) == 0,
+            "display_unavailable", SDL_GetError());
+    SDL_GL_SetAttribute(SDL_GL_CONTEXT_PROFILE_MASK, SDL_GL_CONTEXT_PROFILE_ES);
+    SDL_GL_SetAttribute(SDL_GL_CONTEXT_MAJOR_VERSION, 3);
+    SDL_GL_SetAttribute(SDL_GL_CONTEXT_MINOR_VERSION, 0);
+    SDL_GL_SetAttribute(SDL_GL_CONTEXT_RESET_NOTIFICATION,
+                        SDL_GL_CONTEXT_RESET_LOSE_CONTEXT);
+    SDL_GL_SetAttribute(SDL_GL_DOUBLEBUFFER, 1);
+    window_ =
+        SDL_CreateWindow("Feral File", SDL_WINDOWPOS_UNDEFINED,
+                         SDL_WINDOWPOS_UNDEFINED, 1280, 720,
+                         SDL_WINDOW_OPENGL | SDL_WINDOW_FULLSCREEN_DESKTOP |
+                             SDL_WINDOW_ALLOW_HIGHDPI);
+    require(window_ != nullptr, "display_unavailable", SDL_GetError());
+    context_ = SDL_GL_CreateContext(window_);
+    require(context_ != nullptr, "display_unavailable", SDL_GetError());
+    // Cage owns display synchronization. Waiting for its next frame callback on
+    // CEF's UI thread serializes browser capture behind the previous host swap.
+    // Submit without that wait; host composition remains bounded to 60 Hz.
+    require(SDL_GL_SetSwapInterval(0) == 0, "graphics_error", SDL_GetError());
+    SDL_GL_GetDrawableSize(window_, &width_, &height_);
+    SDL_ShowCursor(SDL_DISABLE);
+    feedback_ = std::make_unique<PresentationFeedback>(window_, timing_samples);
+    SDL_StartTextInput();
+  }
   const char* vertex = "#version 300 es\nconst vec2 p[4]=vec2[4](vec2(-1,-1),vec2(1,-1),vec2(-1,1),vec2(1,1));out vec2 uv;void main(){gl_Position=vec4(p[gl_VertexID],0,1);uv=vec2((p[gl_VertexID].x+1.)/2.,(1.-p[gl_VertexID].y)/2.);}";
   const char* fragment = "#version 300 es\nprecision mediump float;in vec2 uv;uniform sampler2D tex;uniform float opacity;out vec4 color;void main(){color=texture(tex,uv)*opacity;}";
   auto vs = shader(GL_VERTEX_SHADER, vertex), fs = shader(GL_FRAGMENT_SHADER, fragment);
@@ -91,7 +109,10 @@ Presentation::Presentation(bool diagnostic_cpu, bool timing_samples, const std::
   }
   glDeleteShader(vs); glDeleteShader(fs); GLint ok=GL_FALSE; glGetProgramiv(program_, GL_LINK_STATUS, &ok); require(ok, "graphics_error", "Composition shader link failed");
   opacity_=glGetUniformLocation(program_,"opacity");
-  std::cerr << "presentation driver=" << SDL_GetCurrentVideoDriver() << " renderer=" << glGetString(GL_RENDERER) << " size=" << width_ << 'x' << height_ << '\n';
+  std::cerr << "presentation driver="
+            << (kms_ ? "kms" : SDL_GetCurrentVideoDriver())
+            << " renderer=" << glGetString(GL_RENDERER) << " size=" << width_
+            << 'x' << height_ << '\n';
 }
 Presentation::~Presentation() {
   feedback_.reset();
@@ -126,16 +147,32 @@ void Presentation::destroy(Surface& surface) {
   glDeleteTextures(1, &surface.texture);
   surface = {};
 }
+void Presentation::source(const std::string &id, int64_t ns) {
+  if (kms_)
+    kms_->source(id, ns);
+}
+int64_t Presentation::wake(std::vector<int> &fds) const {
+  return kms_->wake(fds);
+}
+bool Presentation::sync_capable() const { return kms_ && kms_->sync_capable(); }
+bool Presentation::gpu_saturated() const { return kms_ && kms_->gpu_saturated(); }
+bool Presentation::admission_open() const { return !kms_ || kms_->available(); }
+int64_t Presentation::period() const { return kms_->period(); }
+int Presentation::wake_fd() const {
+  return kms_ ? kms_->fd() : feedback_->fd();
+}
 void Presentation::activate() {
+  if (kms_) {
+    kms_->activate();
+    return;
+  }
   // wlroots uses EGL directly, outside SDL's cached current-context state.
   // Invalidate that cache before restoring the native UI context.
   if (eglGetCurrentContext()!=reinterpret_cast<EGLContext>(context_))
     require(SDL_GL_MakeCurrent(window_,nullptr)==0,"graphics_error",SDL_GetError());
   require(SDL_GL_MakeCurrent(window_,context_)==0,"graphics_error",SDL_GetError());
 }
-void Presentation::accelerated(Surface& surface, const DmaFrame& info, std::shared_ptr<void> producer_buffer, bool direct_import) {
-  activate();
-  const auto started = std::chrono::steady_clock::now();
+static GLuint import_dma_texture(const DmaFrame& info) {
   require(info.count > 0 && info.count <= 4, "graphics_error", "Invalid DMA-BUF plane count");
   auto create = reinterpret_cast<PFNEGLCREATEIMAGEKHRPROC>(eglGetProcAddress("eglCreateImageKHR"));
   auto release = reinterpret_cast<PFNEGLDESTROYIMAGEKHRPROC>(eglGetProcAddress("eglDestroyImageKHR"));
@@ -159,8 +196,22 @@ void Presentation::accelerated(Surface& surface, const DmaFrame& info, std::shar
   attrs.push_back(EGL_NONE);
   auto display = eglGetCurrentDisplay(); auto image = create(display, EGL_NO_CONTEXT, EGL_LINUX_DMA_BUF_EXT, nullptr, attrs.data());
   require(image != EGL_NO_IMAGE_KHR, "graphics_error", "DMA-BUF format/modifier cannot be imported");
+  GLuint imported;
+  glGenTextures(1, &imported);
+  glBindTexture(GL_TEXTURE_2D, imported);
+  bind(GL_TEXTURE_2D, image);
+  release(display, image);
+  return imported;
+}
+void Presentation::accelerated(Surface& surface, const DmaFrame& info, std::shared_ptr<void> producer_buffer, bool direct_import) {
+  activate();
+  const auto started = std::chrono::steady_clock::now();
+  require(!surface.copy_fence && !surface.copy_source, "graphics_error",
+          "Copy already in flight");
   if (surface.producer_buffer) destroy(surface);
-  GLuint imported, framebuffers[2]; glGenTextures(1, &imported); glBindTexture(GL_TEXTURE_2D, imported); bind(GL_TEXTURE_2D, image);
+  int width = info.width, height = info.height;
+  auto format = info.format;
+  GLuint imported = import_dma_texture(info), framebuffers[2];
   // The private Wayland compositor gives us explicit ownership of RGB buffers.
   // Sample their full texture directly. CEF OSR and libmpv callback buffers
   // still require a copy before returning control to the producer.
@@ -171,7 +222,6 @@ void Presentation::accelerated(Surface& surface, const DmaFrame& info, std::shar
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
-    release(display, image);
     if (glGetError() != GL_NO_ERROR) {
       glDeleteTextures(1, &imported);
       throw Error("graphics_error", "Cannot sample the imported browser texture");
@@ -182,6 +232,7 @@ void Presentation::accelerated(Surface& surface, const DmaFrame& info, std::shar
     surface.height = height;
     surface.accelerated = true;
     surface.producer_buffer = std::move(producer_buffer);
+    surface.dma = info;
     ++surface.frames;
     ++direct_imports_;
     return;
@@ -193,20 +244,26 @@ void Presentation::accelerated(Surface& surface, const DmaFrame& info, std::shar
   allocate(surface, rect.width, rect.height); glBindFramebuffer(GL_DRAW_FRAMEBUFFER, framebuffers[1]);
   glFramebufferTexture2D(GL_DRAW_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, surface.texture, 0);
   if (source_ok) glBlitFramebuffer(rect.x, rect.y, rect.x + rect.width, rect.y + rect.height, 0, 0, rect.width, rect.height, GL_COLOR_BUFFER_BIT, GL_NEAREST);
-  // CEF reuses its buffer immediately after this callback. Complete the GPU
-  // copy here; never retain CEF's FD/image, and never read pixels on this path.
-  // This relies on Mesa's implicit DMA-BUF fences. It does not repair CEF #4313
-  // on NVIDIA. A driver/GPU stall is a shared process failure boundary requiring
-  // external watchdog recovery, not a recoverable artwork-renderer failure.
+  // The copy and later draw use this context in command order. Protect
+  // the source from producer reuse separately until the read completes.
   if (producer_buffer) {
-    require(!surface.copy_fence,"graphics_error","Copy already in flight");
-    surface.copy_started_ns = std::chrono::duration_cast<std::chrono::nanoseconds>(started.time_since_epoch()).count();
-    surface.copy_fence = glFenceSync(GL_SYNC_GPU_COMMANDS_COMPLETE,0);
-    require(surface.copy_fence,"graphics_error","Cannot fence retained DMA-BUF copy");
-    glFlush();
-  } else glFinish();
+    surface.copy_started_ns =
+        std::chrono::duration_cast<std::chrono::nanoseconds>(
+            started.time_since_epoch())
+            .count();
+    surface.copy_fence = glFenceSync(GL_SYNC_GPU_COMMANDS_COMPLETE, 0);
+    if (surface.copy_fence) {
+      surface.copy_source = std::move(producer_buffer);
+      glFlush();
+    } else {
+      // Fence allocation failure must still finish the submitted read.
+      glFinish();
+    }
+  } else {
+    glFinish();
+  }
   auto error = glGetError(); glBindFramebuffer(GL_FRAMEBUFFER, 0);
-  glDeleteFramebuffers(2, framebuffers); glDeleteTextures(1, &imported); release(display, image);
+  glDeleteFramebuffers(2, framebuffers); glDeleteTextures(1, &imported);
   require(source_ok && error == GL_NO_ERROR, "graphics_error", "DMA-BUF GPU copy failed");
   surface.accelerated = true; ++surface.frames; ++gpu_copies_;
   auto elapsed = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - started).count();
@@ -221,6 +278,7 @@ bool Presentation::copy_ready(Surface& surface) {
   auto now = std::chrono::steady_clock::now().time_since_epoch();
   copy_fence_timing_.add((std::chrono::duration_cast<std::chrono::nanoseconds>(now).count()-surface.copy_started_ns)/1e6);
   glDeleteSync(static_cast<GLsync>(surface.copy_fence));surface.copy_fence=nullptr;
+  surface.copy_source.reset();
   return true;
 }
 void Presentation::software(Surface& surface, const void* data, int width, int height) {
@@ -250,6 +308,11 @@ void Presentation::quad(GLuint texture, Bounds rect, float opacity) {
   glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
 }
 void Presentation::artwork_quad(const Surface& surface, Bounds rect, float opacity) {
+  if (!surface.texture && surface.producer_buffer) {
+    Surface imported;
+    accelerated(imported, surface.dma, surface.producer_buffer, true);
+    surface.texture = imported.texture;
+  }
   quad(surface.texture, rect, opacity);
   if (!surface.producer_buffer) return;
   // UI redraws and crossfades can sample a shown surface more than once.
@@ -299,10 +362,7 @@ void Presentation::draw_loading(uint64_t ticks) {
   glClearColor(0,0,0,1);glClear(GL_COLOR_BUFFER_BIT);
   quad(ui_,{x,y,ui_width_,ui_height_});
   // Shipping loader has two identical bars moving consecutively over 3s.
-  const double t=((ticks-loading_started_-loading_cover_delay_ms)%3000)/3000.;
-  const double phase=t<.66?t/.66:(t-.66)/.34;
-  const int left=int(ui_width_*(-.6+1.6*artwork_ease(phase)));
-  const int start=std::max(0,left),end=std::min(ui_width_,left+int(.6*ui_width_));
+  const auto [start,end]=loading_bar(ui_width_,ticks-loading_started_-loading_cover_delay_ms);
   if(end>start){
     glEnable(GL_SCISSOR_TEST);glScissor(x+start,height_-y-ui_height_,end-start,4);
     glClearColor(160/255.f,160/255.f,160/255.f,1);glClear(GL_COLOR_BUFFER_BIT);glDisable(GL_SCISSOR_TEST);
@@ -323,7 +383,10 @@ void Presentation::ui(const std::string& text,const std::string&,bool full) {
 }
 void Presentation::swap(const Surface* artwork) {
   const auto start = std::chrono::steady_clock::now();
-  const bool changed = artwork && (artwork->texture != last_frame_texture_ || artwork->frames != last_frame_number_ || drawing_occurrence_ != last_frame_occurrence_);
+  const bool changed =
+      artwork && ((!kms_ && artwork->texture != last_frame_texture_) ||
+                  artwork->frames != last_frame_number_ ||
+                  drawing_occurrence_ != last_frame_occurrence_);
   if(budget_fd_>=0){
     // Only the preceding swap can renew demand. A pending or discarded
     // swap has no timestamp, even when latest() still reports an old frame.
@@ -340,12 +403,18 @@ void Presentation::swap(const Surface* artwork) {
     (void)send(budget_fd_,&demand,1,MSG_NOSIGNAL|MSG_DONTWAIT);
   }
   if (changed) ++frame_serial_;
-  feedback_->before_swap(artwork ? frame_serial_ : 0, swaps_ + 1);
-  // Surface/context loss must terminate the host so systemd/watchdog can
-  // recover it; a responsive command loop with a dead UI is not healthy.
-  (void)eglGetError();
-  SDL_GL_SwapWindow(window_);
-  require(eglGetError()==EGL_SUCCESS,"graphics_error","Native display swap failed");
+  if (kms_) {
+    kms_->submit(artwork ? frame_serial_ : 0, swaps_ + 1, plane_ui_);
+    kms_->dispatch(*feedback_);
+  } else {
+    feedback_->before_swap(artwork ? frame_serial_ : 0, swaps_ + 1);
+    // Surface/context loss must terminate the host so systemd/watchdog can
+    // recover it; a responsive command loop with a dead UI is not healthy.
+    (void)eglGetError();
+    SDL_GL_SwapWindow(window_);
+    require(eglGetError() == EGL_SUCCESS, "graphics_error",
+            "Native display swap failed");
+  }
   ++swaps_;
   const auto end = std::chrono::steady_clock::now();
   swap_timing_.add(std::chrono::duration<double,std::milli>(end-start).count());
@@ -451,14 +520,47 @@ std::optional<FrameSubmission> Presentation::draw(const Surface* artwork, const 
                                     stage?plan.target:Bounds{0,0,width_,height_},stage?plan.rgb:0,ticks);
   const int label_phase=show_loading?1+int((ticks-loading_started_-loading_cover_delay_ms)%3000/16):0;
   const bool pointer_pressed = pointer_visible && ticks < pointer_press_until_;
-  const DrawKey key{playback.revision(), artwork?artwork->texture:0, artwork?artwork->frames:0,
-    occurrence?occurrence->id:"", width_,height_,pointer_visible,card_covering?card_work->id:"",pointer_pressed,
-    pointer_visible?pointer_drawn_x_:0,pointer_visible?pointer_drawn_y_:0,label_phase,backdrop?backdrop->texture:0,backdrop?backdrop->frames:0,backdrop_opacity,
-    blend.outgoing?blend.outgoing->texture:0,blend.outgoing?blend.outgoing->frames:0,blend.outgoing_opacity,blend.opacity,card_opacity,eased.phase};
+  // A progress/telemetry revision alone cannot change a settled native
+  // page. Keep revisions for every visual effect, panel or transition.
+  const bool held =
+      kms_ && work_ready && selected->stage == "presented" &&
+      artwork->display_revision == selected->display_revision &&
+      artwork->opaque && !pointer_visible && !overlay_panel && !card_visible_ &&
+      !show_loading && !playback.display_rejected() &&
+      !playback.state()["sleeping"].get<bool>() && stage && !blend.outgoing &&
+      !backdrop && blend.opacity == 1 && eased.phase >= 1 &&
+      eased.bounds.x == 0 && eased.bounds.y == 0 &&
+      eased.bounds.width == width_ && eased.bounds.height == height_;
+  const DrawKey key{
+      held ? 0 : playback.revision(),
+      artwork ? (kms_ ? artwork->display_revision : artwork->texture) : 0,
+      artwork ? artwork->frames : 0,
+      occurrence ? occurrence->id : "",
+      width_,
+      height_,
+      pointer_visible,
+      card_covering ? card_work->id : "",
+      pointer_pressed,
+      pointer_visible ? pointer_drawn_x_ : 0,
+      pointer_visible ? pointer_drawn_y_ : 0,
+      label_phase,
+      backdrop ? backdrop->texture : 0,
+      backdrop ? backdrop->frames : 0,
+      backdrop_opacity,
+      blend.outgoing ? blend.outgoing->texture : 0,
+      blend.outgoing ? blend.outgoing->frames : 0,
+      blend.outgoing_opacity,
+      blend.opacity,
+      card_opacity,
+      eased.phase};
   // Resubmitting an unchanged texture still consumes GPU/compositor work and
   // can block the next capture. UI revisions, geometry, pointer motion/expiry
   // and timed label expiry all independently invalidate composition.
-  if (draw_key_ == key || !draw_clock_.due(now)) return std::nullopt;
+  if ((kms_ && !kms_->available()) || draw_key_ == key ||
+      (!kms_ && !draw_clock_.due(now)) ||
+      (kms_ &&
+       !kms_->due(artwork ? artwork->target_ns : 0, drawing_occurrence_)))
+    return std::nullopt;
   eligible_=false;
   draw_key_ = key;
   activate();
@@ -467,7 +569,65 @@ std::optional<FrameSubmission> Presentation::draw(const Surface* artwork, const 
   pending_layout_.height = height_;
   pending_layout_.occurrence = occurrence ? occurrence->id : "";
   pending_covered_ = false;
-  glBindFramebuffer(GL_FRAMEBUFFER,0);glViewport(0,0,width_,height_);glClearColor(eased.red,eased.green,eased.blue,1);glClear(GL_COLOR_BUFFER_BIT);
+  opaque_card_ = card_opacity == 1;
+  plane_ui_ = card_visible_ || (pointer_visible && playback.allows_input());
+  if (card_covering) {
+    auto key="card:"+card_work->id+":"+std::to_string(card_work->index)+card_work->document->digest+std::to_string(width_)+":"+std::to_string(height_);
+    if (key != card_key_) {
+      card_ = render_title_card(*card_work, width_, height_);
+      card_key_ = key;
+    }
+  } else if (!card_visible_) {
+    card_ = {};
+    card_key_.clear();
+  }
+  const bool fullscreen =
+      kms_ && stage && artwork && artwork->valid() &&
+      !blend.outgoing && !backdrop && !overlay_panel &&
+      !show_notice && !playback.display_rejected() &&
+      !playback.state()["sleeping"].get<bool>() && eased.bounds.x == 0 &&
+      eased.bounds.y == 0 && eased.bounds.width == width_ &&
+      eased.bounds.height == height_;
+  // A slow WebGL job can hold the graphics ring for seconds. Keep the
+  // opaque artwork on its own plane and paint just the native UI without
+  // queueing GL behind that job. Composite complex layer stacks as usual.
+  if (fullscreen && !pointer_visible && !playback.offline_playback_degraded()) {
+    std::optional<CoverPlane> cover;
+    if (loading_cover_) {
+      if (loader_.rgba.empty())
+        loader_ = render_loading_label();
+      cover = CoverPlane{CoverPlane::Loading, loader_.rgba, loader_.width, loader_.height, 1,
+                         loading_bar(loader_.width, ticks-loading_started_-loading_cover_delay_ms)};
+    } else if (card_visible_ && !card_.rgba.empty()) {
+      cover = CoverPlane{CoverPlane::Title, card_.rgba, card_.width, card_.height, card_opacity};
+      cover->title_key = card_key_;
+      cover->art_opacity = blend.opacity;
+      cover->red = eased.red;
+      cover->green = eased.green;
+      cover->blue = eased.blue;
+    } else if (!card_visible_ && blend.opacity < 1) {
+      cover = CoverPlane{CoverPlane::Fade, {}, 0, 0, 1-blend.opacity, {},
+                         eased.red, eased.green, eased.blue};
+    }
+    if (cover && kms_->prepare_cover(*artwork, *cover)) {
+      plane_ui_ = true;
+      pending_covered_ = card_visible_ || loading_cover_;
+      if (blend.opacity > 0)
+        pending_layout_.artwork = eased.bounds;
+      return FrameSubmission{blend.opacity > 0 ? artwork : nullptr};
+    }
+  }
+  const bool scanout = fullscreen && blend.opacity == 1 && !show_loading &&
+                       kms_->prepare(*artwork, plane_ui_);
+  if (!scanout || plane_ui_) {
+    glBindFramebuffer(GL_FRAMEBUFFER, 0);
+    glViewport(0, 0, width_, height_);
+    if (scanout)
+      glClearColor(0, 0, 0, 0);
+    else
+      glClearColor(eased.red, eased.green, eased.blue, 1);
+    glClear(GL_COLOR_BUFFER_BIT);
+  }
   // Device setup can explicitly own the screen while playback sleeps. In its
   // absence sleep is black, including recent cursor and retained error UI.
   if(playback.state()["sleeping"]==true&&playback.overlay().is_null()){
@@ -476,14 +636,20 @@ std::optional<FrameSubmission> Presentation::draw(const Surface* artwork, const 
     return FrameSubmission{nullptr};
   }
   glEnable(GL_BLEND); glBlendFunc(GL_ONE, GL_ONE_MINUS_SRC_ALPHA);
-  const bool outgoing_drawn = stage && blend.outgoing && blend.outgoing->texture && blend.outgoing_opacity > 0;
+  const bool outgoing_drawn = stage && blend.outgoing &&
+                              blend.outgoing->valid() &&
+                              blend.outgoing_opacity > 0;
   if (outgoing_drawn)
     artwork_quad(*blend.outgoing, eased.bounds, blend.outgoing_opacity);
-  if (stage && artwork && artwork->texture && blend.opacity > 0) {
-    artwork_quad(*artwork, eased.bounds, blend.opacity);
+  if (stage && artwork && artwork->valid() && blend.opacity > 0) {
+    if (!scanout)
+      artwork_quad(*artwork, eased.bounds, blend.opacity);
     pending_layout_.artwork = eased.bounds;
   }
-  if(backdrop&&backdrop->texture&&backdrop_opacity>0){artwork_quad(*backdrop,{0,0,width_,height_},backdrop_opacity);pending_covered_=true;}
+  if (backdrop && backdrop->valid() && backdrop_opacity > 0) {
+    artwork_quad(*backdrop, {0, 0, width_, height_}, backdrop_opacity);
+    pending_covered_ = true;
+  }
   auto overlay = playback.overlay();
   // Any overlay owns the screen for a capture, a narration-only one included.
   if (!overlay.is_null()) pending_covered_ = true;
@@ -514,12 +680,15 @@ std::optional<FrameSubmission> Presentation::draw(const Surface* artwork, const 
   else if (show_loading && !card_visible_) draw_loading(ticks);
   else if(show_notice) ui("Offline artwork is incomplete\n"+playback.runtime_notice().value("message","Unavailable live dependencies"),"",!artwork);
   else if (card_visible_) {
-    if (card_covering) {
-      auto key="card:"+card_work->id+":"+std::to_string(card_work->index)+card_work->document->digest+std::to_string(width_)+":"+std::to_string(height_);
-      if(key!=ui_key_)upload_ui(render_title_card(*card_work,width_,height_),key);
+    // A fade can switch back to GL after a plane test or pointer change.
+    if (!card_.rgba.empty()) {
+      if (card_key_ != ui_key_) {
+        upload_raster(ui_, card_);
+        ui_key_ = card_key_;
+      }
+      quad(ui_, {0,0,width_,height_}, card_opacity);
+      pending_covered_ = true;
     }
-    // Fading out, the card keeps the raster it last showed.
-    if (ui_key_.starts_with("card:")) { quad(ui_,{0,0,width_,height_},card_opacity); pending_covered_ = true; }
   }
   if (pointer_visible && playback.allows_input() && !card_visible_) draw_pointer(pointer_pressed);
   // Clean: the work the device means to show, presented, drawn alone at full
@@ -533,17 +702,69 @@ std::optional<FrameSubmission> Presentation::draw(const Surface* artwork, const 
             !overlay_panel && !card_visible_ && !show_loading && !pointer_visible &&
             !backdrop && !blend.outgoing && blend.opacity==1 &&
             drawing_occurrence_==last_frame_occurrence_;
+  if (scanout && plane_ui_ && !kms_->finish_overlay()) {
+    draw_key_.reset();
+    return std::nullopt;
+  }
   return FrameSubmission{blend.opacity > 0 ? artwork : nullptr};
 }
 void Presentation::submit(const FrameSubmission& frame) {
   swap(frame.artwork);
-  layout_record_.publish(pending_layout_, LayoutRecord::Clock::now());
+  if (!kms_)
+    layout_record_.publish(pending_layout_, LayoutRecord::Clock::now());
+}
+void Presentation::dispatch_output() {
+  if (!kms_)
+    return;
+  const bool pending = !kms_->available();
+  kms_->dispatch(*feedback_);
+  if (pending && kms_->available())
+    layout_record_.publish(pending_layout_, LayoutRecord::Clock::now());
+  kms_->capture([](const DmaFrame& art, const DmaFrame* ui, uint16_t alpha, unsigned char* pixels) {
+    // Imported DMA-BUF row zero is the top logical row. Read only the
+    // completed front while both leases are held, never a queued page.
+    auto read_plane = [](const DmaFrame& dma, unsigned char* target) {
+      require(dma.count == 1 && !dma.visible.width &&
+              (dma.format == DRM_FORMAT_ARGB8888 || dma.format == DRM_FORMAT_XRGB8888 ||
+               dma.format == DRM_FORMAT_ABGR8888 || dma.format == DRM_FORMAT_XBGR8888),
+              "graphics_error", "Unsupported capture format");
+      const GLuint imported = import_dma_texture(dma);
+      GLuint fbo = 0;
+      glGenFramebuffers(1, &fbo);
+      glBindFramebuffer(GL_READ_FRAMEBUFFER, fbo);
+      glFramebufferTexture2D(GL_READ_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, imported, 0);
+      const bool complete = glCheckFramebufferStatus(GL_READ_FRAMEBUFFER) == GL_FRAMEBUFFER_COMPLETE;
+      if (complete)
+        glReadPixels(0, 0, dma.width, dma.height, GL_RGBA, GL_UNSIGNED_BYTE, target);
+      glBindFramebuffer(GL_READ_FRAMEBUFFER, 0);
+      glDeleteFramebuffers(1, &fbo);
+      glDeleteTextures(1, &imported);
+      require(complete && glGetError() == GL_NO_ERROR, "graphics_error", "KMS readback failed");
+    };
+    read_plane(art, pixels);
+    const size_t bytes = size_t(art.width) * art.height * 4;
+    std::vector<unsigned char> overlay;
+    if (ui) {
+      overlay.resize(bytes);
+      read_plane(*ui, overlay.data());
+    }
+    for (size_t i = 0; i < bytes; i += 4) {
+      if (ui)
+        for (size_t c = i; c < i + 3; ++c)
+          pixels[c] = cover_channel(pixels[c], overlay[c], overlay[i + 3], alpha);
+      pixels[i + 3] = 255;
+    }
+  });
 }
 bool Presentation::events(const std::function<void(const Json&)>& input) {
   activate();
   auto reset=reinterpret_cast<PFNGLGETGRAPHICSRESETSTATUSKHRPROC>(eglGetProcAddress("glGetGraphicsResetStatusKHR"));
   require(!reset || reset()==GL_NO_ERROR,"graphics_error","Native graphics context reset");
   require(glGetError()!=GL_CONTEXT_LOST_KHR,"graphics_error","Native graphics context lost");
+  if (kms_) {
+    kms_->input(input);
+    return true;
+  }
   SDL_Event event;
   while(SDL_PollEvent(&event)) {
     if(event.type==SDL_QUIT)return false;

@@ -4,6 +4,11 @@
 #include <set>
 
 namespace ff {
+// Physical axes increase down/right. Host wheel events have the opposite
+// sign and use 40 CSS pixels per detent (120 libinput wheel units).
+constexpr double wheel_delta(double v120) { return -v120 / 3.0; }
+constexpr double finger_delta(double pixels) { return -pixels; }
+
 struct InputGeometry {
   int width = 1, height = 1;
   int left = 0, top = 0, view_width = 1, view_height = 1;

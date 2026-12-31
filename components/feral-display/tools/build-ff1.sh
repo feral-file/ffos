@@ -7,8 +7,14 @@ archive="$trial/cef.tar.xz"
 pin=maintenance/cef-ff1.json
 url=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["url"])' "$pin")
 digest=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["sha256"])' "$pin")
-curl --fail --location --retry 3 -o "$archive" "$url"
+if [ -n "${FF_CEF_ARCHIVE:-}" ]; then
+  cp "$FF_CEF_ARCHIVE" "$archive"
+else
+  curl --fail --location --retry 3 -o "$archive" "$url"
+fi
 echo "$digest  $archive" | sha256sum -c -
+rm -rf "$trial/sdk"
+mkdir "$trial/sdk"
 tar -xf "$archive" -C "$trial/sdk" --strip-components=1
 python3 tools/fetch-dependencies.py
 python3 tools/verify-vendor.py
@@ -31,6 +37,7 @@ DESTDIR="$stage" cmake --install "$trial/build" --strip
 # The SDK retains static symbols for debugging. Ship only the dynamic
 # symbols needed by the loader. The pinned archive preserves the originals.
 strip --strip-unneeded "$stage/usr/lib/feral-display/libcef.so"
+python3 tools/verify-engine.py "$archive" "$stage/usr/lib/feral-display/libcef.so"
 # The FFOS launch path uses Chromium's root-owned sandbox helper.
 sandbox="$stage/usr/lib/feral-display/chrome-sandbox"
 test "$(stat -c %u:%g "$sandbox")" = 0:0

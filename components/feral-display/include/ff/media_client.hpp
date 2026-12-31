@@ -3,10 +3,11 @@
 
 #include <chrono>
 
-#include "ff/cache_client.hpp"
 #include "ff/artwork_cache.hpp"
+#include "ff/cache_client.hpp"
 #include "ff/media_kind.hpp"
 #include "ff/presentation.hpp"
+#include "ff/scanout_sync.hpp"
 
 namespace ff {
 // Reap only retired media children, even when no MediaClient remains. Never
@@ -21,9 +22,11 @@ class MediaClient {
   ~MediaClient();
   void poll(bool hold = false, const Json* stage = nullptr,bool allow_direct = false);
   void seek(double seconds);
-  void did_present();
+  MediaReceipt submitted();
+  void did_present(const MediaReceipt &receipt);
   std::optional<Json> pointer_motion;
   bool pointer_clicked = false;
+  int wake_fd() const { return socket_; }
   FramePair frames;
   bool ready = false;
   Json status = Json::object();
@@ -37,6 +40,8 @@ class MediaClient {
   Playback& playback_;
   Presentation& presentation_;
   Occurrence occurrence_;
+  Surface retiring_read_;
+  std::shared_ptr<int> endpoint_;
   int socket_ = -1;
   pid_t pid_ = -1;
   bool failed_ = false, loaded_ = false;

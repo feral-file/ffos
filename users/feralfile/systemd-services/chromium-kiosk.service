@@ -1,9 +1,13 @@
 [Unit]
-Description=Feral File Native Player (Cage/Wayland)
+Description=Feral File Native Player (atomic KMS)
 After=system-ready.target
 
 [Service]
 Type=simple
+RuntimeDirectory=ff-kms
+RuntimeDirectoryMode=0700
+RuntimeDirectoryPreserve=restart
+ExecStopPost=/usr/bin/rm -f %t/ff-kms/output %t/ff-kms/capture.sock
 Environment="XDG_RUNTIME_DIR=/run/user/1000"
 # feral-watchdog shows feral-kiosk-fallback.service (plymouth: spinner +
 # "Something went wrong...") once its restart budget is exhausted. Plymouth

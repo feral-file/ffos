@@ -544,11 +544,11 @@ cooling UI. Clearing it restores selection. Service failure shows native status
 without navigation. Signals are transient; watchdog reaffirms them after restart.
 The service UID is the trust boundary; client names are not credentials.
 
-Screenshots use controld's separate bounded `grim` subprocess lane, not command
+Screenshots use controld's separate bounded capture lane (KMS snapshot or recovery `grim`), not command
 IPC. Existing screenshot authorization/invitation guards remain: the raw HTTP
 endpoint is unavailable on enrolled devices. Authorized local diagnostics may
 call the capture backend. Artwork-only health classification reads
-`presentation.layout` before and after its `grim` capture to crop to the stage
+`presentation.layout` before and after capture to crop to the stage
 and mask device UI, and refuses a frame the host did not draw clean.
 
 ### Global artwork permissions

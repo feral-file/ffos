@@ -38,6 +38,7 @@ class Presentation {
  public:
   explicit Presentation(bool diagnostic_cpu, bool timing_samples, const std::string& fonts);
   ~Presentation();
+  void source(const std::string &, int64_t);
   void accelerated(Surface& surface, const DmaFrame& info, std::shared_ptr<void> producer_buffer = {},
                    bool direct_import = false);
   bool import_read_complete(const Surface& surface);
@@ -49,6 +50,7 @@ class Presentation {
             const Surface* backdrop = nullptr, float backdrop_opacity = 0,
             const ArtworkBlend& blend = {});
   void submit(const FrameSubmission& frame);
+  void dispatch_output();
   bool events(const std::function<void(const Json&)>& input);
   Bounds bounds(const Json& display) const;
   bool can_present_direct(const Occurrence& occurrence,const Playback& playback) const;
@@ -56,6 +58,7 @@ class Presentation {
   // then follows it directly, as on the 3.1.0 player: a fade would bring the
   // previous work back from under the cover first.
   bool loading_cover() const { return loading_cover_; }
+  bool obscures_outgoing() const { return loading_cover_ || opaque_card_; }
   int width() const { return width_; }
   int height() const { return height_; }
   void pointer(double x, double y, bool button_down, bool ease = false);
@@ -66,7 +69,12 @@ class Presentation {
   uint64_t frame_serial() const { return frame_serial_; }
   PresentedFrame outcome(uint64_t serial) const { return feedback_->outcome(serial); }
   PresentedFrame latest_presented() const { return feedback_->latest(); }
-  int wake_fd() const { return feedback_->fd(); }
+  int64_t period() const;
+  bool sync_capable() const;
+  bool admission_open() const;
+  bool gpu_saturated() const;
+  int wake_fd() const;
+  int64_t wake(std::vector<int> &) const;
   // The layout of the last submitted frame (presentation.layout). Safe to
   // call from SwapControl's thread.
   Json layout() const { return layout_record_.read(LayoutRecord::Clock::now()); }
@@ -77,6 +85,8 @@ class Presentation {
   bool pending_covered_ = false;
   LayoutRecord layout_record_;
   std::unique_ptr<PresentationFeedback> feedback_;
+  std::unique_ptr<class AtomicOutput> kms_;
+  bool plane_ui_ = false;
   uint64_t frame_serial_ = 0;
   SDL_Window* window_ = nullptr;
   SDL_GLContext context_ = nullptr;
@@ -91,9 +101,11 @@ class Presentation {
   uint64_t fast_=0;
   GLuint program_ = 0, ui_ = 0, pointer_texture_ = 0;
   std::string ui_key_;
+  UIRaster card_, loader_;
+  std::string card_key_;
   std::string drawing_occurrence_, card_cast_;
   TitleCardClock card_clock_;
-  bool card_visible_ = false;
+  bool card_visible_ = false, opaque_card_ = false;
   int ui_width_ = 0, ui_height_ = 0;
   double pointer_x_ = 0, pointer_y_ = 0;
   // Where the pointer is drawn; it eases toward the input position above.
@@ -113,7 +125,10 @@ class Presentation {
   FrameClock draw_clock_;
   GLuint last_frame_texture_ = 0;
   uint64_t last_frame_number_ = 0;
-  using DrawKey = std::tuple<uint64_t, GLuint, uint64_t, std::string, int, int, bool, std::string, bool, double, double, int, GLuint, uint64_t, float, GLuint, uint64_t, float, float, float, float>;
+  using DrawKey =
+      std::tuple<uint64_t, uint64_t, uint64_t, std::string, int, int, bool,
+                 std::string, bool, double, double, int, GLuint, uint64_t,
+                 float, GLuint, uint64_t, float, float, float, float>;
   StageEase stage_ease_;
   bool loading_cover_ = false;
   std::optional<DrawKey> draw_key_;

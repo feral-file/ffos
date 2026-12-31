@@ -7,7 +7,7 @@ This document defines the canonical architectural boundaries and invariants for 
 Controller authorization is governed by [`ff1-control-v1.md`](ff1-control-v1.md) (feral-file#3551), implemented in `components/feral-controld/control` and carried with the same envelopes across the LAN hub, legacy topic relayer, and relay v2. A transport never confers or changes authority. Legacy relayer retirement follows `ff1-control-v1.md` §15.4.
 
 - `feral-controld` is the sole owner of runtime external control (`control`, `controlgate`, `relaywire`) and in-process device setup/recovery UX.
-- `feral-setupd` and `launcher-ui` no longer exist; the device services are Go end to end (with the C++ `feral-display` host under Cage).
+- `feral-setupd` and `launcher-ui` no longer exist; the device services are Go end to end (with the C++ `feral-display` host on atomic KMS).
 
 ## Canonical Service Boundaries
 
@@ -18,7 +18,7 @@ Each service in `components/` has one responsibility and must not absorb unrelat
 | `feral-sys-monitord` | Observe and publish device health (CPU, RAM, disk, GPU, connectivity, system events) | Go |
 | `feral-watchdog` | Consume health signals and decide recovery actions (restart, clean disk, reboot, thermal/service holds) | Go |
 | `feral-controld` | Relayer/LAN command routing **plus** the full device-setup domain: SoftAP provisioning, captive portal, OTA gate, on-screen setup narration, claiming, factory reset, log upload, and LAN hub | Go |
-| `feral-display` | Native presentation host under Cage (CEF Views for web/SVG/glTF, libmpv for standalone media), scheduling, durable playback state, overlays, and cursor routing | C++ |
+| `feral-display` | Native presentation host on atomic KMS (CEF Views for web/SVG/glTF, libmpv for standalone media), scheduling, durable playback state, overlays, and cursor routing | C++ |
 
 Boundary rules:
 - `feral-sys-monitord` is a **publisher only** — never makes recovery decisions, reboots, or calls other services.
@@ -86,7 +86,7 @@ These invariants apply while v1 compatibility gates remain active; retiring a tr
 4. `playerlink` is used by `feral-controld` (playback, overlays, setup narration) and `feral-watchdog` (health). Normal playback opens no DevTools port; the only product DevTools endpoint is `offlinecache`'s capture Chromium (`:9223`), driven by `feral-controld` alone.
 5. Provisioning has one owner (`feral-controld`, via SoftAP + captive portal). There is no BLE/GATT surface and no second provisioning path.
 6. State files under `/home/feralfile/.state/` are single-owner. No two services write the same file.
-7. The kiosk (`feral-display` under Cage) is launched by `start-kiosk.sh`; it does not restart the host after a crash — `feral-watchdog` or systemd does.
+7. The kiosk (`feral-display` on atomic KMS) is launched by `start-kiosk.sh`; it does not restart the host after a crash — `feral-watchdog` or systemd does.
 8. The LAN hub listener (`:1111`) binds unconditionally when `enableHub` is on (default on) and must not be re-gated on internet or relayer state. mDNS discoverability, by contrast, is link-keyed.
 9. `feral-controld` startup brings up the hub, mDNS, and provisioning before relayer init and player-link wiring, and relayer connect is never fatal.
 10. `feral-sys-monitord` exposes D-Bus RPCs (`GetConnectivityStatus`, `GetSysMetrics`) relied on by `feral-controld`. Do not remove without a coordinated update to all callers.

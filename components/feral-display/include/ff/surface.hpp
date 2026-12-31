@@ -10,13 +10,20 @@ struct DmaFrame {
   struct Plane { int fd=-1; uint32_t stride=0; uint64_t offset=0; } planes[4];
 };
 struct Surface {
-  uint32_t texture = 0;
+  mutable uint32_t texture = 0;
+  int64_t target_ns = 0, ready_ns = 0;
+  bool valid() const { return texture || producer_buffer; }
   int width = 0, height = 0;
   uint64_t frames = 0, display_revision = 0;
   bool accelerated = false;
+  DmaFrame dma{};
+  bool opaque = false, client = false;
   // Windowed browsers can keep a compositor buffer locked across UI redraws.
   std::shared_ptr<void> producer_buffer;
   mutable void* read_fence = nullptr;
+  // A copied texture is host-owned. Keep its source alive for the GPU
+  // read without making the destination eligible for direct scanout.
+  std::shared_ptr<void> copy_source;
   void* copy_fence = nullptr;
   int64_t copy_started_ns = 0;
 };

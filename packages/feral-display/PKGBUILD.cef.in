@@ -11,7 +11,8 @@ depends=('glibc' 'gcc-libs' 'sqlite' 'sdl2-compat' 'libglvnd' 'mesa'
          'libx11' 'libxcomposite' 'libxdamage' 'libxext' 'libxfixes' 'libxrandr'
          'libxkbcommon' 'dav1d>=1.5.3' 'libass' 'lcms2' 'libpulse' 'gnutls'
          'libva' 'zlib' 'libjpeg-turbo' 'curl' 'libdisplay-info' 'bubblewrap'
-         'ca-certificates' 'ttf-dejavu' 'python' 'wayland>=1.24' 'libdrm>=2.4.129' 'cage')
+         'ca-certificates' 'ttf-dejavu' 'python' 'wayland>=1.24' 'libdrm>=2.4.129'
+         'libinput' 'seatd' 'cage')
 options=('!strip' '!debug')
 source=('feral-display-linux.tar.gz')
 noextract=('feral-display-linux.tar.gz')

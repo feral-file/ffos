@@ -124,6 +124,21 @@ sed -n '/^wait_for_display() {/,/^}/p' "$kiosk_script" | \
   sed "s|/sys/class/drm|$drm_root|" > "$fn_file"
 grep -q 'wait_for_display() {' "$fn_file" || fail "could not extract wait_for_display"
 
+# The card with an actual panel wins over disconnected and writeback nodes.
+sed -n '/^display_card() {/,/^}/p' "$kiosk_script" | \
+  sed "s|/sys/class/drm|$drm_root|" > "$tmp_dir/display-card"
+source "$tmp_dir/display-card"
+mkdir -p "$drm_root/card0-Writeback-1"
+echo connected > "$drm_root/card0-Writeback-1/status"
+echo disconnected > "$drm_root/card0-HDMI-A-1/status"
+echo connected > "$drm_root/card1-DP-1/status"
+[ "$(display_card)" = /dev/dri/card1 ] || fail "wrong KMS node"
+echo unknown > "$drm_root/card1-DP-1/status"
+if display_card; then fail "unexpected KMS node for headless boot"; fi
+rm "$drm_root/card0-Writeback-1/status" "$drm_root/card0-HDMI-A-1/status" "$drm_root/card1-DP-1/status"
+assert_contains "$kiosk_script" 'FF_DISPLAY_BACKEND:-kms'
+assert_contains "$kiosk_script" 'FF_KMS_ROTATION="$ROTATION"'
+
 # Runs wait_for_display and asserts it returns promptly with the expected log
 # line. A regression that makes these inputs wait HANGS rather than erroring,
 # so the run is bounded by a kill watchdog — otherwise a regression would stall

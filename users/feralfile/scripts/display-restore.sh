@@ -91,7 +91,11 @@ udevadm monitor --kernel --subsystem-match=drm | while read -r line; do
 
         echo "$(date '+%F %T') [DEBUG] Event detected: $line, Display status=$status"
         if [ "$status" = "connected" ]; then
-            apply_rotation_and_best_mode
+            # The atomic kiosk detects link loss itself and reopens on
+            # restart. wlr-randr is only meaningful for Cage recovery.
+            if [ -S "$XDG_RUNTIME_DIR/wayland-0" ]; then
+                apply_rotation_and_best_mode
+            fi
         fi
     fi
 done

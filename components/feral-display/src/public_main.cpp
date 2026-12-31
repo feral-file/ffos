@@ -10,15 +10,18 @@
 #include <thread>
 #include <utility>
 
-#include "ff/loop_wait.hpp"
 #include "ff/artwork_fade.hpp"
+#include "ff/loop_wait.hpp"
 #include "ff/media_client.hpp"
+#include "ff/output_timing.hpp"
 #include "ff/profile_gc.hpp"
 #include "ff/public_browser.hpp"
-#include "ff/video_decode_fallback.hpp"
 #include "ff/renderer_path.hpp"
 #include "ff/server.hpp"
 #include "ff/sha256.hpp"
+#include "ff/video_decode_fallback.hpp"
+#include <poll.h>
+#include <sys/timerfd.h>
 namespace {
 volatile std::sig_atomic_t stopping = 0;
 void stop(int) { stopping = 1; }
@@ -226,7 +229,36 @@ extern "C" int ff_host(int argc, char** argv) {
     bool backdrop_attempted = false;
     int64_t backdrop_fade_at = 0;
     ff::SwapControl swap_control(server, playback);
+    struct Receipt {
+      uint64_t swap = 0, revision = 0;
+      ff::MediaReceipt media_frame;
+      std::string id, commit;
+      std::optional<ff::Json> observed;
+      bool compose = false;
+    };
+    std::optional<Receipt> pending_flip;
+    auto complete = [&](const Receipt &r) {
+      if (auto it = media.find(r.id);
+          it != media.end() && r.media_frame.sequence)
+        it->second->did_present(r.media_frame);
+      if (!r.commit.empty() && playback.desired() &&
+          playback.desired()->id == r.commit &&
+          playback.desired()->display_revision == r.revision &&
+          playback.desired()->stage != "failed")
+        playback.presented(r.commit);
+      if (r.compose && playback.visible() && playback.visible()->id == r.id &&
+          playback.visible()->display_revision == r.revision)
+        playback.composed(r.id, r.revision,
+                          r.observed ? &*r.observed : nullptr);
+    };
     auto frame = [&] {
+      // Route socket and physical input against the newly visible page.
+      presentation.dispatch_output();
+      if (pending_flip &&
+          presentation.outcome(pending_flip->swap).timestamp_ns) {
+        complete(*pending_flip);
+        pending_flip.reset();
+      }
       const auto now_ms = swap_control.poll();
       bundle_root = playback.artwork_sources().value("bundleRoot", "/home/feralfile/.cache/offline-artworks");
       artwork_cache.maintain(playback.global_policy().at("cache"));
@@ -277,7 +309,8 @@ extern "C" int ff_host(int argc, char** argv) {
           }
         }
       } else {
-        if (!backdrop_id.empty() && !backdrop_fade_at) backdrop_fade_at = now_ms;
+        if (!backdrop_id.empty() && !backdrop_fade_at)
+          backdrop_fade_at = now_ms;
         if (backdrop_id.empty() || (backdrop_fade_at && now_ms - backdrop_fade_at >= 650)) {
           backdrop_id.clear();
           backdrop_attempted = false;
@@ -312,7 +345,8 @@ extern "C" int ff_host(int argc, char** argv) {
         try {
           artwork_cache.stop_warming();
           const bool live_capture = playback.offline_capture_active();
-          if (!live_capture) desired->item = ff::loaded_item(desired->item);
+          if (!live_capture)
+            desired->item = ff::loaded_item(desired->item);
           auto cache_mode = live_capture ? std::optional<std::string>("") : resolve_source(*desired);
           if (cache_mode && cache_mode->empty() && !live_capture &&
               ff::virtual_cache_source(desired->item.at("source"))) {
@@ -323,7 +357,8 @@ extern "C" int ff_host(int argc, char** argv) {
             local_look_at = now_ms + 1000;
             local_waiting = desired->id;
             cache_mode.reset();
-          } else if (cache_mode) playback.local_found(desired->id);
+          } else if (cache_mode)
+            playback.local_found(desired->id);
           const auto render_item = (!live_capture && resolution.capture) ? resolution.capture->render_item(desired->item) : desired->item;
           if (cache_mode && *cache_mode != "liveDocument" && !live_capture && ff::native_media(render_item))
             media.emplace(desired->id,
@@ -331,7 +366,8 @@ extern "C" int ff_host(int argc, char** argv) {
                                                             worker, bundle_root, *cache_mode, &artwork_cache, resolution.capture));
           else if (cache_mode) {
             auto rendering = *desired;
-            if (model_mime.first == desired->id) rendering.item["mimeType"] = model_mime.second;
+            if (model_mime.first == desired->id)
+              rendering.item["mimeType"] = model_mime.second;
             clients.emplace(
                 desired->id,
                 std::make_unique<ff::PublicBrowser>(
@@ -349,7 +385,8 @@ extern "C" int ff_host(int argc, char** argv) {
           playback.failed(desired->id, e.what());
         }
       }
-      for (auto& [id, client] : clients) client->poll();
+      for (auto &[id, client] : clients)
+        client->poll();
       if (const auto& desired = playback.desired(); desired) {
         auto it = clients.find(desired->id);
         if (it != clients.end() && it->second->needs_software_video()) {
@@ -406,7 +443,8 @@ extern "C" int ff_host(int argc, char** argv) {
           sync_input();
           if(input_ready && playback.allows_input()){
             input(*client->pointer_motion);
-            if(client->pointer_clicked) presentation.pointer(input_state.x(), input_state.y(), true);
+            if (client->pointer_clicked)
+              presentation.pointer(input_state.x(), input_state.y(), true);
           }
           client->pointer_clicked=false;
           client->pointer_motion.reset();
@@ -437,17 +475,20 @@ extern "C" int ff_host(int argc, char** argv) {
       }
       if (!surface && playback.visible()) {
         auto it = clients.find(playback.visible()->id);
-        if (it != clients.end()) surface = &it->second->frames.latest();
+        if (it != clients.end())
+          surface = &it->second->frames.latest();
       }
       if (!surface && playback.visible()) {
         auto it = media.find(playback.visible()->id);
-        if (it != media.end()) surface = &it->second->frames.latest();
+        if (it != media.end())
+          surface = &it->second->frames.latest();
       }
       // Presentation identity advances only after a host-owned frame exists.
       // A swap is composition evidence, never proof of artist correctness or HDMI output.
       const auto* drawing = !commit.empty() ? &*playback.desired()
                                             : (playback.visible() ? &*playback.visible() : nullptr);
-      if (!commit.empty()) playback.frame_ready(commit);
+      if (!commit.empty())
+        playback.frame_ready(commit);
       std::optional<ff::Occurrence> retained_composition;
       float backdrop_opacity =
           setup_visible      ? 1.f
@@ -491,7 +532,9 @@ extern "C" int ff_host(int argc, char** argv) {
         const auto& old = *playback.visible();
         const auto* frames = frames_for(old.id);
         const auto duration = playback.state()["settings"].value("transitionMs", 650.0);
-        const bool retained=frames && frames->shown.texture && frames->shown.display_revision==old.display_revision;
+        const bool retained =
+            frames && frames->shown.valid() &&
+            frames->shown.display_revision == old.display_revision;
         if (duration > 0 && retained) {
           // SVG, GLB and software documents follow the old embedded-view
           // fade-through-background path. Only native media overlaps.
@@ -556,34 +599,52 @@ extern "C" int ff_host(int argc, char** argv) {
       const auto submitted =
           presentation.draw(surface, drawing, playback, backdrop, backdrop_opacity, blend);
       if (submitted) {
-        // Surface storage belongs to this frame loop. submit() uses only that
-        // storage and the display. Socket commands may replace Playback's
-        // occurrences while the driver waits, invalidating drawing and commit.
-        if (!swap_control.submit([&] { presentation.submit(*submitted); })) return;
-      }
-      if (submitted && !commit.empty() && configuration_ready && unobscured && blend.opacity > 0)
-        playback.presented(commit);
-      if (submitted && drawing && configuration_ready && unobscured && blend.opacity > 0) {
-        if (staged_composition) {
-          auto observed = drawing->display;
-          for (auto key : {"margin", "scaling", "background"}) observed[key] = blend.stage->at(key);
-          playback.composed(drawing->id, drawing->display_revision, &observed);
-        } else {
-          playback.composed(drawing->id, drawing->display_revision);
+        // Snapshot ownership before SwapControl can run another command.
+        // A command can invalidate playback, never the submitted page.
+        Receipt r;
+        if (drawing && configuration_ready && blend.opacity > 0) {
+          r.id = drawing->id;
+          r.revision = drawing->display_revision;
+          r.compose = unobscured;
+          if (unobscured)
+            r.commit = commit;
+          if (staged_composition) {
+            r.observed = drawing->display;
+            for (auto key : {"margin", "scaling", "background"})
+              (*r.observed)[key] = blend.stage->at(key);
+          }
         }
-      }
-      if (submitted && drawing && configuration_ready && blend.opacity > 0) {
-        if (auto it = clients.find(drawing->id); it != clients.end()) it->second->did_present();
-        if (auto it = media.find(drawing->id); it != media.end()) it->second->did_present();
-      }
-      if (submitted && backdrop) {
-        auto it = clients.find(backdrop_id);
-        if (it != clients.end()) it->second->did_present();
+        bool current =
+            swap_control.submit([&] { presentation.submit(*submitted); });
+        if (!current && !getenv("FF_KMS_CARD"))
+          return;
+        r.swap = presentation.swap_serial();
+        if (auto it = clients.find(r.id); it != clients.end())
+          it->second->did_present();
+        if (auto it = media.find(r.id); it != media.end())
+          r.media_frame = it->second->submitted();
+        if (backdrop) {
+          auto it = clients.find(backdrop_id);
+          if (it != clients.end())
+            it->second->did_present();
+        }
+        if (!current) {
+          r.commit.clear();
+          r.compose = false;
+        }
+        if (getenv("FF_KMS_CARD"))
+          pending_flip = std::move(r);
+        else
+          complete(r);
+        if (!current)
+          return;
       }
       if (submitted) {
         stage_fading = staged_composition || blend.opacity == 0;
-        if (apply_final_configuration) transition->settling = true;
-        if (transition_complete) transition.reset();
+        if (apply_final_configuration)
+          transition->settling = true;
+        if (transition_complete)
+          transition.reset();
       }
       sync_input();
       for (auto it = clients.begin(); it != clients.end();) {
@@ -610,14 +671,47 @@ extern "C" int ff_host(int argc, char** argv) {
       ff::reap_media_workers();
       ff::reap_public_browsers();
     };
+    const bool physical = getenv("FF_KMS_CARD");
+    int timer =
+        physical ? timerfd_create(CLOCK_MONOTONIC, TFD_CLOEXEC | TFD_NONBLOCK)
+                 : -1;
     while (!stopping) {
       frame();
+      if (physical) {
+        std::vector<int> fds;
+        auto deadline = presentation.wake(fds);
+        server.watch(fds);
+        for (auto &[id, c] : clients)
+          c->watch(fds);
+        for (auto &[id, c] : media)
+          fds.push_back(c->wake_fd());
+        // Non-graphics service bound for lifecycle, worker failures and
+        // playlist deadlines.
+        auto limit = ff::mono_ns() + 50000000;
+        if (!deadline || deadline > limit)
+          deadline = limit;
+        itimerspec t{};
+        t.it_value = {deadline / 1000000000, deadline % 1000000000};
+        if (timerfd_settime(timer, TFD_TIMER_ABSTIME, &t, nullptr))
+          throw std::runtime_error("output deadline");
+        std::vector<pollfd> wait{{timer, POLLIN, 0}};
+        for (int fd : fds)
+          if (fd >= 0)
+            wait.push_back({fd, POLLIN, 0});
+        if (poll(wait.data(), wait.size(), -1) < 0 && errno != EINTR)
+          throw std::runtime_error("display wait");
+        if (getenv("FF_KMS_TRACE"))
+          fprintf(stderr, "wake ns=%ld\n", ff::mono_ns());
+        continue;
+      }
       // Wake for the two events a composited frame waits on: Cage presenting
       // the last one and the browser committing the next (see loop_wait.hpp).
       std::vector<int> wake{presentation.wake_fd()};
       for (const auto& [id, client] : clients) wake.push_back(client->wake_fd());
       ff::loop_wait(wake, std::chrono::milliseconds(1), std::chrono::milliseconds(4));
     }
+    if (timer >= 0)
+      close(timer);
     playback.release_input();
     clients.clear();
     media.clear();

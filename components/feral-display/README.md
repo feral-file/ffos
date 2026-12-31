@@ -1,6 +1,6 @@
 # feral-display
 
-`feral-display` is the FF1 display component, pacman package, and installed executable. Its C++ host runs under Cage, receives signed DP-1 playback plans from `feral-controld` over its private Unix socket, and owns scheduling, SQLite state, labels, device panels, cursor routing, and worker recovery.
+`feral-display` is the FF1 display component, pacman package, and installed executable. Its C++ host owns atomic KMS by default, receives signed DP-1 playback plans from `feral-controld` over its private Unix socket, and owns scheduling, SQLite state, labels, device panels, cursor routing, and worker recovery.
 
 | Artwork | Worker |
 |---|---|
