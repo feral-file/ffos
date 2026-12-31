@@ -116,9 +116,9 @@ func TestOnlyAPhoneOwnerAnswers(t *testing.T) {
 		d.expectCode(c, d.cmdClaims(c, CmdListConfirmations, `{}`), CodePermissionDenied)
 	}
 	d.expectCode(browser, d.cmdClaims(browser, "factoryReset", `{}`), CodeConfirmationRequired)
-	// Phones and ff-cli keep running everything directly.
+	// Phones run everything directly, and ff-cli all but opening SSH.
 	d.expectExecute(phone, d.cmdClaims(phone, "factoryReset", `{}`))
-	d.expectExecute(cli, d.cmdClaims(cli, "sshAccess", sshReq))
+	d.expectExecute(cli, d.cmdClaims(cli, "factoryReset", `{}`))
 }
 
 func TestAuthorityCommandsAfterConfirmation(t *testing.T) {
@@ -201,11 +201,43 @@ func TestBrowserCannotChangeAnOwnerOfAnotherKind(t *testing.T) {
 	d.expectCode(browser, d.cmdClaims(browser, CmdRevokeController, `{"ctl":"`+kid.ctl+`"}`), CodeConfirmationRequired)
 	d.advance(confirmationInterval)
 	d.expectCode(browser, d.cmdClaims(browser, CmdRevokeController, `{"ctl":"`+other.ctl+`"}`), CodeConfirmationRequired)
-	// An owner of another kind does it as before, the last phone excepted.
-	d.expectOK(cli, d.cmdClaims(cli, CmdRevokeController, `{"ctl":"`+other.ctl+`"}`))
-	if r := d.expectCode(cli, d.cmdClaims(cli, CmdRevokeController, `{"ctl":"`+phone.ctl+`"}`), CodeCommandFailed); string(r.Res) != `{"error":"last_owner"}` {
-		t.Fatalf("revoking the last phone: %s", r.Res)
+	// A phone does it as before.
+	d.expectOK(phone, d.cmdClaims(phone, CmdRevokeController, `{"ctl":"`+other.ctl+`"}`))
+}
+
+// ff-cli decides nobody's access but its own, and opens SSH only with a
+// phone's yes (§5.8). Everything else it runs directly.
+func TestCliManagesNobodyAndAsksForSSH(t *testing.T) {
+	phone, cli, kid := newTestCtl(t, "phone"), newTestCtl(t, "cli"), newTestCtl(t, "kid")
+	d := newTestDevice(t, platformGrant(phone, RoleOwner, "ios"), platformGrant(cli, RoleOwner, "cli"),
+		platformGrant(kid, RoleController, "ios"))
+	for _, rc := range []RequestClaims{
+		d.cmdClaims(cli, CmdRevokeController, `{"ctl":"`+phone.ctl+`"}`),
+		d.cmdClaims(cli, CmdRevokeController, `{"ctl":"`+kid.ctl+`"}`),
+		d.cmdClaims(cli, CmdApproveController, `{"ctl":"`+kid.ctl+`","role":"owner"}`),
+		d.cmdClaims(cli, CmdRegisterController, registerReq(t, newTestCtl(t, "mine"), RoleController, "")),
+		d.cmdClaims(cli, CmdRegisterController, registerReq(t, cli, RoleOwner, "")),
+		d.cmdClaims(cli, CmdReleaseOwnership, `{}`),
+	} {
+		d.expectCode(cli, rc, CodePermissionDenied)
 	}
+	d.expectOK(cli, d.cmdClaims(cli, CmdListControllers, `{}`))
+	d.expectExecute(cli, d.cmdClaims(cli, "shutdown", `{}`))
+	d.expectExecute(cli, d.cmdClaims(cli, "sshAccess", `{"enabled":false}`))
+
+	// Opening SSH waits for the phone, and the yes is for that request.
+	d.expectCode(cli, d.cmdClaims(cli, "sshAccess", sshReq), CodeConfirmationRequired)
+	d.expectOK(phone, d.answer(phone, d.questions(phone)[0].ID, "true"))
+	d.expectExecute(cli, d.cmdClaims(cli, "sshAccess", sshReq))
+	d.expectCode(cli, d.cmdClaims(cli, "sshAccess", sshReq), CodeConfirmationRequired)
+
+	// It still removes itself.
+	d.expectOK(cli, d.cmdClaims(cli, CmdRevokeController, `{"ctl":"`+cli.ctl+`"}`))
+
+	// Without a phone owner there is nobody to ask: SSH stays shut.
+	d = newTestDevice(t, platformGrant(cli, RoleOwner, "cli"))
+	d.expectCode(cli, d.cmdClaims(cli, "sshAccess", sshReq), CodePermissionDenied)
+	d.expectExecute(cli, d.cmdClaims(cli, "factoryReset", `{}`))
 }
 
 // The phone is where ownership ends (§5.5): the last one does not leave
@@ -218,8 +250,6 @@ func TestLastPhoneLeavesOnlyByRelease(t *testing.T) {
 	for _, rc := range []RequestClaims{
 		d.cmdClaims(phone, CmdRevokeController, `{"ctl":"`+phone.ctl+`"}`),
 		d.cmdClaims(phone, CmdApproveController, `{"ctl":"`+phone.ctl+`","role":"controller"}`),
-		d.cmdClaims(cli, CmdRevokeController, `{"ctl":"`+phone.ctl+`"}`),
-		d.cmdClaims(cli, CmdApproveController, `{"ctl":"`+phone.ctl+`","role":"controller"}`),
 	} {
 		if r := d.expectCode(signerOf(rc, phone, cli), rc, CodeCommandFailed); string(r.Res) != `{"error":"last_owner"}` {
 			t.Fatalf("%s: %s", rc.Cmd, r.Res)
@@ -324,12 +354,9 @@ func TestRegisterKeepsThePlatformOfAnActiveGrant(t *testing.T) {
 	relabel := func(role Role) string {
 		return `{"sig":` + string(sig) + `,"enc":` + string(enc) + `,"label":"cli","platform":"ios","role":"` + string(role) + `"}`
 	}
-	d.expectOK(cli, d.cmdClaims(cli, CmdRegisterController, relabel(RoleOwner)))
+	d.expectOK(phone, d.cmdClaims(phone, CmdRegisterController, relabel(RoleOwner)))
 	if g, _ := d.a.store.Grant(cli.ctl); g.Platform != "cli" {
 		t.Fatalf("the computer became %q", g.Platform)
-	}
-	if r := d.expectCode(cli, d.cmdClaims(cli, CmdRevokeController, `{"ctl":"`+phone.ctl+`"}`), CodeCommandFailed); string(r.Res) != `{"error":"last_owner"}` {
-		t.Fatalf("revoking the last phone: %s", r.Res)
 	}
 	// Registering an owner as a controller is a demotion, and is reported.
 	rc := d.cmdClaims(phone, CmdRegisterController, relabel(RoleController))

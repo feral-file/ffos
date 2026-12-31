@@ -87,7 +87,7 @@ func newTestCtl(t testing.TB, label string) *testCtl {
 func (c *testCtl) grant(role Role) Grant {
 	var nk [32]byte
 	copy(nk[:], []byte("nk-"+c.label+"-0123456789abcdefghijklmnop"))
-	return Grant{Ctl: c.ctl, Sig: c.sigPub, Enc: c.encPub, Role: role, Label: c.label, Platform: "cli",
+	return Grant{Ctl: c.ctl, Sig: c.sigPub, Enc: c.encPub, Role: role, Label: c.label, Platform: "ios",
 		CreatedAt: 1, ApprovedBy: approvedByInvitation, NK: nk}
 }
 

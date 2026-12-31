@@ -564,3 +564,12 @@ func TestShowPairingQRDoesNotPaintAfterEnrollmentDuringGate(t *testing.T) {
 	assert.Contains(t, run(t, false), "claim", "baseline: the gate passes and the QR paints")
 	assert.NotContains(t, run(t, true), "claim", "an owner enrolled during the gate: no topic QR")
 }
+
+// SSH always ends: no duration, or one past the bound, gets the bound.
+func TestSshTtlIsBounded(t *testing.T) {
+	zero, hour, week := 0, 3600, 7*86400
+	assert.Equal(t, maxSshTtlSeconds, normalizeSshTtlSeconds(nil))
+	assert.Equal(t, maxSshTtlSeconds, normalizeSshTtlSeconds(&zero))
+	assert.Equal(t, maxSshTtlSeconds, normalizeSshTtlSeconds(&week))
+	assert.Equal(t, 3600, normalizeSshTtlSeconds(&hour))
+}

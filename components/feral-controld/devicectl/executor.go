@@ -2410,10 +2410,8 @@ func (e *executor) setSshAccess(ctx context.Context, args []byte) (interface{}, 
 		}
 
 		ttlSeconds := normalizeSshTtlSeconds(cmdArgs.TTLSeconds)
-		var expiresAt *time.Time
-		if ttlSeconds > 0 {
-			expiresAtValue := time.Now().Add(time.Duration(ttlSeconds) * time.Second)
-			expiresAt = &expiresAtValue
+		expiresAt := time.Now().Add(time.Duration(ttlSeconds) * time.Second)
+		{
 			if err := e.scheduleSshDisable(ctx, ttlSeconds); err != nil {
 				e.logger.Error("Failed to schedule SSH disable timer, rolling back SSH access",
 					zap.Error(err),
@@ -2453,15 +2451,13 @@ func (e *executor) setSshAccess(ctx context.Context, args []byte) (interface{}, 
 	}, nil
 }
 
+// maxSshTtlSeconds is the longest SSH stays open: it always ends on its own,
+// and a request that names no end, or a later one, gets this.
+const maxSshTtlSeconds = 86400
+
 func normalizeSshTtlSeconds(ttlSeconds *int) int {
-	if ttlSeconds == nil {
-		return 0
-	}
-	if *ttlSeconds <= 0 {
-		return 0
-	}
-	if *ttlSeconds > 86400 {
-		return 86400
+	if ttlSeconds == nil || *ttlSeconds <= 0 || *ttlSeconds > maxSshTtlSeconds {
+		return maxSshTtlSeconds
 	}
 	return *ttlSeconds
 }

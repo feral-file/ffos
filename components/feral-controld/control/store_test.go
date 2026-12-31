@@ -80,7 +80,7 @@ func TestCorruptStoreLocks(t *testing.T) {
 		"negative createdAt": edit(identityFile, `"createdAt":1`, `"createdAt":-1`),
 		"identity extra":     edit(identityFile, `{"v":1`, `{"v":1,"dev":"x"`),
 		"dir is a file":      func(m *MemFS) { _ = m.RemoveAll("/s/control"); m.SetFile("/s/control", []byte("x")) },
-		"bad platform":       edit(grantsFile, `"platform":"cli"`, `"platform":"windows"`),
+		"bad platform":       edit(grantsFile, `"platform":"ios"`, `"platform":"windows"`),
 		"bad approvedBy":     edit(grantsFile, `"approvedBy":"invitation"`, `"approvedBy":"someone"`),
 		"label too long":     edit(grantsFile, `"label":"owner"`, `"label":"`+strings.Repeat("x", 65)+`"`),
 		"identity point off": edit(identityFile, `"x":"`, `"x":"A`),

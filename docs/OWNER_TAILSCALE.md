@@ -45,7 +45,9 @@ the agent, inspect `tailscale ip -4` and use an existing SSH
 key (or generate one without overwriting an existing key). Keep the private key
 on that computer. Confirm the FF1's physical ID and LAN SSH host fingerprint.
 
-Use the existing temporary support grant for bootstrap:
+Use the existing temporary support grant for bootstrap. `ff-cli ssh enable`
+waits until an owner allows it in the Feral File app on a phone; a device no
+phone owns does not open SSH for ff-cli:
 
 ```sh
 ff-cli ssh enable --pubkey ~/.ssh/id_ed25519.pub --ttl 30m -d "<device-name>"

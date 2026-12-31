@@ -22,6 +22,7 @@ const (
 
 const (
 	platformOther = "other"
+	platformCLI   = "cli"
 	// confirmationTTL covers noticing the browser's message, finding the
 	// phone and opening the app: there is no push notification.
 	confirmationTTL = 5 * 60
@@ -89,16 +90,54 @@ func isPhoneOwner(g Grant, now int64) bool {
 // out. The last_owner rule (leavesNoOwner) keeps the last phone from leaving
 // other owners behind, so that is a device no phone ever owned, or one from
 // firmware before the rule.
+//
+// ff-cli asks for one thing only, opening SSH: it is root on the device, and
+// ff-cli's keys are a file any program of its user can copy.
 func (a *Authority) needsConfirmation(g Grant, c RequestClaims, now int64) bool {
-	if g.Platform != platformOther || TierOf(c.Cmd) != TierOwner || unconfirmedOwnerCommands[c.Cmd] || isSelfRevoke(c, g.Ctl) {
+	switch {
+	case g.Platform == platformCLI:
+		if !opensSSH(c) {
+			return false
+		}
+	case g.Platform != platformOther || TierOf(c.Cmd) != TierOwner || unconfirmedOwnerCommands[c.Cmd] || isSelfRevoke(c, g.Ctl):
 		return false
 	}
+	return a.hasPhoneOwner(now)
+}
+
+func (a *Authority) hasPhoneOwner(now int64) bool {
 	for _, o := range a.store.Grants() {
 		if isPhoneOwner(o, now) {
 			return true
 		}
 	}
 	return false
+}
+
+// opensSSH reports whether c is sshAccess{"enabled":true}. Read as the
+// executor reads it; a request that does not parse opens nothing.
+func opensSSH(c RequestClaims) bool {
+	var m struct {
+		Enabled bool `json:"enabled"`
+	}
+	return c.Cmd == string(commands.CMD_SSH_ACCESS) && json.Unmarshal(c.Req, &m) == nil && m.Enabled
+}
+
+// cliRefused reports what no ff-cli grant does, with or without a phone's
+// yes (§5.8). Who has access is decided on the phone: ff-cli lists
+// controllers and removes itself, and adds, changes or removes nobody else.
+// And it opens SSH only where a phone owner can be asked.
+func (a *Authority) cliRefused(g Grant, c RequestClaims, now int64) bool {
+	if g.Platform != platformCLI {
+		return false
+	}
+	switch c.Cmd {
+	case CmdRegisterController, CmdApproveController, CmdReleaseOwnership:
+		return true
+	case CmdRevokeController:
+		return !isSelfRevoke(c, g.Ctl)
+	}
+	return opensSSH(c) && !a.hasPhoneOwner(now)
 }
 
 // browserChangesOwner reports whether g, a browser, asks to decide who owns

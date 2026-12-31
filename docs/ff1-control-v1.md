@@ -548,24 +548,27 @@ controller is `permission_denied`. A sole owner revoking itself still fails
 The default way to add a controller (a second phone, ff-cli, a browser): the
 controller shows its keys, and an owner who scans them registers them on the
 FF1. Like adding an SSH key, nothing is requested from the device by the
-newcomer and no approval code is compared.
+newcomer. Before adding, the owner compares a six-digit pairing code that
+both sides show (§5.6.5).
 
 1. The controller generates its `sig`/`enc` keys, an ephemeral P-256
-   **minter key**, a 16-byte pairing secret `ps`, and a pairing
-   `channelId` (`crypto.randomUUID()`). It joins that channel on the relay
+   **minter key**, a 16-byte pairing secret `ps`, a 16-byte pairing-code
+   nonce `nc`, and a pairing `channelId` (`crypto.randomUUID()`). It joins that channel on the relay
    carrier (`/v2/channels/{channelId}/connections`) and shows the
    controller QR (§5.6.1) on its screen or terminal, plus the same string
    for pasting. The Feral File app shows it as the app link of §5.6.1.1,
    so the owner's system camera opens the app; ff-cli shows the bare
    string. Either way the text for pasting is the bare string.
-2. The owner's app scans it or opens its link, picks the FF1 (or takes the
-   one the link names, §5.6.1.1), the role and an optional expiry, and
-   sends `registerController` (§5.6.4) under its owner grant. Its review
-   step names the FF1 the controller will be added to and SHOULD warn the
-   owner to add only a controller they expect to add (§13: a link can come
-   from anyone, and no code comparison would tell its maker apart).
+2. The owner's app scans it or opens its link, joins the channel and
+   exchanges nonces with the controller (§5.6.5). Its review step shows the
+   pairing code, names the FF1 the controller will be added to (the one the
+   owner picked, or the one the link names, §5.6.1.1) and asks the owner to
+   add only when the controller shows the same code. The owner picks the
+   role and an optional expiry, and only then does the app send
+   `registerController` (§5.6.4) under its owner grant. Without a code the
+   app adds nothing.
 3. Only after a **verified** `ok:true` reply whose `res.ctl` is
-   `thumb(QR sig)` does the owner's app join the channel and send the sealed
+   `thumb(QR sig)` does the owner's app send the sealed
    result (§5.6.2) to the controller's connection. If the owner declines, it
    sends `outcome:"rejected"`.
 4. The controller opens and checks the result (§5.6.3), pins `profile`, and
@@ -584,7 +587,7 @@ accepted residual (§13), as is a link opened in a browser.
 
 #### 5.6.1 Controller QR
 
-`ff1-ctl:1|<channelId>|<minterKey>|<sig.x>|<sig.y>|<enc.x>|<enc.y>|<ps>|<platform>|<label>`
+`ff1-ctl:2|<channelId>|<minterKey>|<sig.x>|<sig.y>|<enc.x>|<enc.y>|<ps>|<cc>|<platform>|<label>`
 
 - `channelId`: 16–64 characters of `[A-Za-z0-9_-]` (a UUID fits). The
   relay accepts 1–128, so the controller generating it and the owner
@@ -595,12 +598,17 @@ accepted residual (§13), as is a link opened in a browser.
 - `sig.x` … `enc.y`: the JWK `x`/`y` coordinates (`b64u` of 32 bytes); each
   pair MUST be a point on P-256.
 - `ps`: `b64u` of exactly 16 bytes, unpadded.
+- `cc`: `b64u` of exactly 16 bytes, the first 16 bytes of
+  SHA-256(`nc`), the commitment to the controller's pairing-code nonce
+  (§5.6.5).
 - `platform`: as in §5.
 - `label`: the rest of the string, as in §5 (1–64 characters, no control or
   formatting characters). It is last so it may contain `|`: a parser splits
-  the part after the prefix **at most 9 times**.
-- A parser MUST reject anything else. The QR is about 350 bytes; at error
-  correction level H it is QR version 20 or below.
+  the part after the prefix **at most 10 times**.
+- A parser MUST reject anything else, `ff1-ctl:1|` included: version 1 had
+  no `cc`, so nothing could be compared, and an owner's app tells its
+  person to update the program that showed it. The QR is about 375 bytes;
+  at error correction level H it is QR version 20 or below.
 
 ##### 5.6.1.1 App-link envelope
 
@@ -638,7 +646,8 @@ opens the owner's app:
   sealed result (§5.6.3), so a wrong `d` only sends the owner to the wrong
   device's review, where they decide.
 - The envelope changes neither the payload nor the derivation: `salt` stays
-  `SHA-256("ff1-ctl:1|" + channelId)` (§5.6.2).
+  `SHA-256("ff1-ctl:1|" + channelId)` (§5.6.2), as it was under QR
+  version 1.
 - The reference is `control.ControllerLink` / `ParseControllerLink`; the
   `controller-link.json` vectors (§12) pin both directions.
 - Percent-encoding makes the link longer than the payload (~480 bytes for a
@@ -718,6 +727,57 @@ idempotent per `ctl`:
 - `approveController` keeps its two uses: granting a pending LAN request and
   changing an active grant's role in place (§5.5). Adding new keys is
   `registerController`.
+
+#### 5.6.5 Pairing code
+
+Nothing else lets the owner check that the keys their app scanned are the
+keys of the program in front of them: a code replaced on the way (another
+picture, a forwarded link) would be added like the real one. So both sides
+show the same six digits, and the owner adds only when they match. The code
+is compared by eye, never typed.
+
+Two messages on the pairing channel, each a relay frame's payload, exactly
+these members:
+
+- owner → controller: `{"v":1,"type":"ff1_controller_code_nonce","na":b64u(16)}`
+- controller → owner: `{"v":1,"type":"ff1_controller_code_reveal","nc":b64u(16)}`
+
+`code` = the six decimal digits, zero-padded, of
+`uint32be(SHA-256(UTF-8 "ff1-controller-code/v1|" + qr + "|" + na + "|" + nc)[0:4]) mod 1000000`,
+where `qr` is the §5.6.1 payload exactly as the controller shows it (never
+the app link around it) and `na`, `nc` are the `b64u` strings.
+
+- **Owner's app.** After parsing the QR it makes a random 16-byte `na`,
+  joins the channel and sends the nonce message, again every few seconds
+  until a reveal arrives (the relay keeps nothing). It accepts only a
+  reveal whose `nc` is 16 bytes with `SHA-256(nc)[0:16]` equal to the QR's
+  `cc`, shows the code, and offers Add only with it. One `na` per scanned
+  code: a rescan starts over.
+- **Controller.** It takes the **first** well-formed nonce message, sends
+  the reveal and shows the code with words to the effect of "add only if
+  the app shows this number". The same `na` again gets the reveal again; a
+  different `na` is ignored, and the code never changes for this QR.
+
+Why both nonces, and why `cc`. A hash of the QR alone could be matched
+before anything is shown: about 20 bits fall to generating keys until the
+digits agree (§5.4). `na` is made after the scan, so a replaced QR was
+finished before its maker could know it. But the maker can stand between
+the two: take the app's `na`, and hand the real controller an `na'` of its
+choosing. With `na` alone it would try `na'` values until the real
+controller's code equals the app's, a million hashes. `nc` stops that: the
+real controller's code depends on a value its sender learns only after
+`na'` is fixed. And `cc` stops the mirror image: the maker's own reveal to
+the app was fixed in the QR before `na` existed.
+
+What it does not do: a program that imitates the extension or ff-cli shows
+its own QR and its own matching number. The number says that the app
+scanned the keys behind that screen, not what that screen is. Whoever sees
+the QR can also answer it first as an FF1 of their own (§5.6.3 pins what the
+sealed result says); the controller is then paired with that one, and no
+confirmation on the controller's side is asked for it.
+
+The reference is `control.PairingCode`; `controller-code.json` (§12) pins
+the function and the reveals a client refuses.
 
 ### 5.7 Display grants
 
@@ -844,7 +904,27 @@ cannot use and reports `device_unsupported`.
 A browser is the easiest controller to take over, so an owner grant whose
 `platform` is `other` runs a sensitive command only after a phone owner said
 yes to exactly that command. A phone owner is an active owner grant whose
-`platform` is `ios` or `android`. Every other grant is unaffected.
+`platform` is `ios` or `android`. ff-cli (`platform` `cli`) asks for one
+command, below. Every other grant is unaffected.
+
+**ff-cli.** Its keys are a file any program of its user can copy, and it is
+there for automation, so it is asked little and may do less:
+
+- `sshAccess` with `enabled` true needs a phone's yes like a browser's
+  commands do, by the same question and answer. The yes is for that request,
+  its public key and `ttlSeconds` included. On a device with no phone owner
+  it is `permission_denied`: ff-cli never opens SSH unasked. Closing SSH
+  asks nobody.
+- ff-cli decides nobody's access but its own. `registerController`,
+  `approveController`, `releaseOwnership` and `revokeController` of any
+  `ctl` but its own are `permission_denied`, for owners and controllers
+  alike, and no phone is asked. It lists controllers and removes itself.
+- Every other command runs directly, `factoryReset`, `startWifiSetup` and
+  `shutdown` among them.
+
+SSH always ends: `ttlSeconds` omitted, `0` or over 86400 is 86400 (24 hours),
+for every sender, and the reply's `ttlSeconds` and `expiresAt` say what was
+applied.
 
 **Which commands.** Every owner-tier command, unknown names included, except
 the ones listed in `control/confirm.go` (`unconfirmedOwnerCommands`). Today
@@ -925,7 +1005,7 @@ reset that does not go through the browser helps.
 
 **What it does not cover.** `platform` is what the controller called itself,
 shown to the owner who added it. A program that claims to be `cli` is trusted
-like ff-cli. Playback, input, `shutdown`, updates and the other commands in
+like ff-cli, and one that claims to be a phone is asked nothing. Playback, input, `shutdown`, updates and the other commands in
 the list run directly.
 
 ## 6. Replay window
@@ -1894,6 +1974,10 @@ reply rather than `bad_envelope`.
   `negative/controller-qr.json` (`kind:"controllerQR"`): `cases` of a `qr`
   string and, for valid ones, its parsed `channelId`, `minterKey`, `ctl`,
   `sig`, `enc` (canonical JWK JSON), `ps`, `platform`, `label`.
+- Pairing code (§5.6.5). `positive/controller-code.json` and
+  `negative/controller-code.json` (`kind:"controllerCode"`): `cases` of a
+  `qr`, `na`, `nc` and, when positive, the `code`; a negative case is a
+  pair of nonces for which a client shows no code.
 - App-link envelope (§5.6.1.1). `positive/controller-link.json` and
   `negative/controller-link.json` (`kind:"controllerLink"`): `cases` of a
   `link` and, for valid ones, the `qr` payload it carries and the `deviceId`
@@ -2327,8 +2411,11 @@ showed what goes wrong without them.
    owner grant nobody holds. Such an owner's Remove is blocked ("add another
    phone first"), and it gives the device up with `releaseOwnership`.
 8. **Registration.** A controller adds itself only through §5.6: it shows
-   its QR, waits for a sealed result that passes §5.6.3, and treats a
-   timeout as "not completed". An owner app sends `approved` only after a
+   its QR, shows the pairing code once an owner's nonce arrives (§5.6.5),
+   waits for a sealed result that passes §5.6.3, and treats a
+   timeout as "not completed". An owner app sends `registerController`
+   only after its person saw the pairing code, refuses a version 1 code
+   with words to update the program that showed it, and sends `approved` only after a
    verified `registerController` reply whose `res.ctl` is `thumb` of the
    scanned `sig`. A `topicId` in the result is stored for the legacy relayer
    route only.
