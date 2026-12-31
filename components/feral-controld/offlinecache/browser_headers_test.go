@@ -39,3 +39,40 @@ func TestRefetchedBodyOwnsBrowserPolicy(t *testing.T) {
 	require.Zero(t, resource.BrowserPolicyVersion)
 	require.Empty(t, resource.HeaderFields)
 }
+
+func TestAnonymousPublicOriginVariant(t *testing.T) {
+	const source = "https://fixture.test/work"
+	for _, tc := range []struct {
+		name, vary, origin, policy, request string
+		want                                bool
+	}{
+		{"public", "Origin, Accept-Encoding", "*", "public, max-age=12", "", true},
+		{"reflected", "Origin", "https://fixture.test", "public", "", false},
+		{"no wildcard", "Origin", "", "public", "", false},
+		{"no public", "Origin", "*", "max-age=12", "", false},
+		{"private", "Origin", "*", "public, private=Set-Cookie", "", false},
+		{"no store", "Origin", "*", "public, no-store", "", false},
+		{"cookie", "Origin", "*", "public", "Cookie", false},
+		{"auth", "Origin", "*", "public", "Authorization", false},
+		{"origin sent", "Origin", "*", "public", "Origin", false},
+		{"other variant", "Origin, Cookie", "*", "public", "", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			req := httptest.NewRequest(http.MethodGet, source, nil)
+			if tc.request != "" {
+				req.Header.Set(tc.request, "value")
+			}
+			resp := &http.Response{StatusCode: 200, Request: req, Header: http.Header{"Vary": {tc.vary}, "Access-Control-Allow-Origin": {tc.origin}, "Cache-Control": {tc.policy}}}
+			r := Resource{URL: source}
+			r.captureBodyHeaders(resp)
+			require.Equal(t, tc.want, r.BrowserPolicyVersion == 2)
+			if tc.want {
+				require.Contains(t, r.HeaderFields, HeaderField{"Vary", tc.vary})
+				require.Contains(t, r.HeaderFields, HeaderField{"Access-Control-Allow-Origin", "*"})
+				resp.Header.Set("Set-Cookie", "id=1")
+				r.captureBodyHeaders(resp)
+				require.Zero(t, r.BrowserPolicyVersion)
+			}
+		})
+	}
+}

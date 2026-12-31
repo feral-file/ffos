@@ -99,3 +99,9 @@ the bounded resource list. Controld keeps the document and other usable
 responses, reports partial coverage, and skips refetching the error.
 A work that requires a live API or blockchain RPC can still use its own
 offline fallback. Partial coverage does not promise identical playback.
+
+For an anonymous GET that FF1 refetches at the original URL, replay also
+accepts `Vary: Origin` when the server explicitly declares public caching
+and wildcard CORS. The original response fields remain intact. Cookie,
+authorization, origin-specific and private variants remain unsupported.
+The online freshness rules and imported capsule checks are unchanged.

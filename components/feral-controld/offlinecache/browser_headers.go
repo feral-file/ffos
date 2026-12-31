@@ -14,6 +14,41 @@ type HeaderField struct {
 }
 
 func browserReplayHeaders(raw map[string]string) ([]HeaderField, bool) {
+	return replayFields(raw, false)
+}
+
+// Only the anonymous representation fetched by FF1 can opt into this
+// exception. Keep Vary and the original CORS fields for Chromium. Neither
+// capsule imports nor live HTTP cache freshness get this exception.
+func publicOriginVariant(resp *http.Response) bool {
+	req := resp.Request
+	if req.Method != http.MethodGet || req.URL.User != nil || len(req.Header.Values("Origin")) != 0 || len(req.Header.Values("Cookie")) != 0 || len(req.Header.Values("Authorization")) != 0 {
+		return false
+	}
+	origins := resp.Header.Values("Access-Control-Allow-Origin")
+	if len(origins) != 1 || origins[0] != "*" {
+		return false
+	}
+	// Reject quoted directives instead of splitting a quoted comma as public.
+	policy := strings.Join(resp.Header.Values("Cache-Control"), ",")
+	if strings.Contains(policy, `"`) {
+		return false
+	}
+	public := false
+	for _, field := range strings.Split(policy, ",") {
+		field = strings.ToLower(strings.TrimSpace(field))
+		name, _, _ := strings.Cut(field, "=")
+		switch strings.TrimSpace(name) {
+		case "public":
+			public = public || field == "public"
+		case "private", "no-store", "no-cache":
+			return false
+		}
+	}
+	return public
+}
+
+func replayFields(raw map[string]string, allowOrigin bool) ([]HeaderField, bool) {
 	var fields []HeaderField
 	supported := true
 	names := make([]string, 0, len(raw))
@@ -37,7 +72,8 @@ func browserReplayHeaders(raw map[string]string) ([]HeaderField, bool) {
 			continue
 		case "Vary":
 			for _, variant := range strings.Split(value, ",") {
-				if !strings.EqualFold(strings.TrimSpace(variant), "Accept-Encoding") {
+				variant = strings.TrimSpace(variant)
+				if !strings.EqualFold(variant, "Accept-Encoding") && !(allowOrigin && strings.EqualFold(variant, "Origin")) {
 					supported = false
 				}
 			}
@@ -67,7 +103,7 @@ func (r *Resource) captureBodyHeaders(resp *http.Response) {
 	for name, vs := range resp.Header {
 		raw[name] = strings.Join(vs, "\n")
 	}
-	if fields, ok := browserReplayHeaders(raw); ok {
+	if fields, ok := replayFields(raw, publicOriginVariant(resp)); ok {
 		r.BrowserPolicyVersion = 2
 		r.HeaderFields = fields
 	}
