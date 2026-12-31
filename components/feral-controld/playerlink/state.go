@@ -80,13 +80,16 @@ type Snapshot struct {
 	PresentedPlaylist    json.RawMessage `json:"presentedPlaylist"`
 	PresentedPlaylistRef *PlaylistRef    `json:"presentedPlaylistRef,omitempty"`
 	PresentedPlaylistURL string          `json:"presentedPlaylistUrl"`
-	Context              string          `json:"context"`
-	Stopped              bool            `json:"stopped"`
-	Sleeping             bool            `json:"sleeping"`
-	Paused               bool            `json:"paused"`
-	MediaPaused          bool            `json:"mediaPaused"`
-	Loop                 string          `json:"loop"`
-	Shuffle              bool            `json:"shuffle"`
+	// CohortPlaylistURL is the playlist URL of the timed cast the player
+	// holds, started or not; "" for an inline one, nil when there is none.
+	CohortPlaylistURL *string `json:"cohortPlaylistUrl,omitempty"`
+	Context           string  `json:"context"`
+	Stopped           bool    `json:"stopped"`
+	Sleeping          bool    `json:"sleeping"`
+	Paused            bool    `json:"paused"`
+	MediaPaused       bool    `json:"mediaPaused"`
+	Loop              string  `json:"loop"`
+	Shuffle           bool    `json:"shuffle"`
 	// Order lists the current playlist's document indices in play order. It
 	// differs from document order only while shuffled.
 	Order []int `json:"order,omitempty"`
@@ -132,6 +135,23 @@ func (s Snapshot) HoldsPlayback() bool {
 		return false
 	}
 	return s.PlaylistRef != nil && s.PlaylistRef.ItemCount > 0
+}
+
+// PlaysPlaylistURL reports whether what the player is on was cast from url.
+func (s Snapshot) PlaysPlaylistURL(url string) bool {
+	if s.WaitingSource != nil {
+		return s.WaitingSource.PlaylistURL == url
+	}
+	return !s.Stopped && s.PlaylistRef != nil && s.PlaylistRef.ItemCount > 0 && s.PlaylistURL == url
+}
+
+// HasPendingCast reports a scheduled cast, or a timed cast of another source
+// than url that has not taken the screen: replacing url would cancel either.
+func (s Snapshot) HasPendingCast(url string) bool {
+	if len(s.Schedule) > 0 && string(s.Schedule) != "null" {
+		return true
+	}
+	return s.CohortPlaylistURL != nil && *s.CohortPlaylistURL != url
 }
 
 // ArtworkPermissions is the part of the player's global grants that controld

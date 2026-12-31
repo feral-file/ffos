@@ -906,6 +906,18 @@ sends it through the same resolution, admission and verification pipeline as
 an external cast. With `onlyIfNoPlaylist` the host's current playback is
 kept and the reply is `ok` without a cast.
 
+A device playing the default follows it when `display.json` is pointed
+elsewhere (`default_follower.go`). Controld reads the file at start and every
+5 minutes. When `defaultPlaylistURL` differs from the value it last recorded
+(`.state/default-playlist`; the built-in URL on a device with no record) and
+the player is on that recorded URL, it casts the new URL through the same
+pipeline and records it. This includes a controller's own cast of that URL.
+A player on anything else keeps it, and only the record moves. A scheduled
+cast, or a timed cast that has not taken the screen, delays the switch. An
+unreadable file changes nothing; a new playlist that cannot be fetched or is
+refused leaves the old one on screen, with no rejection notice, and is tried
+again on the next read.
+
 Example:
 
 ```json

@@ -365,10 +365,13 @@ int main(){
     {
       ff::Store store(path);ff::Playback p(store);p.tick(1,1000);
       p.command("playback.replace",{{"playlist",playlist()}});auto old=p.desired()->id;
+      check(!p.snapshot().contains("cohortPlaylistUrl"),"Untimed cast reports no timed source");
       p.command("schedule.set",{{"playlist",playlist()},{"atMs",1500}});
       auto planned=playlist();planned["items"][0]["source"]="https://example.org/morning";planned["items"][1]["source"]="https://example.org/evening";
       p.command("playback.replace",{{"playlist",planned},{"activationTimes",{2000,3000}},{"boot",true}});
       check(p.desired()->id==old,"Future-only cohort must retain current artwork");
+      check(p.snapshot()["waitingSource"].is_null()&&p.snapshot()["cohortPlaylistUrl"]=="",
+            "A pending timed cast over a playing one must be visible to controld");
       check(p.state()["schedule"].is_null(),"Deferred cast must cancel the superseded one-shot schedule");
       p.tick(2,1500);check(p.desired()->id==old,"Superseded schedule must not erase the new plan");
       p.command("schedule.set",{{"playlist",playlist()},{"atMs",4000}});

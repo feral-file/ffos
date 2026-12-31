@@ -7,6 +7,10 @@ import (
 	"unicode"
 )
 
+// ArgOnlyIfPlaylistURL makes a replacing displayPlaylist apply only while the
+// player is still on that playlist URL with no cast pending.
+const ArgOnlyIfPlaylistURL = "onlyIfPlaylistUrl"
+
 type Type string
 
 func (c Type) Ptr() *Type {

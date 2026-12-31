@@ -90,6 +90,11 @@ artwork output or a working physical panel.
 including while another playlist loads. Never attach the current generation's
 verification verdict to an outgoing occurrence from an earlier generation.
 
+`cohortPlaylistUrl` is present while the host holds a timed cast, and is that
+cast's `playlistUrl` (empty for an inline one). A timed cast with nothing due
+yet leaves `playlist`/`playlistUrl` on the work still showing, so this field is
+the only sign of it, and a replacing cast would cancel it.
+
 An accepted playback/seek response identifies its occurrence. Follow snapshots
 for presentation or failure of that occurrence. `outcome: applied` means the
 host applied the command's state operation, not that a physical display

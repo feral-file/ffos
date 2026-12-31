@@ -47,7 +47,7 @@ func TestConditionalDefaultReadsTheReferenceCount(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			route := &defaultRoute{}
 			player := &playercontrol.Native{Player: defaultPlaylistSnapshot{ref: &playerlink.PlaylistRef{Digest: "d", ItemCount: tc.count}}}
-			wireNativeDefault(player, route, builtInDefault)
+			wireNativeDefault(player, route, builtInDefault, func(string) {})
 			_, err := player.Default(context.Background(), true)
 			require.NoError(t, err)
 			require.Equal(t, tc.route, len(route.commands) == 1)
@@ -79,7 +79,7 @@ func TestConditionalDefaultPreservesExistingArtwork(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			player := &playercontrol.Native{Player: defaultPlaylistSnapshot{ref: tc.ref, err: tc.readErr}}
 			router := &defaultRoute{}
-			wireNativeDefault(player, router, builtInDefault)
+			wireNativeDefault(player, router, builtInDefault, func(string) {})
 			reply, err := player.Send(t.Context(), commands.Command{Type: commands.CMD_DISPLAY_DEFAULT_PLAYLIST, Arguments: map[string]any{"onlyIfNoPlaylist": tc.only}})
 			if tc.readErr != nil {
 				require.ErrorIs(t, err, tc.readErr)
@@ -244,13 +244,13 @@ func TestConditionalDefaultReadsConfigOnlyWhenItWillPush(t *testing.T) {
 	resolve := func(context.Context) string { reads.Add(1); return "https://feed.feralfile.com/remote" }
 	player := &playercontrol.Native{Player: defaultPlaylistSnapshot{ref: &playerlink.PlaylistRef{Digest: "d", ItemCount: 1}}}
 	router := &defaultRoute{}
-	wireNativeDefault(player, router, resolve)
+	wireNativeDefault(player, router, resolve, func(string) {})
 	_, err := player.Default(t.Context(), true)
 	require.NoError(t, err)
 	require.Zero(t, reads.Load())
 
 	player = &playercontrol.Native{Player: defaultPlaylistSnapshot{ref: &playerlink.PlaylistRef{Digest: "d", ItemCount: 0}}}
-	wireNativeDefault(player, router, resolve)
+	wireNativeDefault(player, router, resolve, func(string) {})
 	_, err = player.Default(t.Context(), true)
 	require.NoError(t, err)
 	require.EqualValues(t, 1, reads.Load())

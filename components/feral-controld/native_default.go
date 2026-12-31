@@ -17,6 +17,7 @@ import (
 	"github.com/feral-file/ffos-user/components/feral-controld/commands"
 	"github.com/feral-file/ffos-user/components/feral-controld/mintpairing"
 	"github.com/feral-file/ffos-user/components/feral-controld/playercontrol"
+	"github.com/feral-file/ffos-user/components/feral-controld/playerresponse"
 	"github.com/feral-file/ffos-user/components/feral-controld/sigverify"
 )
 
@@ -91,7 +92,9 @@ func readDisplayConfig(ctx context.Context, client *http.Client, configURL strin
 	return raw, nil
 }
 
-func wireNativeDefault(player *playercontrol.Native, router commandrouter.Handler, playlistURL func(context.Context) string) {
+// pushed is told the URL of every default the player took, for the follower
+// (default_follower.go) to know what this device's default is.
+func wireNativeDefault(player *playercontrol.Native, router commandrouter.Handler, playlistURL func(context.Context) string, pushed func(string)) {
 	player.Default = func(ctx context.Context, only bool) (interface{}, error) {
 		if only {
 			snapshot, err := player.Player.Snapshot(ctx)
@@ -102,7 +105,12 @@ func wireNativeDefault(player *playercontrol.Native, router commandrouter.Handle
 				return map[string]any{"message": map[string]any{"ok": true, "outcome": "applied"}}, nil
 			}
 		}
-		return router.Process(ctx, commands.Command{Type: commands.CMD_DISPLAY_PLAYLIST, Arguments: map[string]any{"playlistUrl": playlistURL(ctx), "contentContext": "curated", "onlyIfNoPlaylist": only}})
+		url := playlistURL(ctx)
+		result, err := router.Process(ctx, commands.Command{Type: commands.CMD_DISPLAY_PLAYLIST, Arguments: map[string]any{"playlistUrl": url, "contentContext": "curated", "onlyIfNoPlaylist": only}})
+		if err == nil && playerresponse.OK(result) {
+			pushed(url)
+		}
+		return result, err
 	}
 }
 

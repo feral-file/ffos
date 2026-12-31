@@ -148,6 +148,12 @@ func (h *Native) Send(ctx context.Context, command commands.Command) (interface{
 	if only, _ := params["onlyIfNoPlaylist"].(bool); only && method == "playback.replace" && state.HoldsPlayback() {
 		return controlFailure("playlist_present", "A playlist is already selected; fallback playback skipped")
 	}
+	// The default follower's switch is for a device still on the old default,
+	// and is asked here for the same reason as above.
+	if from, ok := command.Arguments[commands.ArgOnlyIfPlaylistURL].(string); ok && method == "playback.replace" &&
+		(!state.PlaysPlaylistURL(from) || state.HasPendingCast(from)) {
+		return controlFailure("playlist_changed", "Playback changed; playlist switch skipped")
+	}
 	if command.Type == commands.CMD_DISPLAY_PLAYLIST {
 		h.Broken.Sync(ctx, state)
 	}

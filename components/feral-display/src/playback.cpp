@@ -1547,6 +1547,10 @@ Json Playback::snapshot(bool references) const {
           {"pendingUpdate",state_.value("pendingUpdate",Json(nullptr)).is_null()?Json(nullptr):Json{
             {"id",state_["pendingUpdate"]["id"]},{"itemCount",doc(state_["pendingUpdate"]["playlist"])["items"].size()}}},
           {"updateOutcome",state_.value("updateOutcome",Json(nullptr))}};
+  // waitingSource names a timed cast only while nothing is on screen. A cast
+  // accepted over a playing one shows up here alone.
+  if (state_.contains("cohortPlan") && !state_["cohortPlan"].is_null())
+    snapshot["cohortPlaylistUrl"] = state_["cohortPlan"].value("playlistUrl", "");
   if (references) {
     snapshot["playlistRef"] = playlist_reference(documents_.of(state_["playlist"]));
     snapshot["presentedPlaylistRef"] = presented_ ? playlist_reference(presented_->document) : Json(nullptr);

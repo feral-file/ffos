@@ -407,6 +407,19 @@ var servedDuringFactoryReset = map[commands.Type]bool{
 	commands.CMD_GET_MEDIA_HEALTH:         true, // reads the store and the player's item list; writes nothing
 }
 
+type noRejectionNoticeKey struct{}
+
+// WithoutRejectionNotice marks a cast nobody asked for, retried in the
+// background: its refusal is logged and not put on the wall.
+func WithoutRejectionNotice(ctx context.Context) context.Context {
+	return context.WithValue(ctx, noRejectionNoticeKey{}, true)
+}
+
+func rejectionNoticeOff(ctx context.Context) bool {
+	off, _ := ctx.Value(noRejectionNoticeKey{}).(bool)
+	return off
+}
+
 // Process processes the command and returns the result
 func (h *handler) Process(ctx context.Context, command commands.Command) (interface{}, error) {
 	commandType := command.Type
@@ -814,7 +827,7 @@ func (h *handler) Process(ctx context.Context, command commands.Command) (interf
 			defer func() {
 				if err != nil {
 					status.RecordPlaybackFailure()
-					if IsSourceUnreachable(err) && h.nativeControls != nil {
+					if IsSourceUnreachable(err) && h.nativeControls != nil && !rejectionNoticeOff(ctx) {
 						noticeCtx, cancel := context.WithTimeout(ctx, time.Second)
 						noticeErr := h.nativeControls.Call(noticeCtx, "display.rejected", map[string]any{}, nil, nil)
 						cancel()

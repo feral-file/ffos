@@ -1279,7 +1279,12 @@ func initializeApp(
 	// rate/concurrency guards (see feral-file/ffos-user#208). Internal recovery
 	// must never be shed by external client traffic, so it bypasses the gate.
 	rawCmdHandler := commandrouter.New(executor, nativeCommands, dp1, poller, mintPairing, offlineCache, kioskReplay, playlistScheduler, json, logger)
-	wireNativeDefault(nativeCommands, rawCmdHandler, defaultPlaylistResolver(http.DefaultClient, nativeDisplayConfigURL, logger))
+	defaultPlaylist := &defaultRecord{path: constants.DEFAULT_PLAYLIST_FILE}
+	wireNativeDefault(nativeCommands, rawCmdHandler, defaultPlaylistResolver(http.DefaultClient, nativeDisplayConfigURL, logger), func(url string) {
+		if err := defaultPlaylist.save(url); err != nil {
+			logger.Warn("Could not record the default playlist", zap.Error(err))
+		}
+	})
 	commandrouter.SetNativeControls(rawCmdHandler, nativePlayer)
 	blockUnratedCurated := config.Get().ContentPolicyTuning(logger).BlockUnratedCurated
 	policyStore, policyErr := contentpolicy.Open(constants.CONTENT_POLICY_FILE, blockUnratedCurated)
@@ -1459,6 +1464,14 @@ func initializeApp(
 
 	// Playlist refresher
 	playlistRefresher := playlist_refresher.New(context, dp1, poller, nativeCommands, kioskReplay, offlineCache, json, playlistScheduler, clock, logger)
+	follower := &defaultFollower{
+		player:  nativePlayer,
+		router:  rawCmdHandler,
+		pointer: displayConfigPointer(http.DefaultClient, nativeDisplayConfigURL),
+		record:  defaultPlaylist,
+		logger:  logger,
+	}
+	go follower.run(context)
 	if offlineCacheChanged != nil {
 		offlineCacheChanged(playlistRefresher.ForceRefresh)
 	}
