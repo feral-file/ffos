@@ -2474,8 +2474,11 @@ func (e *executor) RestoreSshAccess() {
 		defer cancel()
 		closeIt := func() {
 			// Not closeSshAccess: the record of who opened SSH also answers
-			// for owner Tailscale, which this does not close.
-			if _, err := e.setSshAccess(ctx, []byte(`{"enabled":false}`)); err != nil {
+			// for owner Tailscale, which this does not close. On its own
+			// time: what came before may have used up the other.
+			closeCtx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+			defer cancel()
+			if _, err := e.setSshAccess(closeCtx, []byte(`{"enabled":false}`)); err != nil {
 				e.logger.Warn("Could not close SSH after a restart", zap.Error(err))
 			}
 		}
