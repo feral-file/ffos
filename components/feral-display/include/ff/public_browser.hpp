@@ -13,6 +13,7 @@
 #include "ff/cache_client.hpp"
 #include "ff/input.hpp"
 #include "ff/presentation.hpp"
+#include "ff/resize_settle.hpp"
 #include "ff/work_files.hpp"
 #include "ff/work_requests.hpp"
 
@@ -48,12 +49,11 @@ class PublicBrowser {
   std::string resolved_native_mime, resolved_model_mime;
   std::shared_ptr<const CaptureSnapshot> capture() const { return capture_; }
   std::string cache_mode() const { return offline_ ? "isolated" : mixed_cache_ ? "mixed" : ""; }
-  // A resize whose reflow never reached composition (see update()). The host
-  // rebuilds the client, which starts at the requested dimensions.
-  bool resize_stalled() const {
-    return resize_started_at_ && !has_ready_frame() && playback_.allows_input() &&
-           !playback_.service_failure() && !playback_.thermal_hold() &&
-           std::chrono::steady_clock::now()-*resize_started_at_>std::chrono::seconds(2);
+  // The viewport changed size (see ResizeSettle). The host rebuilds the client
+  // for the same occurrence, which starts at the new size.
+  bool resized() const {
+    return size_ && size_->settled(std::chrono::steady_clock::now()) && playback_.allows_input() &&
+           !playback_.service_failure() && !playback_.thermal_hold();
   }
   bool failed() const { return failed_; }
   // This hardware-decoded work failed to upload a <video> frame to WebGL (see
@@ -76,7 +76,7 @@ class PublicBrowser {
   Json streams_;
   std::shared_ptr<const CaptureSnapshot> capture_;
   std::chrono::steady_clock::time_point loaded_at_;
-  std::optional<std::chrono::steady_clock::time_point> resize_started_at_;
+  std::optional<ResizeSettle> size_;
   int writer_ = -1, reader_ = -1;
   // Last colour sent as the page default; empty until the page attaches.
   std::string page_background_;
@@ -161,7 +161,6 @@ class PublicBrowser {
   bool loaded_ = false, failed_ = false, offline_ = false, cache_coverage_ = false,
        bundled_ = false;
   std::string bundle_prefix_, resources_ = "/usr/share/feral-display/renderers";
-  uint64_t configured_revision_ = 0, configuration_frame_ = 0;
   bool bundled_request(const Json&, const std::string&);
   // `http://<random>.localhost/` for a work carried in a data: URL, or empty.
   std::string work_origin_;
