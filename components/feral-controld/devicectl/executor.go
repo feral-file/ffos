@@ -6,6 +6,8 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -536,6 +538,8 @@ type ControlClaim interface {
 	Retire() error
 	// ClearInvitation voids the live invitation (its QR is gone).
 	ClearInvitation()
+	// OwnerActive reports whether ctl is an active owner right now.
+	OwnerActive(ctl string) bool
 	// ConnectAuthority reports whether the control protocol guards the
 	// claim (any state but legacy) and whether ctx carries an owner
 	// principal (§7.1 connect).
@@ -710,7 +714,10 @@ func (e *executor) ControlOwnerEnrolled() {
 	// Remote shell granted while the device had no owner (sshAccess is open
 	// to the LAN on an unclaimed device and to any topic holder in legacy)
 	// must not outlive the owner's arrival (review round 4 L6).
+	// So is owner Tailscale set up from such a shell: with it left up, the
+	// fresh record of who opened SSH would vouch for access nobody owns.
 	e.revokeSshAccess("owner enrollment")
+	go e.resetOwnerTailscale()
 }
 
 // ControlReleased runs after the owner released the device (§5.5
@@ -734,6 +741,86 @@ func (e *executor) ControlReleased() {
 	}()
 }
 
+// ControlOwnersRemoved runs after owners stopped being one on a device that
+// keeps another (§5.5). SSH and owner Tailscale are root on the device and
+// belong to no grant, so an owner that opened SSH could keep them, and with
+// them write itself back in: when one of ctls opened SSH, or it is not known
+// who did, both are closed. Owner Tailscale is set up from an SSH session,
+// so whoever has it opened SSH first. An owner that never did leaves the
+// others' access alone.
+func (e *executor) ControlOwnersRemoved(ctls []string) {
+	if e.exec == nil || e.os == nil {
+		return
+	}
+	prev, done := e.sshTurn()
+	go func() {
+		if prev != nil {
+			<-prev
+		}
+		openers, known := e.sshOpeners()
+		opened := !known || slices.ContainsFunc(ctls, func(ctl string) bool { return slices.Contains(openers, ctl) })
+		if opened {
+			e.closeSshAccess("owner removal")
+		}
+		// The Tailscale reset may take a minute: not inside the SSH turn.
+		done()
+		if opened {
+			e.resetOwnerTailscale()
+		}
+	}()
+}
+
+// noLongerOwner reports whether the owner on ctx stopped being one since
+// its request was admitted: the request may reach its SSH turn after the
+// removal closed everything, and would open SSH for an owner nobody will
+// remove again.
+func (e *executor) noLongerOwner(ctx context.Context) bool {
+	p, ok := control.PrincipalFrom(ctx)
+	return ok && e.control != nil && !e.control.OwnerActive(p.ControllerID)
+}
+
+// sshOpeners reads SSH_OPENERS_FILE. known is false when it cannot be read.
+func (e *executor) sshOpeners() (ctls []string, known bool) {
+	b, err := e.os.ReadFile(constants.SSH_OPENERS_FILE)
+	if err != nil {
+		return nil, false
+	}
+	return strings.Fields(string(b)), true
+}
+
+// noteSshOpener records the owner on ctx before SSH opens for it. While the
+// record is absent nothing is written: one name would then read as all of
+// them, and an owner from before the record would keep what it opened.
+func (e *executor) noteSshOpener(ctx context.Context) error {
+	p, ok := control.PrincipalFrom(ctx)
+	if !ok || p.ControllerID == "" {
+		return nil
+	}
+	openers, known := e.sshOpeners()
+	if !known || slices.Contains(openers, p.ControllerID) {
+		return nil
+	}
+	return e.os.WriteFile(constants.SSH_OPENERS_FILE, []byte(strings.Join(append(openers, p.ControllerID), "\n")+"\n"), 0600)
+}
+
+// closeSshAccess closes SSH for everyone and starts the record of who opens
+// it afresh. The caller holds the SSH turn.
+func (e *executor) closeSshAccess(after string) {
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	if _, err := e.setSshAccess(ctx, []byte(`{"enabled":false}`)); err != nil {
+		// The record stays: SSH may still be open for whoever is in it.
+		e.logger.Warn("Could not revoke SSH access", zap.String("after", after), zap.Error(err))
+		return
+	}
+	if e.os == nil {
+		return
+	}
+	if err := e.os.WriteFile(constants.SSH_OPENERS_FILE, nil, 0600); err != nil {
+		e.logger.Warn("Could not reset the record of who opened SSH", zap.Error(err))
+	}
+}
+
 // revokeSshAccess runs the sshAccess{enabled:false} steps off the request
 // goroutine. The turn is taken here, before the caller's reply goes out, so
 // any sshAccess sent afterwards runs after this revocation.
@@ -747,11 +834,7 @@ func (e *executor) revokeSshAccess(after string) {
 		if prev != nil {
 			<-prev
 		}
-		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-		defer cancel()
-		if _, err := e.setSshAccess(ctx, []byte(`{"enabled":false}`)); err != nil {
-			e.logger.Warn("Could not revoke SSH access", zap.String("after", after), zap.Error(err))
-		}
+		e.closeSshAccess(after)
 	}()
 }
 
@@ -770,7 +853,19 @@ func (e *executor) resetOwnerTailscale() {
 		return
 	}
 	if err := e.runSudoCommand(context.Background(), "timeout", "-k", "5", "60", ownerTailscaleBin, "reset"); err != nil {
-		e.logger.Warn("Could not revoke owner Tailscale access after ownership release", zap.Error(err))
+		e.logger.Warn("Could not revoke owner Tailscale access", zap.Error(err))
+		// Access may be left that the record no longer accounts for: without
+		// the record the next removal closes everything again.
+		// In an SSH turn: an enable that read the record before this would
+		// otherwise write it back with only its own name.
+		prev, done := e.sshTurn()
+		defer done()
+		if prev != nil {
+			<-prev
+		}
+		if err := e.removeFileIfExists(constants.SSH_OPENERS_FILE); err != nil {
+			e.logger.Warn("Could not drop the record of who opened SSH", zap.Error(err))
+		}
 	}
 }
 
@@ -2277,6 +2372,12 @@ func (e *executor) setSshAccess(ctx context.Context, args []byte) (interface{}, 
 		if strings.TrimSpace(cmdArgs.PublicKey) == "" {
 			return nil, fmt.Errorf("publicKey is required to enable SSH")
 		}
+		if e.noLongerOwner(ctx) {
+			return nil, fmt.Errorf("this owner was removed")
+		}
+		if err := e.noteSshOpener(ctx); err != nil {
+			return nil, fmt.Errorf("failed to record who opens SSH: %w", err)
+		}
 		if err := e.writeAuthorizedKey(cmdArgs.PublicKey); err != nil {
 			return nil, fmt.Errorf("failed to write authorized key: %w", err)
 		}
@@ -2292,21 +2393,20 @@ func (e *executor) setSshAccess(ctx context.Context, args []byte) (interface{}, 
 		}
 
 		ttlSeconds := normalizeSshTtlSeconds(cmdArgs.TTLSeconds)
-		var expiresAt *time.Time
-		if ttlSeconds > 0 {
-			expiresAtValue := time.Now().Add(time.Duration(ttlSeconds) * time.Second)
-			expiresAt = &expiresAtValue
-			if err := e.scheduleSshDisable(ctx, ttlSeconds); err != nil {
+		expiresAt := time.Now().Add(time.Duration(ttlSeconds) * time.Second)
+		{
+			if err := e.armSshExpiry(ctx, expiresAt); err != nil {
 				e.logger.Error("Failed to schedule SSH disable timer, rolling back SSH access",
 					zap.Error(err),
 					zap.Int("ttlSeconds", ttlSeconds))
 
-				if stopErr := e.runSudoCommand(ctx, "systemctl", "stop", "sshd.service"); stopErr != nil {
-					e.logger.Error("Rollback failed: could not stop sshd service", zap.Error(stopErr))
-				}
-
-				if removeErr := e.removeFileIfExists(constants.SSH_AUTHORIZED_KEYS_FILE); removeErr != nil {
-					e.logger.Error("Rollback failed: could not remove authorized_keys", zap.Error(removeErr))
+				// The whole close, sessions included: one may be open from
+				// before this request, and its timer is gone. On its own
+				// time: the request's may be what ran out.
+				closeCtx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+				defer cancel()
+				if _, closeErr := e.setSshAccess(closeCtx, []byte(`{"enabled":false}`)); closeErr != nil {
+					e.logger.Error("Rollback failed: could not close SSH", zap.Error(closeErr))
 				}
 
 				return nil, fmt.Errorf("failed to schedule SSH disable: %w", err)
@@ -2323,11 +2423,15 @@ func (e *executor) setSshAccess(ctx context.Context, args []byte) (interface{}, 
 	if err := e.clearSshDisableTimer(ctx); err != nil {
 		return nil, fmt.Errorf("failed to clear SSH disable timer: %w", err)
 	}
-	if err := e.runSudoCommand(ctx, "systemctl", "stop", "sshd.service"); err != nil {
+	// The key and the closing time go first: if sshd cannot be stopped, a
+	// restart must still find nothing to open again (RestoreSshAccess).
+	keyErr := e.removeFileIfExists(constants.SSH_AUTHORIZED_KEYS_FILE)
+	_ = e.os.Remove(constants.SSH_EXPIRES_FILE)
+	if err := e.runSudoCommand(ctx, "/bin/bash", "-c", sshCloseCmd); err != nil {
 		return nil, fmt.Errorf("failed to stop SSH service: %w", err)
 	}
-	if err := e.removeFileIfExists(constants.SSH_AUTHORIZED_KEYS_FILE); err != nil {
-		return nil, fmt.Errorf("failed to remove authorized keys: %w", err)
+	if keyErr != nil {
+		return nil, fmt.Errorf("failed to remove authorized keys: %w", keyErr)
 	}
 
 	return map[string]interface{}{
@@ -2335,15 +2439,73 @@ func (e *executor) setSshAccess(ctx context.Context, args []byte) (interface{}, 
 	}, nil
 }
 
+// armSshExpiry records when SSH closes and schedules it. The record is what
+// lets a restart open SSH again for the time that is left (RestoreSshAccess).
+func (e *executor) armSshExpiry(ctx context.Context, at time.Time) error {
+	if err := e.os.WriteFile(constants.SSH_EXPIRES_FILE, []byte(strconv.FormatInt(at.Unix(), 10)+"\n"), 0600); err != nil {
+		return err
+	}
+	return e.scheduleSshDisable(ctx, at)
+}
+
+// RestoreSshAccess runs when the daemon starts. sshd is not started at boot
+// and the timer that closes it does not outlive one, so SSH that was open
+// is opened again until the time it was given, and SSH whose time has
+// passed is closed for good. The clock may still be behind this early; the
+// timer is set to the wall-clock time, so it fires when the clock is set.
+func (e *executor) RestoreSshAccess() {
+	if e.exec == nil || e.os == nil {
+		return
+	}
+	prev, done := e.sshTurn()
+	go func() {
+		defer done()
+		if prev != nil {
+			<-prev
+		}
+		b, err := e.os.ReadFile(constants.SSH_EXPIRES_FILE)
+		if err != nil {
+			return
+		}
+		unix, err := strconv.ParseInt(strings.TrimSpace(string(b)), 10, 64)
+		_, keyErr := e.os.Stat(constants.SSH_AUTHORIZED_KEYS_FILE)
+		at := time.Unix(unix, 0)
+		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+		defer cancel()
+		closeIt := func() {
+			// Not closeSshAccess: the record of who opened SSH also answers
+			// for owner Tailscale, which this does not close. On its own
+			// time: what came before may have used up the other.
+			closeCtx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+			defer cancel()
+			if _, err := e.setSshAccess(closeCtx, []byte(`{"enabled":false}`)); err != nil {
+				e.logger.Warn("Could not close SSH after a restart", zap.Error(err))
+			}
+		}
+		if err != nil || keyErr != nil || !at.After(time.Now()) {
+			closeIt()
+			return
+		}
+		_ = e.clearSshDisableTimer(ctx)
+		if err := e.runSudoCommand(ctx, "systemctl", "start", "sshd.service"); err != nil {
+			e.logger.Warn("Could not open SSH again after a restart", zap.Error(err))
+			return
+		}
+		if err := e.scheduleSshDisable(ctx, at); err != nil {
+			// Open with nothing to close it: not left that way.
+			e.logger.Warn("Could not schedule the SSH close after a restart", zap.Error(err))
+			closeIt()
+		}
+	}()
+}
+
+// maxSshTtlSeconds is the longest SSH stays open: it always ends on its own,
+// and a request that names no end, or a later one, gets this.
+const maxSshTtlSeconds = 7 * 86400
+
 func normalizeSshTtlSeconds(ttlSeconds *int) int {
-	if ttlSeconds == nil {
-		return 0
-	}
-	if *ttlSeconds <= 0 {
-		return 0
-	}
-	if *ttlSeconds > 86400 {
-		return 86400
+	if ttlSeconds == nil || *ttlSeconds <= 0 || *ttlSeconds > maxSshTtlSeconds {
+		return maxSshTtlSeconds
 	}
 	return *ttlSeconds
 }
@@ -2360,21 +2522,34 @@ func (e *executor) writeAuthorizedKey(publicKey string) error {
 	return e.os.WriteFile(constants.SSH_AUTHORIZED_KEYS_FILE, []byte(key), 0600)
 }
 
-func (e *executor) scheduleSshDisable(ctx context.Context, ttlSeconds int) error {
-	// Kill active SSH sessions first, then stop the listener.
-	// pkill may exit non-zero if no matching processes exist, so we ignore its exit code with "|| true".
-	disableCmd := "pkill -u feralfile sshd || true; systemctl stop sshd.service"
-	return e.runSudoCommand(
+// sshCloseCmd ends the sessions open through this sshd, then stops it:
+// stopping alone leaves them running. Only its own children are ended, so
+// owner Tailscale sessions, which another sshd serves, stay
+// (docs/OWNER_TAILSCALE.md).
+const sshCloseCmd = `p=$(systemctl show -p MainPID --value sshd.service); [ "${p:-0}" -gt 0 ] && pkill -P "$p"; systemctl stop sshd.service`
+
+// scheduleSshDisable closes SSH at the wall-clock time at, which holds
+// across a clock that is set later. A time already past never fires, and
+// is an error: the callers then close SSH themselves.
+func (e *executor) scheduleSshDisable(ctx context.Context, at time.Time) error {
+	if err := e.runSudoCommand(
 		ctx,
 		"systemd-run",
 		"--unit",
 		constants.SSH_DISABLE_UNIT,
-		"--on-active",
-		fmt.Sprintf("%ds", ttlSeconds),
+		"--on-calendar",
+		at.UTC().Format("2006-01-02 15:04:05 UTC"),
 		"/bin/bash",
 		"-c",
-		disableCmd,
-	)
+		sshCloseCmd,
+	); err != nil {
+		return err
+	}
+	// The time is written to the second, and may have passed meanwhile.
+	if !at.Truncate(time.Second).After(time.Now()) {
+		return fmt.Errorf("the SSH closing time has passed")
+	}
+	return nil
 }
 
 func (e *executor) clearSshDisableTimer(ctx context.Context) error {

@@ -1290,7 +1290,11 @@ Current relayer error response: none standardized; command failure is logged.
 
 ### sshAccess
 
-Purpose: enable or disable temporary SSH access.
+Purpose: enable or disable temporary SSH access. SSH always ends on its own:
+`ttlSeconds` omitted, `0` or above 604800 is applied as 604800 (7 days), and
+the response says what was applied. SSH stays open until then across a
+restart of the device, and closing it ends open sessions. From an ff-cli owner, enabling needs a
+phone owner's yes first (`ff1-control-v1.md` §5.8).
 
 Enable example:
 

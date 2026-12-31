@@ -86,7 +86,7 @@ func TestRegisterControllerUpdatesActiveGrant(t *testing.T) {
 	d.register(owner, ctl, RoleOwner, "")
 	after, _ := d.a.Store().Grant(ctl.ctl)
 	if after.Role != RoleOwner || after.NK != before.NK || after.CreatedAt != before.CreatedAt ||
-		after.Window != before.Window || after.Platform != "cli" {
+		after.Window != before.Window || after.Platform != "ios" {
 		t.Fatalf("update: %+v -> %+v", before, after)
 	}
 }

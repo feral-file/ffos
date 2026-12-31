@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -90,6 +91,36 @@ func TestHandleEnvelopeRunsAsPrincipal(t *testing.T) {
 	b, _ = json.Marshal(wire)
 	if r = owner.open(s, b); r.Code != control.CodeCommandFailed || !strings.Contains(string(r.Res), `"error":"failed"`) {
 		t.Fatalf("reply = %+v %s", r, r.Res)
+	}
+}
+
+// §5.5: an owner removed from a device that keeps another fires the
+// owner-removed hook, so the remote access it may have opened is closed.
+func TestHandleEnvelopeOwnerRemovedHook(t *testing.T) {
+	a, _ := newAuthority(t)
+	g := controlgate.New(a, &recorder{}, zap.NewNop())
+	var removed []string
+	g.SetOwnersRemovedHook(func(ctls []string) { removed = append(removed, ctls...) })
+	owner := enrollOwner(t, g, a)
+	laptop := newClient(t, "laptop", owner.profile)
+	sig, _ := json.Marshal(laptop.sigPub)
+	enc, _ := json.Marshal(laptop.encPub)
+	for _, step := range []struct {
+		cmd, req string
+		want     []string
+	}{
+		{control.CmdRegisterController, `{"sig":` + string(sig) + `,"enc":` + string(enc) + `,"label":"laptop","platform":"cli","role":"owner"}`, nil},
+		{control.CmdRevokeController, `{"ctl":"` + laptop.ctl + `"}`, []string{laptop.ctl}},
+	} {
+		s := owner.build(control.OpCmd, step.cmd, step.req, "")
+		wire, perr := g.HandleEnvelope(context.Background(), s.body, control.Origin{})
+		if perr != nil {
+			t.Fatal(perr)
+		}
+		b, _ := json.Marshal(wire)
+		if r := owner.open(s, b); !r.OK || !slices.Equal(removed, step.want) {
+			t.Fatalf("%s: reply %+v, hook %v", step.cmd, r, removed)
+		}
 	}
 }
 

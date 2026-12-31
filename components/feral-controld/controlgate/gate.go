@@ -44,6 +44,7 @@ type Gate struct {
 	publisher       *Publisher
 	onOwnerEnrolled func()
 	onReleased      func()
+	onOwnersRemoved func([]string)
 	onAdmitted      func(context.Context, *control.Admission)
 
 	// carrierMu guards the bounded log of carriers that do not parse.
@@ -73,6 +74,11 @@ func (g *Gate) SetOwnerEnrolledHook(fn func()) { g.onOwnerEnrolled = fn }
 // released the device (§5.5 releaseOwnership), so the invitation QR goes on
 // screen. fn must not block the reply.
 func (g *Gate) SetReleasedHook(fn func()) { g.onReleased = fn }
+
+// SetOwnersRemovedHook is called (on the request goroutine) with the owners
+// that stopped being one on a device that keeps another (§5.5), so remote
+// access one of them opened is closed. fn must not block the reply.
+func (g *Gate) SetOwnersRemovedHook(fn func([]string)) { g.onOwnersRemoved = fn }
 
 // State is the current control state.
 func (g *Gate) State() control.State { return g.auth.State() }
@@ -169,6 +175,9 @@ func (g *Gate) HandleEnvelope(ctx context.Context, raw json.RawMessage, origin c
 	}
 	if adm.Released && g.onReleased != nil {
 		g.onReleased()
+	}
+	if len(adm.RemovedOwners) > 0 && g.onOwnersRemoved != nil {
+		g.onOwnersRemoved(adm.RemovedOwners)
 	}
 	// Every authentic admission, executed or answered by the authority: the
 	// v2 gate binds on a conferred Principal, and every gate the v2 relay

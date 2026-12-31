@@ -74,3 +74,6 @@ func (c ClaimQR) ConnectAuthority(ctx context.Context) (protected, owner bool) {
 
 // Retire deletes the control identity.
 func (c ClaimQR) Retire() error { return c.Auth.Retire() }
+
+// OwnerActive reports whether ctl is an active owner right now.
+func (c ClaimQR) OwnerActive(ctl string) bool { return c.Auth.OwnerActive(ctl) }

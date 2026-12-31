@@ -73,7 +73,7 @@ func (c *client) build(op control.Op, cmd string, req string, inv string) sent {
 	if op == control.OpCmd {
 		rc.Cmd, rc.Req = cmd, json.RawMessage(req)
 	} else {
-		rc.Enroll = &control.Enroll{Sig: c.sigPub, Enc: c.encPub, Label: c.label, Platform: "cli", Inv: inv}
+		rc.Enroll = &control.Enroll{Sig: c.sigPub, Enc: c.encPub, Label: c.label, Platform: "ios", Inv: inv}
 	}
 	payload, err := rc.Marshal()
 	if err != nil {

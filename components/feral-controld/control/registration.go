@@ -22,8 +22,12 @@ import (
 )
 
 const (
-	// ControllerQRPrefix starts every controller QR payload.
-	ControllerQRPrefix = "ff1-ctl:1|"
+	// ControllerQRPrefix starts every controller QR payload. Version 1 had
+	// no pairing-code commitment (§5.6.5) and is refused.
+	ControllerQRPrefix = "ff1-ctl:2|"
+	// registrationSaltPrefix is the sealed result's salt prefix, kept from
+	// version 1 so the derivation of §5.6.2 did not change with the QR.
+	registrationSaltPrefix = "ff1-ctl:1|"
 	// RegistrationType is the plaintext result's type.
 	RegistrationType = "ff1_controller_registration"
 	// RegistrationSealedType is the wire message's type.
@@ -32,20 +36,22 @@ const (
 	psLen                  = 16
 	// controllerQRFields is the field count after the prefix; the label is
 	// last and may itself contain "|".
-	controllerQRFields = 9
+	controllerQRFields = 10
 )
 
 var channelIDPattern = regexp.MustCompile(`^[A-Za-z0-9_-]{16,64}$`)
 
-// ControllerQR is a parsed `ff1-ctl:1|…` payload (§5.6.1).
+// ControllerQR is a parsed `ff1-ctl:2|…` payload (§5.6.1).
 type ControllerQR struct {
 	ChannelID string
 	MinterKey *ecdh.PublicKey
 	Sig       PublicJWK
 	Enc       PublicJWK
 	PS        []byte
-	Platform  string
-	Label     string
+	// Commit binds the controller's pairing-code nonce (§5.6.5).
+	Commit   []byte
+	Platform string
+	Label    string
 }
 
 // Ctl is the controller ID the QR's sig key will have once registered.
@@ -54,7 +60,7 @@ func (q ControllerQR) Ctl() string { return q.Sig.Thumbprint() }
 // String renders the QR payload.
 func (q ControllerQR) String() string {
 	return ControllerQRPrefix + strings.Join([]string{q.ChannelID, b64u(q.MinterKey.Bytes()),
-		b64u(q.Sig.X[:]), b64u(q.Sig.Y[:]), b64u(q.Enc.X[:]), b64u(q.Enc.Y[:]), b64u(q.PS), q.Platform, q.Label}, "|")
+		b64u(q.Sig.X[:]), b64u(q.Sig.Y[:]), b64u(q.Enc.X[:]), b64u(q.Enc.Y[:]), b64u(q.PS), b64u(q.Commit), q.Platform, q.Label}, "|")
 }
 
 // ParseControllerQR parses and validates a controller QR payload.
@@ -62,7 +68,7 @@ func ParseControllerQR(s string) (ControllerQR, error) {
 	var q ControllerQR
 	rest, ok := strings.CutPrefix(s, ControllerQRPrefix)
 	if !ok {
-		return q, errors.New("control: not an ff1-ctl:1 payload")
+		return q, errors.New("control: not an ff1-ctl:2 payload")
 	}
 	f := strings.SplitN(rest, "|", controllerQRFields)
 	if len(f) != controllerQRFields {
@@ -85,13 +91,16 @@ func ParseControllerQR(s string) (ControllerQR, error) {
 	if q.PS, err = b64uDecode(f[6]); err != nil || len(q.PS) != psLen {
 		return q, errors.New("control: controller QR ps must be b64u of 16 bytes")
 	}
-	if !slices.Contains(validPlatforms, f[7]) {
+	if q.Commit, err = b64uDecode(f[7]); err != nil || len(q.Commit) != pairingNonceLen {
+		return q, errors.New("control: controller QR cc must be b64u of 16 bytes")
+	}
+	if !slices.Contains(validPlatforms, f[8]) {
 		return q, errors.New("control: controller QR platform is invalid")
 	}
-	if !validLabel(f[8]) {
+	if !validLabel(f[9]) {
 		return q, errors.New("control: controller QR label is invalid")
 	}
-	q.Platform, q.Label = f[7], f[8]
+	q.Platform, q.Label = f[8], f[9]
 	return q, nil
 }
 
@@ -139,7 +148,7 @@ type sealedRegistration struct {
 
 // registrationKey derives the AES-256-GCM key and AAD (§5.6.2).
 func registrationKey(z []byte, channelID, minterKey, epk string) ([]byte, []byte, error) {
-	salt := sha256.Sum256([]byte(ControllerQRPrefix + channelID))
+	salt := sha256.Sum256([]byte(registrationSaltPrefix + channelID))
 	key, err := hkdf.Key(sha256.New, z, salt[:], registrationLabel, 32)
 	if err != nil {
 		return nil, nil, err

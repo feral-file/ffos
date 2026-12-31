@@ -28,9 +28,8 @@ The owner listener permits only `feralfile`, public-key authentication and the
 registered source IPv4; forwarding and user SSH rc scripts are disabled.
 
 Normal support SSH remains controlled by `ff-cli ssh enable --ttl …` on port 22.
-It does not enroll or revoke owner access. Existing support expiry uses a global
-`pkill -u feralfile sshd`; it may interrupt an open owner session, but cannot
-remove its key or stop the owner listener. Reconnect on port 2222 if that occurs.
+It does not enroll or revoke owner access. Support expiry and `ff-cli ssh disable` end the sessions
+open through port 22 and no others: an owner session on port 2222 stays.
 Do not describe `ff-cli ssh disable` as revoking the persistent owner grant.
 
 Tailscale SSH is disabled. The FF1 accepts neither tailnet DNS nor subnet routes,
@@ -45,7 +44,9 @@ the agent, inspect `tailscale ip -4` and use an existing SSH
 key (or generate one without overwriting an existing key). Keep the private key
 on that computer. Confirm the FF1's physical ID and LAN SSH host fingerprint.
 
-Use the existing temporary support grant for bootstrap:
+Use the existing temporary support grant for bootstrap. `ff-cli ssh enable`
+waits until an owner allows it in the Feral File app on a phone; a device no
+phone owns does not open SSH for ff-cli:
 
 ```sh
 ff-cli ssh enable --pubkey ~/.ssh/id_ed25519.pub --ttl 30m -d "<device-name>"

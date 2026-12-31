@@ -205,6 +205,7 @@ func (c *controlWiring) wire(ctx context.Context, handler commandrouter.Handler,
 		SetControl(devicectl.ControlClaim)
 		ControlOwnerEnrolled()
 		ControlReleased()
+		ControlOwnersRemoved([]string)
 	}); ok {
 		ex.SetControl(controlgate.ClaimQR{Auth: c.auth, LANHost: controlgate.DefaultRouteIPv4})
 		// A first owner may enroll on any route, v2 included (§5.1), so
@@ -212,6 +213,7 @@ func (c *controlWiring) wire(ctx context.Context, handler commandrouter.Handler,
 		for _, g := range gates {
 			g.SetOwnerEnrolledHook(ex.ControlOwnerEnrolled)
 			g.SetReleasedHook(ex.ControlReleased)
+			g.SetOwnersRemovedHook(ex.ControlOwnersRemoved)
 		}
 	} else {
 		logger.Error("Executor does not accept the control claim; invitation QR and retire disabled")

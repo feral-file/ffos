@@ -268,6 +268,11 @@ label rendered as another's.
 
 The first owner.
 
+- Only the Feral File app becomes one: an `enroll.platform` other than `ios`
+  or `android` is `invalid_request`, whatever the invitation, which stays
+  good. Every other owner is one a phone added (§5.6), so ownership always
+  ends at a phone (§5.5 `last_owner`). `platform` is what the controller
+  called itself: this sorts honest clients, not a program that lies (§13).
 - Valid only in state `legacy` (no active owner grant); otherwise the reply is
   `invitation_invalid`.
 - Admitted on every route: the LAN, the legacy relayer and relay v2
@@ -315,7 +320,8 @@ The first owner.
   spent anyway (§4.3). The first owner retries `enroll` with a new `ctr`,
   with or without the same `inv`: from the `ctl` that holds the
   invitation-approved grant with the same `enc` either form returns that
-  grant (§5.3); anyone else gets `invitation_invalid`. A client recovers
+  grant (§5.3); anyone else gets `invitation_invalid` (`invalid_request` if
+  it is no phone, above). A client recovers
   with that idempotent `enroll`.
 
 ### 5.2 `op=requestAccess`
@@ -431,7 +437,8 @@ never reach the command router):
   is a role (and expiry) change of an **active** grant in place: keys, `nk`,
   window and `createdAt` are kept and `approvedBy` becomes the approver. With
   neither (unknown or revoked `ctl`, nothing pending) it fails `not_pending`.
-  Demoting an owner fails `last_owner` when no other active owner remains.
+  Demoting an owner fails `last_owner` when it may not stop being one (the
+  rule below).
   `expiresAt` must be in the future and is allowed only for
   `role:"controller"`: an owner grant never expires, so the last owner cannot
   silently lapse. A pending-request approval of a `ctl` that already has a
@@ -494,11 +501,41 @@ never reach the command router):
   a `ctl` that the display store holds (a `ctl` is never in both stores).
 
 An owner cannot revoke the last active owner (`last_owner`). That would make
-the device unowned without a reset. An owner whose `platform` is `other` (a
-browser) does not count as the owner left behind when any other owner is
-revoked or demoted: it could not answer its own confirmations (§5.8). An owner may revoke itself while another
-active owner exists. `releaseOwnership` is the one exception: it makes the
-device unowned on purpose.
+the device unowned without a reset. The phone is where ownership ends: a
+phone owner (`platform` `ios` or `android`) is left behind only by another
+phone owner, so the last phone is neither revoked nor demoted, by itself or
+by any other owner, while a computer or a browser still owns the device. It
+gives the device up with `releaseOwnership`, which revokes them all, the one
+exception to `last_owner`: it makes the device unowned on purpose. An owner
+that is no phone may revoke itself, or be revoked, while any other active
+owner exists.
+
+**Remote access goes with the owner who opened it.** SSH and owner Tailscale
+are root on the device and belong to no grant, so an owner who opened them
+could keep them after its grant is gone, and write itself back in. The
+device records which owners sent `sshAccess{"enabled":true}` since SSH was
+last closed for everyone (owner Tailscale is set up from an SSH session, so
+whoever has it opened SSH first). When an owner grant is revoked or becomes
+a controller's and the device keeps another owner:
+
+- that owner is in the record, or the device has no record (firmware before
+  this rule, or an update that did not carry the file): SSH is closed and
+  owner Tailscale is reset, as a release does, and the record starts
+  afresh. An owner who still wants them opens them again;
+- otherwise nothing is closed: removing an owner that never opened SSH
+  leaves the others' access alone.
+
+Closing SSH, by an owner's `sshAccess{"enabled":false}` too, also ends the
+sessions that are open. An `sshAccess{"enabled":true}` whose sender is no
+active owner any more when it runs fails: one admitted just before the
+removal would otherwise open SSH after it.
+
+The record is `/home/feralfile/.state/ssh-openers`, outside the control
+state. A first owner's enrollment and a release close SSH for everyone,
+reset owner Tailscale and start the record afresh too. When a Tailscale
+reset fails the record is removed, in turn with the `sshAccess` commands
+that write it, so the next removal closes everything again. It is cleanup, not a guarantee (§13): root that was used before the
+removal may have left something behind.
 
 **Self-revoke.** `revokeController` whose `ctl` is the signer's own is the
 one owner-tier form a **controller** grant may send: a controller that
@@ -512,24 +549,27 @@ controller is `permission_denied`. A sole owner revoking itself still fails
 The default way to add a controller (a second phone, ff-cli, a browser): the
 controller shows its keys, and an owner who scans them registers them on the
 FF1. Like adding an SSH key, nothing is requested from the device by the
-newcomer and no approval code is compared.
+newcomer. Before adding, the owner compares a six-digit pairing code that
+both sides show (§5.6.5).
 
 1. The controller generates its `sig`/`enc` keys, an ephemeral P-256
-   **minter key**, a 16-byte pairing secret `ps`, and a pairing
-   `channelId` (`crypto.randomUUID()`). It joins that channel on the relay
+   **minter key**, a 16-byte pairing secret `ps`, a 16-byte pairing-code
+   nonce `nc`, and a pairing `channelId` (`crypto.randomUUID()`). It joins that channel on the relay
    carrier (`/v2/channels/{channelId}/connections`) and shows the
    controller QR (§5.6.1) on its screen or terminal, plus the same string
    for pasting. The Feral File app shows it as the app link of §5.6.1.1,
    so the owner's system camera opens the app; ff-cli shows the bare
    string. Either way the text for pasting is the bare string.
-2. The owner's app scans it or opens its link, picks the FF1 (or takes the
-   one the link names, §5.6.1.1), the role and an optional expiry, and
-   sends `registerController` (§5.6.4) under its owner grant. Its review
-   step names the FF1 the controller will be added to and SHOULD warn the
-   owner to add only a controller they expect to add (§13: a link can come
-   from anyone, and no code comparison would tell its maker apart).
+2. The owner's app scans it or opens its link, joins the channel and
+   exchanges nonces with the controller (§5.6.5). Its review step shows the
+   pairing code, names the FF1 the controller will be added to (the one the
+   owner picked, or the one the link names, §5.6.1.1) and asks the owner to
+   add only when the controller shows the same code. The owner picks the
+   role and an optional expiry, and only then does the app send
+   `registerController` (§5.6.4) under its owner grant. Without a code the
+   app adds nothing.
 3. Only after a **verified** `ok:true` reply whose `res.ctl` is
-   `thumb(QR sig)` does the owner's app join the channel and send the sealed
+   `thumb(QR sig)` does the owner's app send the sealed
    result (§5.6.2) to the controller's connection. If the owner declines, it
    sends `outcome:"rejected"`.
 4. The controller opens and checks the result (§5.6.3), pins `profile`, and
@@ -548,7 +588,7 @@ accepted residual (§13), as is a link opened in a browser.
 
 #### 5.6.1 Controller QR
 
-`ff1-ctl:1|<channelId>|<minterKey>|<sig.x>|<sig.y>|<enc.x>|<enc.y>|<ps>|<platform>|<label>`
+`ff1-ctl:2|<channelId>|<minterKey>|<sig.x>|<sig.y>|<enc.x>|<enc.y>|<ps>|<cc>|<platform>|<label>`
 
 - `channelId`: 16–64 characters of `[A-Za-z0-9_-]` (a UUID fits). The
   relay accepts 1–128, so the controller generating it and the owner
@@ -559,12 +599,17 @@ accepted residual (§13), as is a link opened in a browser.
 - `sig.x` … `enc.y`: the JWK `x`/`y` coordinates (`b64u` of 32 bytes); each
   pair MUST be a point on P-256.
 - `ps`: `b64u` of exactly 16 bytes, unpadded.
+- `cc`: `b64u` of exactly 16 bytes, the first 16 bytes of
+  SHA-256(`nc`), the commitment to the controller's pairing-code nonce
+  (§5.6.5).
 - `platform`: as in §5.
 - `label`: the rest of the string, as in §5 (1–64 characters, no control or
   formatting characters). It is last so it may contain `|`: a parser splits
-  the part after the prefix **at most 9 times**.
-- A parser MUST reject anything else. The QR is about 350 bytes; at error
-  correction level H it is QR version 20 or below.
+  the part after the prefix **at most 10 times**.
+- A parser MUST reject anything else, `ff1-ctl:1|` included: version 1 had
+  no `cc`, so nothing could be compared, and an owner's app tells its
+  person to update the program that showed it. The QR is about 375 bytes;
+  at error correction level H it is QR version 20 or below.
 
 ##### 5.6.1.1 App-link envelope
 
@@ -602,13 +647,14 @@ opens the owner's app:
   sealed result (§5.6.3), so a wrong `d` only sends the owner to the wrong
   device's review, where they decide.
 - The envelope changes neither the payload nor the derivation: `salt` stays
-  `SHA-256("ff1-ctl:1|" + channelId)` (§5.6.2).
+  `SHA-256("ff1-ctl:1|" + channelId)` (§5.6.2), as it was under QR
+  version 1.
 - The reference is `control.ControllerLink` / `ParseControllerLink`; the
   `controller-link.json` vectors (§12) pin both directions.
-- Percent-encoding makes the link longer than the payload (~480 bytes for a
+- Percent-encoding makes the link longer than the payload (~505 bytes for a
   64-character ASCII label with `d`, about 9 bytes per CJK character), so
   the link QR uses error correction level **M**: QR version 20 or below for
-  every ASCII label and up to about 28 CJK characters. A longer non-ASCII
+  every ASCII label and up to about 25 CJK characters. A longer non-ASCII
   label gives a denser QR. A phone screen is a clean surface, so level M's
   margin is enough there.
 
@@ -667,8 +713,10 @@ idempotent per `ctl`:
 - No record: a new grant (`approvedBy` = the owner, a fresh `nk`). If the
   same `ctl` has a live LAN `requestAccess`, the grant takes that request's
   replay window, so its spent `ctr`s stay spent.
-- An **active** grant: role, expiry, label and platform are replaced; keys,
-  `nk`, window and `createdAt` are kept.
+- An **active** grant: role, expiry and label are replaced; keys, `nk`,
+  window, `createdAt` and platform are kept. The platform decides who may be
+  left as owner (§5.5) and who asks a phone first (§5.8), so no owner
+  rewrites it: `req.platform` is ignored here.
 - A **revoked or expired** record: reactivated with a fresh `nk`, keeping its
   window and `createdAt` (§6), so its old envelopes stay replays.
 - A record whose `enc` differs from `req.enc`: `invalid_request`. `sig` is
@@ -680,6 +728,61 @@ idempotent per `ctl`:
 - `approveController` keeps its two uses: granting a pending LAN request and
   changing an active grant's role in place (§5.5). Adding new keys is
   `registerController`.
+
+#### 5.6.5 Pairing code
+
+Nothing else lets the owner check that the keys their app scanned are the
+keys of the program in front of them: a code replaced on the way (another
+picture, a forwarded link) would be added like the real one. So both sides
+show the same six digits, and the owner adds only when they match. The code
+is compared by eye, never typed.
+
+Two messages on the pairing channel, each a relay frame's payload, exactly
+these members:
+
+- owner → controller: `{"v":1,"type":"ff1_controller_code_nonce","na":b64u(16)}`
+- controller → owner: `{"v":1,"type":"ff1_controller_code_reveal","nc":b64u(16)}`
+
+`code` = the six decimal digits, zero-padded, of
+`uint32be(SHA-256(UTF-8 "ff1-controller-code/v1|" + qr + "|" + na + "|" + nc)[0:4]) mod 1000000`,
+where `qr` is the §5.6.1 payload exactly as the controller shows it (never
+the app link around it) and `na`, `nc` are the `b64u` strings.
+
+- **Owner's app.** After parsing the QR it makes a random 16-byte `na`,
+  joins the channel and sends the nonce message, again every few seconds
+  until a reveal arrives (the relay keeps nothing). It accepts only a
+  reveal whose `nc` is 16 bytes with `SHA-256(nc)[0:16]` equal to the QR's
+  `cc`, shows the code, and offers Add only with it. One `na` per scanned
+  code: a rescan starts over.
+- **Controller.** It takes the **first** well-formed nonce message, sends
+  the reveal and shows the code with words to the effect of "add only if
+  the app shows this number". The same `na` again gets the reveal again; a
+  different `na` is ignored, and the code never changes for this QR: its
+  sender already knows `nc`. So a QR is good for one scan. An app that gets
+  no reveal (it scanned the QR a second time, or someone else answered it
+  first) says to show a new code, and the controller makes one with a
+  new minter key, `ps`, `nc` and `channelId`; its `sig`/`enc` keys may stay.
+
+Why both nonces, and why `cc`. A hash of the QR alone could be matched
+before anything is shown: about 20 bits fall to generating keys until the
+digits agree (§5.4). `na` is made after the scan, so a replaced QR was
+finished before its maker could know it. But the maker can stand between
+the two: take the app's `na`, and hand the real controller an `na'` of its
+choosing. With `na` alone it would try `na'` values until the real
+controller's code equals the app's, a million hashes. `nc` stops that: the
+real controller's code depends on a value its sender learns only after
+`na'` is fixed. And `cc` stops the mirror image: the maker's own reveal to
+the app was fixed in the QR before `na` existed.
+
+What it does not do: a program that imitates the extension or ff-cli shows
+its own QR and its own matching number. The number says that the app
+scanned the keys behind that screen, not what that screen is. Whoever sees
+the QR can also answer it first as an FF1 of their own (§5.6.3 pins what the
+sealed result says); the controller is then paired with that one, and no
+confirmation on the controller's side is asked for it.
+
+The reference is `control.PairingCode`; `controller-code.json` (§12) pins
+the function and the reveals a client refuses.
 
 ### 5.7 Display grants
 
@@ -806,7 +909,33 @@ cannot use and reports `device_unsupported`.
 A browser is the easiest controller to take over, so an owner grant whose
 `platform` is `other` runs a sensitive command only after a phone owner said
 yes to exactly that command. A phone owner is an active owner grant whose
-`platform` is `ios` or `android`. Every other grant is unaffected.
+`platform` is `ios` or `android`. ff-cli (`platform` `cli`) asks for one
+command, below. Every other grant is unaffected.
+
+**ff-cli.** Its keys are a file any program of its user can copy, and it is
+there for automation, so it is asked little and may do less:
+
+- `sshAccess` with `enabled` true needs a phone's yes like a browser's
+  commands do, by the same question and answer. The yes is for that request,
+  its public key and `ttlSeconds` included. On a device with no phone owner
+  it is `permission_denied`: ff-cli never opens SSH unasked. Closing SSH
+  asks nobody, and only a `req` of exactly `{"enabled":false}` is closing:
+  any other `sshAccess` is treated as opening.
+- ff-cli decides nobody's access but its own. `registerController`,
+  `approveController`, `releaseOwnership` and `revokeController` of any
+  `ctl` but its own are `permission_denied`, for owners and controllers
+  alike, and no phone is asked. It lists controllers and removes itself.
+- Every other command runs directly, `factoryReset`, `startWifiSetup` and
+  `shutdown` among them.
+
+SSH always ends: `ttlSeconds` omitted, `0` or over 604800 is 604800 (7 days),
+for every sender, and the reply's `ttlSeconds` and `expiresAt` say what was
+applied. That time holds across a restart of the device: it keeps when SSH
+closes in `/home/feralfile/.state/ssh-expires`, opens SSH again on start for
+the time that is left, and closes it for good when the time has passed.
+A software update is the exception: the updated system starts without the
+key, so SSH is closed after it. Closing SSH ends the sessions open through
+it, and leaves owner Tailscale sessions (`OWNER_TAILSCALE.md`) alone.
 
 **Which commands.** Every owner-tier command, unknown names included, except
 the ones listed in `control/confirm.go` (`unconfirmedOwnerCommands`). Today
@@ -836,9 +965,10 @@ device whose owners are all browsers.
 
 Accepted residuals: a grant's `platform` is what its request says, so a
 browser that is the only kind of owner can make an owner under any platform,
-and that grant is not a browser's afterwards. Beside ff-cli alone there is no
-phone to ask, and a browser's other sensitive commands (`sshAccess` among
-them) run as before this rule.
+and that grant is not a browser's afterwards. Beside ff-cli alone (a device
+whose last phone left on firmware before the `last_owner` rule of §5.5)
+there is no phone to ask, and a browser's other sensitive commands
+(`sshAccess` among them) run as before this rule.
 
 **The question.** The device answers `confirmation_required` with
 `res` `{"id","expiresAt"}` and does not run the command. The browser sends the
@@ -875,17 +1005,18 @@ anyone but a phone owner. The app offers them when status lists
 `confirmations` in `control.features` (§11).
 
 **Without a phone owner** the browser is not asked for a confirmation nobody
-could give. A phone cannot go away and leave only browsers as owners
-(`last_owner`, §5.5). Beside another kind of owner, such as ff-cli, the last
-phone may leave, and the browser then runs every owner command directly.
+could give. The last phone cannot go away and leave other owners behind
+(`last_owner`, §5.5), so this is a device no phone ever owned, or one whose
+last phone left on firmware before that rule; the browser there runs every
+owner command directly.
 
 **A lost phone** still counts as a phone owner, so the browser keeps waiting
-for it. Another phone or ff-cli owner can revoke it; if there is none, only a
-factory reset that does not go through the browser helps.
+for it. Another phone owner can revoke it; if there is none, only a factory
+reset that does not go through the browser helps.
 
 **What it does not cover.** `platform` is what the controller called itself,
 shown to the owner who added it. A program that claims to be `cli` is trusted
-like ff-cli. Playback, input, `shutdown`, updates and the other commands in
+like ff-cli, and one that claims to be a phone is asked nothing. Playback, input, `shutdown`, updates and the other commands in
 the list run directly.
 
 ## 6. Replay window
@@ -1854,6 +1985,10 @@ reply rather than `bad_envelope`.
   `negative/controller-qr.json` (`kind:"controllerQR"`): `cases` of a `qr`
   string and, for valid ones, its parsed `channelId`, `minterKey`, `ctl`,
   `sig`, `enc` (canonical JWK JSON), `ps`, `platform`, `label`.
+- Pairing code (§5.6.5). `positive/controller-code.json` and
+  `negative/controller-code.json` (`kind:"controllerCode"`): `cases` of a
+  `qr`, `na`, `nc` and, when positive, the `code`; a negative case is a
+  pair of nonces for which a client shows no code.
 - App-link envelope (§5.6.1.1). `positive/controller-link.json` and
   `negative/controller-link.json` (`kind:"controllerLink"`): `cases` of a
   `link` and, for valid ones, the `qr` payload it carries and the `deviceId`
@@ -2281,12 +2416,17 @@ showed what goes wrong without them.
    notification (§9). An owner approves only after comparing codes.
 7. **Removal.** A controller that removes an FF1 sends a best-effort sealed
    self-revoke (`revokeController` with its own `ctl`, §5.5) before deleting
-   its keys, and deletes them whatever the outcome. An owner's Remove is
-   blocked when it is the last active owner ("add another owner first");
-   the device refuses that self-revoke with `last_owner` anyway.
+   its keys, and deletes them whatever the outcome, except after a verified
+   `last_owner`: the device refuses the self-revoke of the last owner and of
+   the last phone owner (§5.5), and deleting the keys then would leave an
+   owner grant nobody holds. Such an owner's Remove is blocked ("add another
+   phone first"), and it gives the device up with `releaseOwnership`.
 8. **Registration.** A controller adds itself only through §5.6: it shows
-   its QR, waits for a sealed result that passes §5.6.3, and treats a
-   timeout as "not completed". An owner app sends `approved` only after a
+   its QR, shows the pairing code once an owner's nonce arrives (§5.6.5),
+   waits for a sealed result that passes §5.6.3, and treats a
+   timeout as "not completed". An owner app sends `registerController`
+   only after its person saw the pairing code, refuses a version 1 code
+   with words to update the program that showed it, and sends `approved` only after a
    verified `registerController` reply whose `res.ctl` is `thumb` of the
    scanned `sig`. A `topicId` in the result is stored for the legacy relayer
    route only.
@@ -2353,7 +2493,9 @@ showed what goes wrong without them.
     - **Outcome.** On a verified `ok` the controller saves the grant,
       records the device with `relayV2` in its transports, and, on a first
       claim, sends the sealed `connect` on the route that just worked. A
-      verified `invitation_invalid` returns to the scanner. Enroll comes
+      verified `invitation_invalid` returns to the scanner (a client that
+      is no phone gets `invalid_request` instead and does not offer this
+      path, §5.1). Enroll comes
       before `connect` (§5.1): a claimed `legacy` device is never claimed
       in plaintext.
     - **Asking for the code.** A claimed `legacy` device whose code is not

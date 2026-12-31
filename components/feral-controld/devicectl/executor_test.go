@@ -57,6 +57,10 @@ func setup(t *testing.T) *testSetup {
 	mockJSON := mocks.NewMockJSON(ctrl)
 	mockClock := mocks.NewMockClock(ctrl)
 	mockOS := mocks.NewMockOS(ctrl)
+	// The SSH expiry record is written on every enable and removed on
+	// every disable; the tests that are about it look at it themselves.
+	mockOS.EXPECT().Remove(constants.SSH_EXPIRES_FILE).Return(nil).AnyTimes()
+	mockOS.EXPECT().WriteFile(constants.SSH_EXPIRES_FILE, gomock.Any(), gomock.Any()).Return(nil).AnyTimes()
 	mockExec := mocks.NewMockExec(ctrl)
 	mockExecCmd := mocks.NewMockExecCmd(ctrl)
 	mockDeviceStatus := mocks.NewMockDeviceStatus(ctrl)
@@ -1178,16 +1182,16 @@ func TestExecutor_SshAccess_Enable_CapsTtlAndSchedulesDisable(t *testing.T) {
 		Arguments: map[string]interface{}{
 			"enabled":    true,
 			"publicKey":  "ssh-ed25519 AAAA-test",
-			"ttlSeconds": 90000,
+			"ttlSeconds": 700000,
 		},
 	}
 
 	ts.mockJSON.EXPECT().
 		Marshal(cmd.Arguments).
-		Return([]byte(`{"enabled":true,"publicKey":"ssh-ed25519 AAAA-test","ttlSeconds":90000}`), nil)
+		Return([]byte(`{"enabled":true,"publicKey":"ssh-ed25519 AAAA-test","ttlSeconds":700000}`), nil)
 	ts.mockJSON.EXPECT().
 		Unmarshal(
-			[]byte(`{"enabled":true,"publicKey":"ssh-ed25519 AAAA-test","ttlSeconds":90000}`),
+			[]byte(`{"enabled":true,"publicKey":"ssh-ed25519 AAAA-test","ttlSeconds":700000}`),
 			gomock.Any(),
 		).
 		DoAndReturn(func(_ []byte, v interface{}) error {
@@ -1196,7 +1200,7 @@ func TestExecutor_SshAccess_Enable_CapsTtlAndSchedulesDisable(t *testing.T) {
 				PublicKey  string `json:"publicKey"`
 				TTLSeconds *int   `json:"ttlSeconds"`
 			})
-			ttl := 90000
+			ttl := 700000
 			args.Enabled = true
 			args.PublicKey = "ssh-ed25519 AAAA-test"
 			args.TTLSeconds = &ttl
@@ -1246,11 +1250,11 @@ func TestExecutor_SshAccess_Enable_CapsTtlAndSchedulesDisable(t *testing.T) {
 				"systemd-run",
 				"--unit",
 				constants.SSH_DISABLE_UNIT,
-				"--on-active",
-				"86400s",
+				"--on-calendar",
+				gomock.Any(),
 				"/bin/bash",
 				"-c",
-				"pkill -u feralfile sshd || true; systemctl stop sshd.service",
+				`p=$(systemctl show -p MainPID --value sshd.service); [ "${p:-0}" -gt 0 ] && pkill -P "$p"; systemctl stop sshd.service`,
 			).
 			Return(ts.mockExecCmd),
 		ts.mockExecCmd.EXPECT().
@@ -1264,7 +1268,7 @@ func TestExecutor_SshAccess_Enable_CapsTtlAndSchedulesDisable(t *testing.T) {
 	response, ok := result.(map[string]interface{})
 	if assert.True(t, ok) {
 		assert.Equal(t, true, response["enabled"])
-		assert.Equal(t, 86400, response["ttlSeconds"])
+		assert.Equal(t, 604800, response["ttlSeconds"])
 	}
 }
 
@@ -1318,8 +1322,9 @@ func TestExecutor_SshAccess_Disable_StopsService(t *testing.T) {
 		ts.mockExecCmd.EXPECT().
 			CombinedOutput().
 			Return([]byte(""), nil),
+		// Open sessions end with it: nothing else would end them now.
 		ts.mockExec.EXPECT().
-			CommandContext(gomock.Any(), "sudo", "systemctl", "stop", "sshd.service").
+			CommandContext(gomock.Any(), "sudo", "/bin/bash", "-c", `p=$(systemctl show -p MainPID --value sshd.service); [ "${p:-0}" -gt 0 ] && pkill -P "$p"; systemctl stop sshd.service`).
 			Return(ts.mockExecCmd),
 		ts.mockExecCmd.EXPECT().
 			CombinedOutput().
@@ -2535,18 +2540,20 @@ func TestExecutor_ScreenRotation_ConcurrentTapsAdvanceTwoSteps(t *testing.T) {
 func TestExecutor_OwnerEnrolledRevokesLegacySsh(t *testing.T) {
 	ts := setup(t)
 	defer ts.teardown()
+	// Owner Tailscale goes too; this image has none.
+	ts.mockOS.EXPECT().Stat(gomock.Any()).Return(nil, errors.New("absent")).AnyTimes()
 
 	stopped, done := make(chan struct{}), make(chan struct{})
 	ts.mockJSON.EXPECT().Unmarshal([]byte(`{"enabled":false}`), gomock.Any()).Return(nil)
-	// The authorized_keys removal is the last step.
-	ts.mockOS.EXPECT().IsNotExist(gomock.Any()).DoAndReturn(func(error) bool {
-		close(done)
-		return true
-	})
+	ts.mockOS.EXPECT().IsNotExist(gomock.Any()).Return(true)
+	// Last step: SSH is closed for everyone, so the record of who opened it
+	// starts afresh.
+	ts.mockOS.EXPECT().WriteFile(constants.SSH_OPENERS_FILE, []byte(nil), gomock.Any()).
+		DoAndReturn(func(string, []byte, os.FileMode) error { close(done); return nil })
 	ts.mockExecCmd.EXPECT().CombinedOutput().Return([]byte(""), nil).AnyTimes()
-	ts.mockExec.EXPECT().CommandContext(gomock.Any(), "sudo", "systemctl", gomock.Any(), gomock.Any()).
+	ts.mockExec.EXPECT().CommandContext(gomock.Any(), "sudo", gomock.Any()).
 		DoAndReturn(func(_ context.Context, _ string, args ...string) wrapper.ExecCmd {
-			if args[1] == "stop" && args[2] == "sshd.service" {
+			if len(args) == 3 && args[0] == "/bin/bash" && args[1] == "-c" {
 				close(stopped)
 			}
 			return ts.mockExecCmd
@@ -2568,6 +2575,10 @@ func TestExecutor_OwnerEnrolledRevokesLegacySsh(t *testing.T) {
 func TestExecutor_OwnerSshAccessRunsAfterEnrollmentRevocation(t *testing.T) {
 	ts := setup(t)
 	defer ts.teardown()
+	// Closing SSH for everyone starts the record of who opened it afresh.
+	ts.mockOS.EXPECT().WriteFile(constants.SSH_OPENERS_FILE, []byte(nil), gomock.Any()).Return(nil)
+	// Owner Tailscale goes too; this image has none.
+	ts.mockOS.EXPECT().Stat(gomock.Any()).Return(nil, errors.New("absent")).AnyTimes()
 
 	var mu sync.Mutex
 	var events []string
@@ -2582,7 +2593,7 @@ func TestExecutor_OwnerSshAccessRunsAfterEnrollmentRevocation(t *testing.T) {
 	ts.mockExecCmd.EXPECT().CombinedOutput().Return([]byte(""), nil).AnyTimes()
 	ts.mockExec.EXPECT().CommandContext(gomock.Any(), "sudo", gomock.Any()).
 		DoAndReturn(func(_ context.Context, _ string, args ...string) wrapper.ExecCmd {
-			if len(args) == 3 && args[1] == "stop" && args[2] == "sshd.service" {
+			if len(args) == 3 && args[0] == "/bin/bash" && args[1] == "-c" {
 				record("revoke:stop-sshd")
 				<-release // hold the revocation mid-way
 			}
@@ -2630,5 +2641,5 @@ func TestExecutor_OwnerSshAccessRunsAfterEnrollmentRevocation(t *testing.T) {
 	}
 	mu.Lock()
 	defer mu.Unlock()
-	assert.Equal(t, []string{"revoke:stop-sshd", "revoke:remove-key", "enable:write-key", "enable:start-sshd"}, events)
+	assert.Equal(t, []string{"revoke:remove-key", "revoke:stop-sshd", "enable:write-key", "enable:start-sshd"}, events)
 }

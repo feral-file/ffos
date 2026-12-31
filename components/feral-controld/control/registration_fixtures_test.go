@@ -54,6 +54,27 @@ func checkControllerQR(t *testing.T, sub, name string) {
 	}
 }
 
+// checkControllerCode runs controller-code.json (§5.6.5).
+func checkControllerCode(t *testing.T, sub, name string) {
+	var v fixturegen.ControllerCodeVectors
+	readVector(t, sub, name, &v)
+	if len(v.Cases) == 0 {
+		t.Fatal("no cases")
+	}
+	for _, c := range v.Cases {
+		q, err := control.ParseControllerQR(c.QR)
+		if err != nil {
+			t.Fatalf("%s: %v", c.Description, err)
+		}
+		na, _ := base64.RawURLEncoding.DecodeString(c.NA)
+		nc, _ := base64.RawURLEncoding.DecodeString(c.NC)
+		code, err := control.PairingCode(q, na, nc)
+		if (sub == "negative") != (err != nil) || code != c.Code {
+			t.Errorf("%s: code %q err %v", c.Description, code, err)
+		}
+	}
+}
+
 // checkControllerLink runs controller-link.json (§5.6.1.1): every positive
 // link parses to its QR and device id, every build renders byte for byte,
 // and every negative link is rejected as a whole.

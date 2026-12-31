@@ -56,6 +56,7 @@ type ControllerQRCase struct {
 	Sig       string `json:"sig,omitempty"`
 	Enc       string `json:"enc,omitempty"`
 	PS        string `json:"ps,omitempty"`
+	CC        string `json:"cc,omitempty"`
 	Platform  string `json:"platform,omitempty"`
 	Label     string `json:"label,omitempty"`
 }
@@ -67,6 +68,25 @@ type ControllerQRVectors struct {
 	Kind        string             `json:"kind"` // controllerQR
 	Description string             `json:"description"`
 	Cases       []ControllerQRCase `json:"cases"`
+}
+
+// ControllerCodeCase is one entry of positive/negative controller-code.json
+// (§5.6.5): the QR, both nonces and, for a positive case, the code.
+type ControllerCodeCase struct {
+	Description string `json:"description"`
+	QR          string `json:"qr"`
+	NA          string `json:"na"`
+	NC          string `json:"nc"`
+	Code        string `json:"code,omitempty"`
+}
+
+// ControllerCodeVectors is positive/controller-code.json and
+// negative/controller-code.json.
+type ControllerCodeVectors struct {
+	Name        string               `json:"name"`
+	Kind        string               `json:"kind"` // controllerCode
+	Description string               `json:"description"`
+	Cases       []ControllerCodeCase `json:"cases"`
 }
 
 // ControllerLinkCase is one entry of positive/negative controller-link.json
@@ -104,8 +124,53 @@ func (g *gen) controllerQR(name, label string) (control.ControllerQR, PrivateJWK
 	minter := jwkFromScalar(scalar("registration/minter/" + label))
 	q := control.ControllerQR{ChannelID: "7b0d6e4a-2f51-4c8e-9a43-" + fmt.Sprintf("%012x", derive("registration/channel/" + label)[:6]),
 		MinterKey: minter.ECDH().PublicKey(), Sig: pub(c.Sig), Enc: pub(c.Enc), PS: derive("registration/ps/" + label)[:16],
+		Commit:   control.PairingCommit(pairingNC(label)),
 		Platform: c.Platform, Label: c.Label}
 	return q, minter
+}
+
+// pairingNC is the controller nonce the QR for label commits to.
+func pairingNC(label string) []byte { return derive("registration/nc/" + label)[:16] }
+
+// controllerCodeVectors emits the pairing-code vectors for q, whose
+// controller nonce is pairingNC("main").
+func (g *gen) controllerCodeVectors(q control.ControllerQR) error {
+	nc := pairingNC("main")
+	pipe := q
+	pipe.Label = "Studio | desk"
+	var good []ControllerCodeCase
+	for i, c := range []struct {
+		desc string
+		q    control.ControllerQR
+	}{{"A ff-cli controller QR.", q}, {"Another owner nonce gives another code.", q},
+		{"The code covers the whole payload, the label included.", pipe}} {
+		na := derive(fmt.Sprintf("registration/na/%d", i%2))[:16]
+		code, err := control.PairingCode(c.q, na, nc)
+		if err != nil {
+			return err
+		}
+		good = append(good, ControllerCodeCase{Description: c.desc, QR: c.q.String(), NA: b64u(na), NC: b64u(nc), Code: code})
+	}
+	g.files["positive/controller-code.json"] = Encode(ControllerCodeVectors{Name: "controller-code", Kind: "controllerCode",
+		Description: "code = decimal, 6 digits, of uint32be(SHA-256(UTF-8 \"ff1-controller-code/v1|\" + qr + \"|\" + na + \"|\" + nc)[0:4]) mod 1000000, with na and nc as the b64u strings; cc in the QR is b64u(SHA-256(nc bytes)[0:16]) (§5.6.5).",
+		Cases:       good})
+	na := derive("registration/na/0")[:16]
+	other := derive("registration/nc/other")[:16]
+	var bad []ControllerCodeCase
+	for _, c := range []struct {
+		desc   string
+		na, nc []byte
+	}{{"The revealed nonce is not the one the QR commits to.", na, other},
+		{"A controller nonce of 15 bytes.", na, nc[:15]},
+		{"An owner nonce of 15 bytes.", na[:15], nc}} {
+		if _, err := control.PairingCode(q, c.na, c.nc); err == nil {
+			return fmt.Errorf("controller code %q accepted", c.desc)
+		}
+		bad = append(bad, ControllerCodeCase{Description: c.desc, QR: q.String(), NA: b64u(c.na), NC: b64u(c.nc)})
+	}
+	g.files["negative/controller-code.json"] = Encode(ControllerCodeVectors{Name: "controller-code", Kind: "controllerCode",
+		Description: "Nonces for which no code is shown (§5.6.5).", Cases: bad})
+	return nil
 }
 
 func (g *gen) registrationVectors() error {
@@ -251,6 +316,9 @@ func (g *gen) registrationVectors() error {
 	if err := g.controllerQRVectors(q); err != nil {
 		return err
 	}
+	if err := g.controllerCodeVectors(q); err != nil {
+		return err
+	}
 	return g.controllerLinkVectors(q)
 }
 
@@ -276,13 +344,13 @@ func (g *gen) controllerQRVectors(q control.ControllerQR) error {
 		enc, _ := json.Marshal(parsed.Enc)
 		good = append(good, ControllerQRCase{Description: c.desc, QR: c.q.String(), ChannelID: parsed.ChannelID,
 			MinterKey: b64u(parsed.MinterKey.Bytes()), Ctl: parsed.Ctl(), Sig: string(sig), Enc: string(enc),
-			PS: b64u(parsed.PS), Platform: parsed.Platform, Label: parsed.Label})
+			PS: b64u(parsed.PS), CC: b64u(parsed.Commit), Platform: parsed.Platform, Label: parsed.Label})
 	}
 	g.files["positive/controller-qr.json"] = Encode(ControllerQRVectors{Name: "controller-qr", Kind: "controllerQR",
-		Description: "ff1-ctl:1|channelId|minterKey|sig.x|sig.y|enc.x|enc.y|ps|platform|label (§5.6.1). minterKey is b64u of the 65-byte uncompressed SEC1 point; split at most 9 times after the prefix.",
+		Description: "ff1-ctl:2|channelId|minterKey|sig.x|sig.y|enc.x|enc.y|ps|cc|platform|label (§5.6.1). minterKey is b64u of the 65-byte uncompressed SEC1 point; split at most 10 times after the prefix.",
 		Cases:       good})
 	s := q.String()
-	f := strings.SplitN(strings.TrimPrefix(s, control.ControllerQRPrefix), "|", 9)
+	f := strings.SplitN(strings.TrimPrefix(s, control.ControllerQRPrefix), "|", 10)
 	with := func(i int, v string) string {
 		g := append([]string(nil), f...)
 		g[i] = v
@@ -294,7 +362,10 @@ func (g *gen) controllerQRVectors(q control.ControllerQR) error {
 	offCurve[64] ^= 1
 	var bad []ControllerQRCase
 	for _, c := range []ControllerQRCase{
-		{Description: "Wrong prefix (version 2).", QR: strings.Replace(s, "ff1-ctl:1|", "ff1-ctl:2|", 1)},
+		{Description: "Version 1, which has no pairing-code commitment.", QR: "ff1-ctl:1|" + strings.Join(append(append([]string(nil), f[:7]...), f[8:]...), "|")},
+		{Description: "Wrong prefix (version 3).", QR: strings.Replace(s, "ff1-ctl:2|", "ff1-ctl:3|", 1)},
+		{Description: "cc of 15 bytes.", QR: with(7, b64u(mustB64(f[7])[:15]))},
+		{Description: "cc missing (nine fields).", QR: control.ControllerQRPrefix + strings.Join(append(append([]string(nil), f[:7]...), f[8:]...), "|")},
 		{Description: "Too few fields (label missing).", QR: s[:strings.LastIndex(s, "|")]},
 		{Description: "channelId shorter than 16 characters.", QR: with(0, "short")},
 		{Description: "channelId longer than 64 characters.", QR: with(0, strings.Repeat("a", 65))},
@@ -304,9 +375,9 @@ func (g *gen) controllerQRVectors(q control.ControllerQR) error {
 		{Description: "sig.y not on the curve with sig.x.", QR: with(3, f[5])},
 		{Description: "ps of 15 bytes.", QR: with(6, b64u(mustB64(f[6])[:15]))},
 		{Description: "ps with base64 padding.", QR: with(6, f[6]+"==")},
-		{Description: "Unknown platform.", QR: with(7, "watch")},
-		{Description: "Label with a control character.", QR: with(8, "bad\u0007label")},
-		{Description: "Empty label.", QR: with(8, "")},
+		{Description: "Unknown platform.", QR: with(8, "watch")},
+		{Description: "Label with a control character.", QR: with(9, "bad\u0007label")},
+		{Description: "Empty label.", QR: with(9, "")},
 	} {
 		if _, err := control.ParseControllerQR(c.QR); err == nil {
 			return fmt.Errorf("controller QR %q accepted", c.Description)
