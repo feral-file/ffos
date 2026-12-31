@@ -561,7 +561,7 @@ defaults. On first startup without the file, the player writes the default polic
 or migrates existing global grants from SQLite. An existing file takes precedence.
 
 Both workers use disposable storage under `~/.cache/player-artworks/`. CEF
-keeps an HTTP cache per source and LAN grant. For live libmpv playback the
+keeps an HTTP cache per public source. For live libmpv playback the
 host opens a fresh local file if available. On a miss it streams immediately.
 After presentation the native host can fetch the complete media file
 at up to 2 MiB/s, using the same destination restrictions as the worker.
@@ -582,7 +582,7 @@ command reaches the others.
 | cache.maxAgeDays | 30 | Reclaim automatic media and inactive browser caches after this many days since use. |
 | cache.maxBytes | 1073741824 | Retained asset budget shared by browser and media workers. Storage pressure can reclaim entries sooner. |
 | autoplay | true | Artwork can start audio and video without a phone click. Device pause still applies. An authored `display.autoplay: false` is ignored: the FF1 always plays. |
-| localNetwork | false | Online workers use public HTTP(S). Enabling this permits unicast LAN destinations through the same proxy. Host-local, link-local, multicast and offline access stay blocked. |
+| localNetwork | false | Reserved for compatibility. Stored grants are ignored and setting true returns `invalid_params`. Online artwork uses the public proxy. Offline workers have no broker. |
 | geolocation | false | Controls browser permission to request a position. |
 | camera, microphone | false | Controls browser capture permission. A grant still requires an available capture device inside the sandbox. |
 | notifications | false | Controls browser notification permission. Delivery depends on platform support. |

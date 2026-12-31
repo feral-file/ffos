@@ -1,0 +1,53 @@
+#!/bin/bash
+# Called synchronously before the broker starts and on address changes.
+# Replace only our own table, in one transaction. Never filter the shared
+# feralfile UID (control, DHCP, discovery, provisioning and the relayer).
+set -euo pipefail
+if (( $# )); then
+    case "$2" in
+        up|down|dhcp4-change|dhcp6-change|vpn-up|vpn-down|reapply|dns-change) ;;
+        *) exit 0 ;;
+    esac
+    systemctl is-active --quiet feral-artwork.service || exit 0
+    trap 'systemctl stop --no-block feral-artwork.service' ERR
+fi
+
+uid=$(id -u ff-artwork)
+[[ $uid =~ ^[0-9]+$ && $uid -gt 0 && $uid -lt 1000 ]]
+# Include globally numbered local links, even if DNS returns public addresses.
+# Use kernel-supplied addresses only. Interval sets merge overlapping prefixes.
+links=$(ip -j address show)
+prefixes() {
+    jq -r --arg family "$1" '[.[].addr_info[] | select(.family == $family and .prefixlen > 0) | "\(.local)/\(.prefixlen)"] | unique | join(", ")' <<<"$links"
+}
+v4=$(prefixes inet)
+v6=$(prefixes inet6)
+# Only the system resolver destinations get UDP. Never interpolate hostnames
+# or options from DHCP into the ruleset.
+dns=$(awk '$1 == "nameserver" {
+    if ($2 ~ /^[0-9.]+$/) print "ip daddr " $2 " udp dport 53 return"
+    else if ($2 ~ /^[0-9a-fA-F:]+$/ && $2 ~ /:/) print "ip6 daddr " $2 " udp dport 53 return"
+}' /etc/resolv.conf)
+nft -f - <<RULES
+add table inet feral_artwork
+delete table inet feral_artwork
+table inet feral_artwork {
+    set links4 { type ipv4_addr; flags interval; auto-merge; elements = { 127.0.0.0/8 ${v4:+, $v4} } }
+    set links6 { type ipv6_addr; flags interval; auto-merge; elements = { ::1 ${v6:+, $v6} } }
+    chain output {
+        type filter hook output priority filter; policy accept;
+        meta skuid $uid jump artwork
+    }
+    chain artwork {
+        # The broker resolves names with Go's resolver. Artwork tunnels use TCP only.
+        $dns
+        meta l4proto != tcp counter drop
+        oifname "lo" counter drop
+        ip daddr @links4 counter drop
+        ip6 daddr @links6 counter drop
+        ip daddr { 0.0.0.0/8, 10.0.0.0/8, 100.64.0.0/10, 127.0.0.0/8, 169.254.0.0/16, 172.16.0.0/12, 192.0.0.0/24, 192.0.2.0/24, 192.88.99.0/24, 192.168.0.0/16, 198.18.0.0/15, 198.51.100.0/24, 203.0.113.0/24, 224.0.0.0/4, 240.0.0.0/4 } counter drop
+        ip6 daddr != 2000::/3 counter drop
+        ip6 daddr { 2001::/23, 2001:db8::/32, 2002::/16, 3fff::/20 } counter drop
+    }
+}
+RULES

@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"hash/maphash"
 	go_http "net/http"
 	go_url "net/url"
 	"sort"
@@ -18,6 +19,11 @@ import (
 
 	"github.com/feral-file/ffos-user/components/feral-controld/wrapper"
 )
+
+// Correlate denials without retaining URLs or a stable identifier across restarts.
+var denialSeed = maphash.MakeSeed()
+
+func deniedRequestID(target string) uint64 { return maphash.String(denialSeed, target) }
 
 // captureWindowDefault bounds how long capture observes network activity
 // after navigation before finalizing the record, when the caller does not
@@ -1728,7 +1734,7 @@ func (g *captureGuard) decide(ctx context.Context, session CDPSession, requestID
 	}
 	if err := c.pausedRequestAllowed(decideCtx, target); err != nil {
 		c.logger.Warn("offline cache capture: blocked page request",
-			zap.String("url", truncateSourceForLog(target)), zap.Error(err))
+			zap.Uint64("request", deniedRequestID(target)), zap.String("reason", "destination not verified as public"))
 		// Answered on its OWN context, not decideCtx. The dominant reason
 		// the check above fails is decideCtx expiring inside addrsFor (a
 		// hanging resolver — the case its 5s bound exists for), and

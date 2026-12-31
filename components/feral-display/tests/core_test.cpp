@@ -275,8 +275,8 @@ int main(int argc, char** argv) {
       store.save(interrupted);
       ff::Playback p(store);
       check(!store.load().contains("artworkPermissions"), "Restart finishes interrupted SQLite cleanup");
-      check(p.global_policy().at("localNetwork") && !p.global_policy().at("notifications"),
-            "Manual edit replaces saved grants on restart");
+      check(!p.global_policy().at("localNetwork") && !p.global_policy().at("notifications"),
+            "Manual edit cannot enable LAN on restart");
       const auto stored = [&]{ return ff::parse(std::string(std::istreambuf_iterator<char>(std::ifstream(directory/"global-policy.json").rdbuf()), {})); };
       check(p.snapshot()["artworkPermissions"].at("gamepad") == false, "Gamepads are off by default, and reported");
       p.command("artworkPermissions.set", {{"notifications",true}});
@@ -299,7 +299,8 @@ int main(int argc, char** argv) {
       check(!p.global_policy().at("localNetwork"), "Invalid file discards all optional grants");
       std::filesystem::remove(directory/"global-policy.json");
       std::filesystem::create_directory(directory/"global-policy.json");
-      fails([&]{p.command("artworkPermissions.set", {{"localNetwork",true}});}, "storage_unavailable");
+      fails([&]{p.command("artworkPermissions.set", {{"localNetwork",true}});}, "invalid_params");
+      fails([&]{p.command("artworkPermissions.set", {{"camera",true}});}, "storage_unavailable");
       check(!p.global_policy().at("localNetwork"), "Failed publication cannot grant access");
     }
     std::filesystem::remove_all(directory);

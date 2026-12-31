@@ -90,6 +90,9 @@ int main(int argc, char** argv) {
               name + ", load " + std::to_string(i + 1) + ": " + told.dump());
       }
     };
+    const auto failure = load(base + "missing.mp4?token=private");
+    check(failure["event"] == "error" && failure.dump().find(base) == std::string::npos &&
+              failure.dump().find("private") == std::string::npos, "Media diagnostics exposed the URL");
     // Repeated, because the log lines race the end of the file.
     fails("missing.png", "detect", "404", 60);
     fails("missing.mp4", "detect", "404", 60);

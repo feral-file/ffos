@@ -1,0 +1,18 @@
+[Unit]
+Description=FF1 public artwork proxy
+Requires=feral-artwork.socket
+After=feral-artwork.socket nftables.service
+
+[Service]
+User=ff-artwork
+# No packet filter means no broker. Only the fixed setup command runs as root.
+ExecStartPre=+/etc/NetworkManager/dispatcher.d/08-artwork
+ExecStart=/usr/lib/feral-display/feral-display broker
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+RestrictNamespaces=yes
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK

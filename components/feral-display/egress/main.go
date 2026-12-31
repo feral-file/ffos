@@ -5,7 +5,6 @@ package main
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -15,14 +14,14 @@ import (
 	"net/netip"
 	"os"
 	"os/exec"
-
+	"slices"
 	"strconv"
 	"strings"
 	"syscall"
 	"time"
-)
 
-const controlFD = 9
+	"github.com/feral-file/ffos-user/components/feral-controld/contentpath"
+)
 
 func socketpair(kind int) ([2]int, error) {
 	return syscall.Socketpair(syscall.AF_UNIX, kind|syscall.SOCK_CLOEXEC, 0)
@@ -37,7 +36,7 @@ func daemon(mode string, files ...*os.File) error {
 		return err
 	}
 	child := exec.Command(self, mode)
-	if mode == "relay" {
+	if mode == "relay" || mode == "capture-relay" {
 		child.SysProcAttr = &syscall.SysProcAttr{Pdeathsig: syscall.SIGKILL}
 	}
 	// Player control pipes and compositor feedback belong only to the worker.
@@ -56,30 +55,78 @@ func daemon(mode string, files ...*os.File) error {
 	return child.Start()
 }
 
+// Pass the actual descriptor numbers to the next stage. A fixed dup3 target
+// may already belong to the Go runtime's poller or a player control pipe.
 func launch(mode string, args []string) error {
+	capture := strings.HasPrefix(mode, "capture-")
 	if len(args) == 0 {
 		return errors.New("missing worker command")
 	}
-	if mode == "host" || mode == "host-lan" {
+	if mode == "host" || mode == "capture-host" {
+		inside := "inside"
+		if capture {
+			inside = "capture-inside"
+		}
+		worker := slices.Index(args, inside)
+		if worker < 1 {
+			return errors.New("missing isolated worker")
+		}
 		pair, err := socketpair(syscall.SOCK_SEQPACKET)
 		if err != nil {
 			return err
 		}
-		server := "serve"
-		if mode == "host-lan" {
-			server = "serve-lan"
-		}
-		if err = daemon(server, os.NewFile(uintptr(pair[0]), "broker")); err != nil {
+		if err = daemon("serve", os.NewFile(uintptr(pair[0]), "broker")); err != nil {
 			return err
 		}
-		if pair[1] != controlFD {
-			if err = syscall.Dup3(pair[1], controlFD, 0); err != nil {
+		descriptors := []int{pair[1]}
+		if capture {
+			port, err := strconv.Atoi(args[0])
+			if err != nil || port < 1024 || port > 65535 || port == 17873 {
+				return errors.New("invalid capture port")
+			}
+			args = args[1:]
+			worker--
+			listener, err := net.ListenTCP("tcp4", &net.TCPAddr{IP: net.IPv4(127, 0, 0, 1), Port: port})
+			if err != nil {
 				return err
 			}
-		} else if _, _, errno := syscall.Syscall(syscall.SYS_FCNTL, controlFD, syscall.F_SETFD, 0); errno != 0 {
-			return errno
+			debug, err := listener.File()
+			listener.Close()
+			if err != nil {
+				return err
+			}
+			defer debug.Close()
+			descriptors = append(descriptors, int(debug.Fd()))
+		}
+		for i, fd := range descriptors {
+			if _, _, errno := syscall.Syscall(syscall.SYS_FCNTL, uintptr(fd), syscall.F_SETFD, 0); errno != 0 {
+				return errno
+			}
+			args = slices.Insert(args, worker+1+i, strconv.Itoa(fd))
 		}
 	} else {
+		role := "relay"
+		if capture {
+			role = "capture-relay"
+		}
+		var files []*os.File
+		for _, kind := range []int{syscall.SOCK_SEQPACKET, syscall.SOCK_STREAM} {
+			if len(args) < 2 {
+				return errors.New("missing worker channel")
+			}
+			fd, err := strconv.Atoi(args[0])
+			if err != nil || fd < 3 {
+				return errors.New("invalid worker channel")
+			}
+			if actual, err := syscall.GetsockoptInt(fd, syscall.SOL_SOCKET, syscall.SO_TYPE); err != nil || actual != kind {
+				return errors.New("missing artwork broker or capture listener")
+			}
+			files = append(files, os.NewFile(uintptr(fd), "channel"))
+			args = args[1:]
+			if !capture {
+				break
+			}
+		}
 		l, err := net.ListenTCP("tcp4", &net.TCPAddr{IP: net.IPv4(127, 0, 0, 1), Port: 17873})
 		if err != nil {
 			return err
@@ -88,57 +135,17 @@ func launch(mode string, args []string) error {
 		if err != nil {
 			return err
 		}
-		if err = daemon("relay", os.NewFile(controlFD, "broker"), f); err != nil {
+		files = slices.Insert(files, 1, f)
+		err = daemon(role, files...)
+		for _, file := range files {
+			file.Close()
+		}
+		if err != nil {
 			return err
 		}
-		syscall.Close(controlFD)
 	}
 	return syscall.Exec(args[0], args, os.Environ())
 }
-
-// blocked omits 198.18.0.0/15 (benchmarking) on purpose, in step with
-// feral-controld's offlinecache isReservedIPv4 (feral-file/feral-file#3623):
-// it is the fake-IP pool of Clash/sing-box/Surge routers, where every name
-// resolves into it, so refusing it fails every remote work on those
-// networks. Accepted residual: there the router resolves the real name, so a
-// hostile name that really resolves to a LAN address is dialed by the router.
-var blocked = []string{"0.0.0.0/8", "100.64.0.0/10", "192.0.0.0/24", "192.0.2.0/24", "192.88.99.0/24", "198.51.100.0/24", "203.0.113.0/24", "240.0.0.0/4", "2001::/23", "2001:db8::/32", "2002::/16", "3fff::/20"}
-
-func public(ip netip.Addr) bool {
-	ip = ip.Unmap()
-	if !ip.IsGlobalUnicast() || ip.IsPrivate() || (ip.Is6() && !netip.MustParsePrefix("2000::/3").Contains(ip)) {
-		return false
-	}
-	for _, s := range blocked {
-		if netip.MustParsePrefix(s).Contains(ip) {
-			return false
-		}
-	}
-	return true
-}
-
-func permittedRoute(raw []byte, allowLAN bool) bool {
-	var routes []struct{ Dst, Type string }
-	if json.Unmarshal(raw, &routes) != nil || len(routes) != 1 {
-		return false
-	}
-	route := routes[0]
-	if route.Type != "" && route.Type != "unicast" {
-		return false
-	}
-	if route.Dst == "default" {
-		return true
-	}
-	if !allowLAN {
-		return false
-	}
-	_, prefixErr := netip.ParsePrefix(route.Dst)
-	_, addrErr := netip.ParseAddr(route.Dst)
-	return prefixErr == nil || addrErr == nil
-}
-
-// Set once in the broker process before serving its first request.
-var allowLAN bool
 
 func dial(ctx context.Context, network, address string) (net.Conn, error) {
 	ctx, cancel := context.WithTimeout(ctx, 15*time.Second)
@@ -156,8 +163,7 @@ func dial(ctx context.Context, network, address string) (net.Conn, error) {
 	if ip, err := netip.ParseAddr(host); err == nil {
 		ips = []netip.Addr{ip}
 	} else {
-		localName := !strings.Contains(host, ".") || strings.HasSuffix(host, ".local") || strings.HasSuffix(host, ".home.arpa")
-		if host == "localhost" || strings.HasSuffix(host, ".localhost") || (localName && !allowLAN) {
+		if !contentpath.PublicName(host) {
 			return nil, errors.New("local name")
 		}
 		ips, err = (&net.Resolver{PreferGo: true}).LookupNetIP(ctx, "ip", host+".")
@@ -166,15 +172,12 @@ func dial(ctx context.Context, network, address string) (net.Conn, error) {
 		}
 	}
 	for _, ip := range ips {
-		if !public(ip) && !(allowLAN && ip.Unmap().IsPrivate()) {
+		if !contentpath.PublicIP(ip) {
 			return nil, errors.New("non-public address")
 		}
 	}
 	for _, ip := range ips {
-		// Check the matched FIB prefix. A more-specific route can lead to
-		// another local subnet even when it goes through a gateway.
-		raw, err := exec.CommandContext(ctx, "/usr/bin/ip", "-j", "route", "get", "fibmatch", ip.Unmap().String()).Output()
-		if err != nil || !permittedRoute(raw, allowLAN) {
+		if !contentpath.PublicRoute(ctx, ip) {
 			continue
 		}
 		d := net.Dialer{Timeout: 8 * time.Second}
@@ -188,19 +191,13 @@ func dial(ctx context.Context, network, address string) (net.Conn, error) {
 func bridge(a, b net.Conn) {
 	defer a.Close()
 	defer b.Close()
-	done := make(chan struct{}, 1)
-	copyHalf := func(dst, src net.Conn) {
-		io.Copy(dst, src)
-		if w, ok := dst.(interface{ CloseWrite() error }); ok {
-			w.CloseWrite()
-		}
-	}
-	go func() { copyHalf(a, b); done <- struct{}{} }()
-	copyHalf(b, a)
-	<-done
+	// A worker disconnect must retire both directions of a CONNECT tunnel,
+	// even when the remote server keeps its response open.
+	go func() { io.Copy(b, a); b.Close() }()
+	io.Copy(a, b)
 }
 
-var transport = &http.Transport{DialContext: dial, DisableCompression: true, MaxIdleConns: 16, IdleConnTimeout: 30 * time.Second, ResponseHeaderTimeout: 30 * time.Second}
+var transport = &http.Transport{DialContext: dial, DisableCompression: true, DisableKeepAlives: true, ResponseHeaderTimeout: 30 * time.Second}
 
 func proxy(w http.ResponseWriter, r *http.Request) {
 	if r.Method == http.MethodConnect {
@@ -208,7 +205,7 @@ func proxy(w http.ResponseWriter, r *http.Request) {
 		defer cancel()
 		dst, err := dial(ctx, "tcp", r.Host)
 		if err != nil {
-			http.Error(w, "Destination denied or unavailable", 502)
+			proxyFailure(w, r, err)
 			return
 		}
 		c, buf, err := w.(http.Hijacker).Hijack()
@@ -234,34 +231,51 @@ func proxy(w http.ResponseWriter, r *http.Request) {
 	proxyHTTP(w, r)
 }
 
-type channels struct{ fd int }
-
-func (l channels) Accept() (net.Conn, error) {
-	var request [1]byte
-	n, err := syscall.Read(l.fd, request[:])
-	for err == syscall.EINTR {
-		n, err = syscall.Read(l.fd, request[:])
+// Each worker and media fill keeps its private control channel. Give it
+// only connected streams to the system broker, never an Internet socket.
+func streams(fd int) error {
+	for {
+		var request [1]byte
+		n, err := syscall.Read(fd, request[:])
+		if err == syscall.EINTR {
+			continue
+		}
+		if err != nil {
+			return err
+		}
+		if n != 1 {
+			return io.EOF
+		}
+		c, err := net.DialTimeout("unix", contentpath.BrokerSocket, 2*time.Second)
+		if err != nil {
+			return errors.New("artwork broker unavailable")
+		}
+		f, err := c.(*net.UnixConn).File()
+		c.Close()
+		if err != nil {
+			return err
+		}
+		err = syscall.Sendmsg(fd, request[:], syscall.UnixRights(int(f.Fd())), nil, 0)
+		f.Close()
+		if err != nil {
+			return err
+		}
 	}
-	if err != nil {
-		return nil, err
-	}
-	if n != 1 {
-		return nil, io.EOF
-	}
-	p, err := socketpair(syscall.SOCK_STREAM)
-	if err != nil {
-		return nil, err
-	}
-	defer syscall.Close(p[1])
-	f := os.NewFile(uintptr(p[0]), "stream")
-	defer f.Close()
-	if err = syscall.Sendmsg(l.fd, request[:], syscall.UnixRights(p[1]), nil, 0); err != nil {
-		return nil, err
-	}
-	return net.FileConn(f)
 }
-func (l channels) Close() error   { return syscall.Close(l.fd) }
-func (l channels) Addr() net.Addr { return &net.UnixAddr{Name: "artwork", Net: "unix"} }
+
+func broker() error {
+	inherited := os.NewFile(3, "artwork.socket")
+	l, err := net.FileListener(inherited)
+	inherited.Close()
+	if err != nil {
+		return err
+	}
+	if l.Addr().Network() != "unix" || l.Addr().String() != contentpath.BrokerSocket {
+		return errors.New("unexpected broker listener")
+	}
+	server := http.Server{Handler: http.HandlerFunc(proxy), ReadHeaderTimeout: 10 * time.Second, IdleTimeout: 60 * time.Second, MaxHeaderBytes: 65536}
+	return server.Serve(l)
+}
 
 func relay() error {
 	l, err := net.FileListener(os.NewFile(4, "listener"))
@@ -307,11 +321,15 @@ func run(args []string) {
 	}
 	var err error
 	switch args[1] {
-	case "host", "host-lan", "inside":
+	case "host", "capture-host", "capture-inside", "inside":
 		err = launch(args[1], args[2:])
-	case "serve", "serve-lan":
-		allowLAN = args[1] == "serve-lan"
-		err = (&http.Server{Handler: http.HandlerFunc(proxy), ReadHeaderTimeout: 10 * time.Second, MaxHeaderBytes: 65536}).Serve(channels{3})
+	case "serve":
+		err = streams(3)
+	case "broker":
+		err = broker()
+	case "capture-relay":
+		go forwardDebug()
+		err = relay()
 	case "relay":
 		err = relay()
 	default:
@@ -319,5 +337,28 @@ func run(args []string) {
 	}
 	if err != nil && !errors.Is(err, io.EOF) {
 		log.Fatal(err)
+	}
+}
+
+// The relay accepts host CDP clients and connects to the same loopback
+// port inside its namespace. Neither listener nor control FD reaches CEF.
+func forwardDebug() {
+	l, err := net.FileListener(os.NewFile(5, "debug"))
+	if err != nil {
+		log.Fatal("capture listener unavailable")
+	}
+	for {
+		c, err := l.Accept()
+		if err != nil {
+			log.Fatal("capture listener stopped")
+		}
+		go func() {
+			dst, err := net.DialTimeout("tcp4", l.Addr().String(), time.Second)
+			if err != nil {
+				c.Close()
+				return
+			}
+			bridge(c, dst)
+		}()
 	}
 }

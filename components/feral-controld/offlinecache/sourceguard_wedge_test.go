@@ -375,11 +375,9 @@ func TestIsReservedAddr_NonPublicFormsTheV4NormalizationMisses(t *testing.T) {
 		{"unspecified v6", "::", true, "already covered by IsUnspecified, must stay covered"},
 		{"loopback v6", "::1", true, "must not be unwrapped to 0.0.0.1 and re-judged"},
 		{"public v4", "8.8.8.8", false, "must stay dialable"},
-		// 198.18.0.0/15 is admitted on purpose (feral-file/feral-file#3623):
-		// fake-IP routers (Clash, sing-box, Surge) answer every name from it.
-		{"fake-IP pool low", "198.18.0.1", false, "fake-IP routers resolve every name here; refusing it stops all fetches"},
-		{"fake-IP pool high", "198.19.255.254", false, "upper end of 198.18.0.0/15"},
-		{"fake-IP pool, mapped form", "::ffff:198.18.0.1", false, "the mapped form must get the same answer"},
+		{"fake-IP pool low", "198.18.0.1", true, "unverifiable router destination"},
+		{"fake-IP pool high", "198.19.255.254", true, "upper end of 198.18.0.0/15"},
+		{"fake-IP pool, mapped form", "::ffff:198.18.0.1", true, "the mapped form must get the same answer"},
 		{"public v6", "2001:4860:4860::8888", false, "must stay dialable"},
 		{"public v6 in APNIC space", "2001:200::1", false,
 			"the 2001::/23 carve-out must stop at 2001:01ff — 2001:0200::/23 is a live RIR allocation"},
@@ -398,8 +396,8 @@ func TestIsReservedAddr_NonPublicFormsTheV4NormalizationMisses(t *testing.T) {
 			"listed globally reachable in the IANA registry; blocking it would be a functional regression"},
 		{"public v4 near TEST-NET-2", "198.51.101.1", false, "the /24 carve-out must not widen to a /16"},
 		{"public v4 near TEST-NET-3", "203.0.114.1", false, "the /24 carve-out must not widen to a /16"},
-		{"NAT64-wrapped public v4", "64:ff9b::8.8.8.8", false,
-			"a v6-only deployment reaches public origins through NAT64; unwrap must run before the allowlist"},
+		{"NAT64-wrapped public v4", "64:ff9b::8.8.8.8", true,
+			"translation is outside the public prefix"},
 		{"fe00::1 is not site-local, but is still not public", "fe00::1", true,
 			"outside 2000::/3. This row asserted false until the v6 policy became an allowlist: it was " +
 				"correct that fe00::/9 escapes the fec0::/10 mask, and wrong that escaping it makes an " +

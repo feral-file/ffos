@@ -8,6 +8,7 @@ enable systemd-timesyncd.service
 # Loads /etc/nftables.conf: the captive-portal DNAT that pairs with the
 # 192.0.2.1 DNS answer in NetworkManager/dnsmasq-shared.d/captive.conf.
 enable nftables.service
+enable feral-artwork.socket
 # Update/recovery timers (F-03): every full-image OTA rsyncs with --delete and
 # wipes /etc/systemd/system/timers.target.wants/ (the exclude list does not
 # cover it and airootfs ships no .wants symlinks), so the nightly self-heal

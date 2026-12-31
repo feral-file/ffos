@@ -928,8 +928,8 @@ Unknown commands fail closed: they are owner-only.
 
 | Tier | Commands |
 |---|---|
-| owner | everything not listed below; specifically `sshAccess`, `clearDisplayCache`, `getArtworkPermissions`, `setArtworkPermissions`, `factoryReset`, `startWifiSetup`, `updateToLatestVersion`, `setAutoUpdate`, `setDeviceName`, `showPairingQRCode`, `getMintPairingSession`, `startMintPairingSession`, `joinMintPairingChannel`, `closeMintPairingSession`, `mintPairingApprovalDecision`, `setContentPolicy`, `setSeriesPlayback`, `analyticsToggle`, `betaFeaturesToggle`, `shutdown`, `disconnect`, `approveController`, `revokeController` (a controller may name only its own `ctl`, §5.5), `listControllers`, `registerController`, `releaseOwnership`, `setLanControl`, `captureScreenshot`; `listConfirmations` and `answerConfirmation` (phone owners only, §5.8) |
-| controller | playback: `displayPlaylist`, `displayDefaultPlaylist`, `refreshArtwork`, `checkStatus`, `moveToArtwork`, `setShuffle`, `setLoop`, `updateArtFraming`, `updateDisplaySettings`, `updateDefaultDuration`, `getRecentlyPlayed`, `playRecentlyPlayed`; status form (§9.1): `setStatusForm`, `getPlaylistItems`; offline cache: `downloadPlaylistItem`, `downloadPlaylist`, `clearPlaylistItemCache`, `clearPlaylistCache`, `getOfflineCacheStatus`; claim: `connect` (see below); device: `getDeviceStatus`, `deviceMetrics`, `rotate`, `setVolume`, `toggleMute`, `ddcPanelControl`, `ddcPanelStatus`, `setSleepSchedule`, `setSleepMode`, `sleepNow`, `wakeNow`, `reboot`, `runNetworkDiagnostics`, `getContentPolicy`, `getSeriesPlayback`, `getAutoUpdate`, `uploadLogs`; input to the work on screen: `sendKeyboardEvent`, `tapGesture`, `doubleTapGesture`, `longPressGesture`, `dragGesture`, `clickAndDragGesture`, `zoomGesture` |
+| owner | everything not listed below; specifically `reboot`, `downloadPlaylistItem`, `downloadPlaylist`, `sshAccess`, `clearDisplayCache`, `getArtworkPermissions`, `setArtworkPermissions`, `factoryReset`, `startWifiSetup`, `updateToLatestVersion`, `setAutoUpdate`, `setDeviceName`, `showPairingQRCode`, `getMintPairingSession`, `startMintPairingSession`, `joinMintPairingChannel`, `closeMintPairingSession`, `mintPairingApprovalDecision`, `setContentPolicy`, `setSeriesPlayback`, `analyticsToggle`, `betaFeaturesToggle`, `shutdown`, `disconnect`, `approveController`, `revokeController` (a controller may name only its own `ctl`, §5.5), `listControllers`, `registerController`, `releaseOwnership`, `setLanControl`, `captureScreenshot`; `listConfirmations` and `answerConfirmation` (phone owners only, §5.8) |
+| controller | playback: `displayPlaylist`, `displayDefaultPlaylist`, `refreshArtwork`, `checkStatus`, `moveToArtwork`, `setShuffle`, `setLoop`, `updateArtFraming`, `updateDisplaySettings`, `updateDefaultDuration`, `getRecentlyPlayed`, `playRecentlyPlayed`; status form (§9.1): `setStatusForm`, `getPlaylistItems`; offline cache: `clearPlaylistItemCache`, `clearPlaylistCache`, `getOfflineCacheStatus`; claim: `connect` (see below); device: `getDeviceStatus`, `deviceMetrics`, `rotate`, `setVolume`, `toggleMute`, `ddcPanelControl`, `ddcPanelStatus`, `setSleepSchedule`, `setSleepMode`, `sleepNow`, `wakeNow`, `runNetworkDiagnostics`, `getContentPolicy`, `getSeriesPlayback`, `getAutoUpdate`, `uploadLogs`; input to the work on screen: `sendKeyboardEvent`, `tapGesture`, `doubleTapGesture`, `longPressGesture`, `dragGesture`, `clickAndDragGesture`, `zoomGesture` |
 | internal | never accepted from any external principal, owner included (`permission_denied`): `resolveRecentlyPlayed` (router-internal), `mintPairingDisplay` (controld → player paint command that would otherwise fall through to the player), and `ff1Envelope` (an envelope inside an envelope) |
 | display (§5.7) | not a tier but a role outside the table: `displayPlaylist` in the exact Play shape (§5.7), the relay v2 orientation query (`getDeviceStatus` with `{}`), and the self-revoke; everything else `permission_denied`. `control.Permits(principal, cmd, req)` decides it, in the authority and in the router's re-check |
 
@@ -937,7 +937,7 @@ Unknown commands fail closed: they are owner-only.
 device's own network may send in plaintext. A command belongs in it only if
 it passes the undo test: the next command, or a wait, undoes whatever it
 did (playback, offline cache, status reads, rotate, volume, DDC, sleep and
-wake, reboot, network diagnostics, `uploadLogs`, which changes nothing on
+wake, network diagnostics, `uploadLogs`, which changes nothing on
 the device). What cannot be undone that way (wiping, a shell, Wi-Fi, an
 update, `shutdown`, which leaves the device off until someone presses its
 button, owner settings) is owner tier, on every route. A command added to
@@ -996,7 +996,7 @@ LAN to plaintext altogether with `setLanControl` (§5.5).
 
 | State | Condition | Plaintext on the LAN (hub, local sources only) | Plaintext via legacy relayer | Envelopes |
 |---|---|---|---|---|
-| `legacy` | no active owner grant | the LAN-open set and `showPairingQRCode` (any arguments; the first-owner path); anything else → `enrollment_required` | allowed | `enroll` (with inv, on every route); `requestAccess` and `enroll` without inv → `not_approved`; a `grants.json` `cmd` → `not_approved`; a display grant's display (§5.7) is admitted |
+| `legacy` | no active owner grant | the LAN-open set, `reboot`, `downloadPlaylistItem`, `downloadPlaylist` and `showPairingQRCode` (any arguments; the first-owner path); anything else → `enrollment_required` | allowed | `enroll` (with inv, on every route); `requestAccess` and `enroll` without inv → `not_approved`; a `grants.json` `cmd` → `not_approved`; a display grant's display (§5.7) is admitted |
 | `enrolled` | ≥1 active owner grant | owner's switch open (`lan.json`, §8; the default): the LAN-open set; anything else, and everything while the switch is closed → `enrollment_required` | controller tier only; anything else → `envelope_required` | full |
 | `locked` | identity or grant store unreadable/corrupt | refused: `locked` | controller tier only, else `locked` | refused: public `locked` (display grants included) |
 
@@ -1004,9 +1004,11 @@ LAN to plaintext altogether with `setLanControl` (§5.5).
 an owner's envelope in every state: the legacy relayer's `allowed` above does
 not cover them.
 
+On an enrolled device, restart and explicit offline saves require an encrypted owner grant, even with LAN control open. An existing controller grant does not confer full control. These commands need no extra browser confirmation. Display and automatic cache warming remain independent of permission to save offline.
+
 The first-owner path in `legacy` needs nothing more in plaintext:
 `showPairingQRCode` puts the invitation on the physical screen, `connect`
-is in the LAN-open set, and `enroll` itself is an envelope (§5.1). Owner-tier
+is in the LAN-open set, and `enroll` itself is an envelope (§5.1). Other owner-tier
 plaintext (`sshAccess`, `factoryReset`, `startWifiSetup`,
 `shutdown`, …) is refused on the LAN in every state, before an owner exists
 too (the one exception is a retired device's `factoryReset`, §8). The legacy relayer column is the pre-protocol behavior and is kept only
@@ -1964,7 +1966,7 @@ and the ff1-cli test suite does the same with `jose`.
   `control.enabled=true`, so this is a development-build state only.
 - By design, anyone on the device's own network can run the LAN-open set on
   an owned device while the owner's switch is open: display art, change
-  playback and volume, sleep, wake, reboot, send input to the work on
+  playback and volume, sleep, wake, send input to the work on
   screen, read status and receive the status notifications (§9). Nothing in
   the set outlasts the next command, except a DDC power off (VCP D6), which
   some panels cannot undo over DDC, and input's effect on the presented

@@ -24,7 +24,6 @@ class ArtworkCache {
  public:
   struct Media {
     std::string url, user_agent, key;
-    bool lan;
   };
   explicit ArtworkCache(std::string egress);
   ~ArtworkCache();
@@ -35,9 +34,8 @@ class ArtworkCache {
   void warm(const std::string& owner, const Media& media);
   void stop_warming();
   void retire(const std::string& owner);
-  static std::optional<Media> media_request(const std::string& url, const std::string& user_agent,
-                                            bool lan);
-  static std::string browser_key(const std::string& url, bool lan);
+  static std::optional<Media> media_request(const std::string& url, const std::string& user_agent);
+  static std::string browser_key(const std::string& url);
   static void discard_media(const std::string& key);
   static int open_media(const std::string& key, int64_t max_age_days);
 

@@ -429,6 +429,7 @@ func (d *downloader) start(ctx context.Context, fresh bool) error {
 
 	procCtx, cancel := context.WithCancel(context.Background())
 	args := []string{
+		"--launch-capture", fmt.Sprint(d.debugPort),
 		fmt.Sprintf("--remote-debugging-port=%d", d.debugPort),
 		"--remote-debugging-address=127.0.0.1",
 		// WebGL context creation must SUCCEED here (plain --disable-gpu
@@ -479,8 +480,7 @@ func (d *downloader) start(ctx context.Context, fresh bool) error {
 		// "autoplay always allowed" behavior here as it does live on the
 		// kiosk, or those requests never fire during capture.
 		"--autoplay-policy=no-user-gesture-required",
-		"--user-data-dir=" + profile,
-		"--cef", "--ffos-headless", "--ozone-platform=headless",
+		"--ozone-platform=headless",
 	}
 
 	// Wrap the spawn in a resource-capped transient systemd scope when

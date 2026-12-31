@@ -68,16 +68,15 @@ bool http_url(const std::string& url) {
   return eligible;
 }
 }  // namespace
-std::string ArtworkCache::browser_key(const std::string& url, bool lan) {
-  return http_url(url) ? namespaced_key(hash(std::string(lan ? "lan:" : "public:") + url)) : "";
+std::string ArtworkCache::browser_key(const std::string& url) {
+  return http_url(url) ? namespaced_key(hash("public:" + url)) : "";
 }
 std::optional<ArtworkCache::Media> ArtworkCache::media_request(const std::string& url,
-                                                               const std::string& user_agent,
-                                                               bool lan) {
+                                                               const std::string& user_agent) {
   if (!http_url(url)) return std::nullopt;
-  auto key = namespaced_key(hash(Json::array({url, user_agent, lan}).dump()));
+  auto key = namespaced_key(hash(Json::array({url, user_agent, false}).dump()));
   if (key.empty()) return std::nullopt;
-  return Media{url, user_agent, key, lan};
+  return Media{url, user_agent, key};
 }
 void ArtworkCache::discard_media(const std::string& key) { unlink(media_path(key).c_str()); }
 int ArtworkCache::open_media(const std::string& key, int64_t max_age_days) {
@@ -178,7 +177,7 @@ bool prune(const fs::path& root, const Json& policy, int64_t reserve, bool retir
 // connected stream. libcurl must never open an origin socket in the host.
 class Proxy {
  public:
-  Proxy(const std::string& executable, bool lan) {
+  Proxy(const std::string& executable) {
     int pair[2];
     if (socketpair(AF_UNIX, SOCK_SEQPACKET | SOCK_CLOEXEC, 0, pair)) return;
     control.value = pair[0];
@@ -187,7 +186,7 @@ class Proxy {
     posix_spawn_file_actions_init(&actions);
     posix_spawn_file_actions_adddup2(&actions, child.value, 3);
     char* args[] = {const_cast<char*>(executable.c_str()),
-                    const_cast<char*>(lan ? "serve-lan" : "serve"), nullptr};
+                    const_cast<char*>("serve"), nullptr};
     int rc = posix_spawn(&pid, executable.c_str(), &actions, nullptr, args, environ);
     posix_spawn_file_actions_destroy(&actions);
     if (rc) {
@@ -326,7 +325,7 @@ void fill(const fs::path& root, const std::string& egress, const ArtworkCache::M
   auto handle =
       std::unique_ptr<CURL, decltype(&curl_easy_cleanup)>(curl_easy_init(), curl_easy_cleanup);
   if (!handle) return;
-  Proxy proxy(egress, media.lan);
+  Proxy proxy(egress);
   if (proxy.stream.value < 0) return;
   auto* c = handle.get();
   Transfer t{root, policy, generation, token, c, {}};

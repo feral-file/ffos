@@ -329,7 +329,7 @@ func TestDownloader_ScopedStart_WrapsChromiumWithResourceLimits(t *testing.T) {
 	// The wrapped command is the untouched Chromium invocation.
 	assert.Contains(t, args, "--")
 	assert.Contains(t, args, offlinecache.HeadlessBinaryPath)
-	assert.Contains(t, args, "--ffos-headless")
+	assert.Contains(t, args, "--launch-capture")
 	assert.Contains(t, args, "--remote-debugging-port=9223")
 
 	// The argv wrapper must sit BETWEEN the scope separator and the binary,
@@ -380,7 +380,7 @@ func TestDownloader_ScopedStart_FallsBackToPinnedPlainSpawnWhenScopeUnavailable(
 	require.NoError(t, err)
 	assert.Equal(t, "http://127.0.0.1:9223", endpoint)
 	// Chromium keeps its normal flags, behind the wrapper.
-	assert.Contains(t, ts.lastStartArgs, "--ffos-headless")
+	assert.Contains(t, ts.lastStartArgs, "--launch-capture")
 	wantPrefix := append(scopeTestWrapper()[1:], offlinecache.HeadlessBinaryPath)
 	require.GreaterOrEqual(t, len(ts.lastStartArgs), len(wantPrefix))
 	assert.Equal(t, wantPrefix, ts.lastStartArgs[:len(wantPrefix)])
@@ -416,7 +416,7 @@ func TestDownloader_ScopedStart_FallsBackToBareSpawnWhenWrapperAlsoUnavailable(t
 
 	_, err := ts.downloader.Acquire(context.Background())
 	require.NoError(t, err)
-	assert.Contains(t, ts.lastStartArgs, "--ffos-headless")
+	assert.Contains(t, ts.lastStartArgs, "--launch-capture")
 	assert.NotContains(t, ts.lastStartArgs, "taskset")
 
 	require.Len(t, observed.FilterMessageSnippet("WITHOUT resource limits").All(), 1,

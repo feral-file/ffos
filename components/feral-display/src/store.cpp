@@ -152,6 +152,7 @@ Json Store::load_global_policy(Json& playback_state, bool& state_changed) {
       const auto& legacy = playback_state.at("artworkPermissions");
       validate_global_policy(legacy);
       policy.update(legacy, true);
+      policy["localNetwork"] = false;
     }
     require(save_global_policy(policy), "storage_unavailable", "Cannot sync global policy directory");
   } else {
@@ -171,6 +172,7 @@ Json Store::load_global_policy(Json& playback_state, bool& state_changed) {
       auto saved = parse(std::string_view(buffer, size));
       validate_global_policy(saved);
       policy.update(saved, true);
+      policy["localNetwork"] = false;
     } catch (const Error& e) {
       // Preserve the operator's file and discard the entire invalid grant set.
       std::cerr << policy_path_ << ": " << e.what() << "; using default permissions\n";

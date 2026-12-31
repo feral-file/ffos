@@ -57,7 +57,8 @@ class MediaLoad {
     if (!failure_) failure_ = Failure{std::move(message), error};
   }
   Json report(const Failure& failure) const {
-    Json event = {{"event", "error"}, {"message", failure.message + (last_error_.empty() ? "" : ": " + last_error_)}};
+    std::cerr << "media: " << failure.message << "\n";
+    Json event = {{"event", "error"}, {"message", failure.message}};
     // Only these two are the source's doing. A decoder that does not start can
     // be this device's memory or hardware, a load that got no refusal can be
     // its network, and so can bytes that stopped before the format was
@@ -72,19 +73,13 @@ class MediaLoad {
   void read(const mpv_event_log_message& log) {
     web_page_ = web_page_ || web_page_reply(log.text);
     if (log.log_level > MPV_LOG_LEVEL_WARN) return;
-    std::string text = log.text;
-    for (size_t at = text.find("http"); at != std::string::npos; at = text.find("http", at + 4)) {
-      const auto query = text.find('?', at), end = text.find_first_of(" \t\r\n", at);
-      if (query != std::string::npos && (end == std::string::npos || query < end))
-        text.replace(query, (end == std::string::npos ? text.size() : end) - query, "?<redacted>");
-    }
-    if (std::string(log.level) == "error") last_error_ = text.substr(0, 384);
-    if (auto status = refused_status(text); !status.empty()) refused_status_ = status;
+    // Library diagnostics can include credentials and artwork URLs. Retain
+    // only the structured fault classification and the library error code.
+    if (auto status = refused_status(log.text); !status.empty()) refused_status_ = status;
     if (std::string(log.prefix) == "curl") transfer_trouble_ = true;
-    std::cerr << "media " << log.prefix << ": " << text.substr(0, 512);
   }
   bool decoded_ = false, transfer_trouble_ = false, web_page_ = false;
-  std::string last_error_, refused_status_;
+  std::string refused_status_;
   std::optional<Failure> failure_;
 };
 }  // namespace ff

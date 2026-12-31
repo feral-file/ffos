@@ -2,12 +2,12 @@ find_program(GO_EXECUTABLE go REQUIRED)
 set(EGRESS_DIR "${CMAKE_CURRENT_SOURCE_DIR}/egress")
 add_custom_command(OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/libff_network.so"
   COMMAND "${GO_EXECUTABLE}" build -buildmode=c-shared -ldflags=-extldflags=-Wl,-soname,libff_network.so -o "${CMAKE_CURRENT_BINARY_DIR}/libff_network.so" .
-  WORKING_DIRECTORY "${EGRESS_DIR}" DEPENDS egress/main.go egress/http.go egress/routing.go ../feral-controld/contentpath/path.go ../feral-controld/contentpath/cid.go egress/entry.go egress/go.mod)
+  WORKING_DIRECTORY "${EGRESS_DIR}" DEPENDS egress/main.go ../feral-controld/contentpath/network.go egress/http.go egress/routing.go ../feral-controld/contentpath/path.go ../feral-controld/contentpath/cid.go egress/entry.go egress/go.mod)
 add_custom_target(artwork-egress ALL DEPENDS "${CMAKE_CURRENT_BINARY_DIR}/libff_network.so")
 add_test(NAME artwork-egress COMMAND "${GO_EXECUTABLE}" test ./...)
 set_tests_properties(artwork-egress PROPERTIES WORKING_DIRECTORY "${EGRESS_DIR}")
-add_test(NAME artwork-network-namespace COMMAND "${Python3_EXECUTABLE}"
-  "${CMAKE_CURRENT_SOURCE_DIR}/tests/egress_sandbox_test.py" "$<TARGET_FILE:feral-display>")
+add_test(NAME artwork-network-namespace COMMAND bash
+  "${CMAKE_CURRENT_SOURCE_DIR}/tests/egress_public_route_test.sh" "$<TARGET_FILE:feral-display>" sandbox)
 set_tests_properties(artwork-network-namespace PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 25)
 add_test(NAME artwork-public-route COMMAND bash
   "${CMAKE_CURRENT_SOURCE_DIR}/tests/egress_public_route_test.sh" "$<TARGET_FILE:feral-display>")

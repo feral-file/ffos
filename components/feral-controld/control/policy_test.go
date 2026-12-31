@@ -8,7 +8,7 @@ import (
 // TestPolicy pins §7.2 as a table over (state, switch, route, command). The
 // LAN rule (feral-file#3551): the controller tier is open on the LAN in
 // legacy and in enrolled with the owner's switch open; owner tier is never
-// plaintext on the LAN except the legacy first-owner QR.
+// plaintext on the LAN except explicit legacy exceptions.
 func TestPolicy(t *testing.T) {
 	const (
 		open, closed = true, false
@@ -40,7 +40,7 @@ func TestPolicy(t *testing.T) {
 		// enrolled, LAN, switch open: the controller tier only.
 		{StateEnrolled, open, RouteLAN, "displayPlaylist", ""},
 		{StateEnrolled, open, RouteLAN, "connect", ""},
-		{StateEnrolled, open, RouteLAN, "reboot", ""},
+		{StateEnrolled, open, RouteLAN, "reboot", CodeEnrollmentRequired},
 		{StateEnrolled, open, RouteLAN, "uploadLogs", ""},
 		{StateEnrolled, open, RouteLAN, "shutdown", CodeEnrollmentRequired},
 		{StateEnrolled, open, RouteLAN, "showPairingQRCode", CodeEnrollmentRequired},
@@ -183,5 +183,31 @@ func TestIsPlayCastShape(t *testing.T) {
 		if got := isPlayCastShape(json.RawMessage(raw)); got != want {
 			t.Errorf("isPlayCastShape(%s) = %v", raw, got)
 		}
+	}
+}
+
+func TestPairedRestartAndOfflineSaveRequireFullControl(t *testing.T) {
+	for _, cmd := range []string{"reboot", "downloadPlaylistItem", "downloadPlaylist"} {
+		t.Run(cmd, func(t *testing.T) {
+			for _, open := range []bool{true, false} {
+				if !Policy(StateLegacy, open, RouteLAN, cmd, nil).Allow {
+					t.Fatal("ownerless LAN behavior changed")
+				}
+				for _, route := range []Route{RouteLAN, RouteRelayer, RouteRelayV2} {
+					if Policy(StateEnrolled, open, route, cmd, nil).Allow || Policy(StateLocked, open, route, cmd, nil).Allow {
+						t.Fatalf("plaintext admitted on route %v, LAN open=%v", route, open)
+					}
+				}
+			}
+			for _, role := range []Role{RoleOwner, RoleController, RoleDisplay} {
+				if Permits(Principal{Role: role}, cmd, nil) != (role == RoleOwner) {
+					t.Fatalf("wrong authorization for %s", role)
+				}
+			}
+			owner, controller := newTestCtl(t, "browser"), newTestCtl(t, "tablet")
+			device := newTestDevice(t, platformGrant(owner, RoleOwner, "other"), platformGrant(controller, RoleController, "ios"))
+			device.expectCode(controller, device.cmdClaims(controller, cmd, "{}"), CodePermissionDenied)
+			device.expectExecute(owner, device.cmdClaims(owner, cmd, "{}"))
+		})
 	}
 }

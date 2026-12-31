@@ -11,6 +11,8 @@
 
 GitHub Actions builds the FF1 CEF archive with `tools/build-ff1.sh`; the CEF version and SHA-256 are pinned in `maintenance/cef-ff1.json` (see [docs/ENGINE.md](docs/ENGINE.md)).
 
+See [Artwork network isolation](docs/artwork-network.md) for the worker boundary, router compatibility and FF1 verification procedure.
+
 ## Build and verify the core locally
 
 Requires CMake 3.24+, C++20, and SQLite development headers. `fetch-dependencies.py` verifies every archive SHA-256.

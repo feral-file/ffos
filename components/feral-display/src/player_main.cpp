@@ -25,7 +25,7 @@ __attribute__((no_stack_protector)) int main(int argc, char** argv) {
   const char* symbol = "ff_host";
   bool cef_child = false;
   int gamepad_relay = -1;
-  if (role == "--launch-browser" || role == "--launch-media") {
+  if (role == "--launch-browser" || role == "--launch-capture" || role == "--launch-media") {
     // A user service cannot raise its own priority. Let CEF and its
     // descendants yield to the watchdog and the compositor under contention.
     if (role == "--launch-browser") {
@@ -35,8 +35,8 @@ __attribute__((no_stack_protector)) int main(int argc, char** argv) {
     die_first();
     return launch_sandbox(argc, argv);
   }
-  if (role == "host" || role == "host-lan" || role == "inside" ||
-      role == "serve" || role == "serve-lan" || role == "relay") {
+  if (role == "host" || role == "capture-host" || role == "capture-inside" || role == "inside" ||
+      role == "broker" || role == "serve" || role == "capture-relay" || role == "relay") {
     library = "libff_network.so";
     symbol = "ff_network";
   } else if (role == "--decode") {
@@ -47,6 +47,8 @@ __attribute__((no_stack_protector)) int main(int argc, char** argv) {
       const std::string_view argument = argv[i];
       if (constexpr std::string_view name = "--gamepad-relay="; argument.starts_with(name))
         gamepad_relay = std::atoi(argv[i] + name.size());
+      // Older downloaders passed --cef directly with the debug port first.
+      if (argument == "--ffos-headless" && role != "--cef" && !cef_child) return 2;
       if (argument == "--cef" || argument.starts_with("--type=")) {
         library = "libff_browser.so";
         symbol = "ff_browser";
@@ -57,7 +59,6 @@ __attribute__((no_stack_protector)) int main(int argc, char** argv) {
       }
     }
   }
-  // Offline capture starts the browser without launch_sandbox.
   if (std::string_view(symbol) == "ff_browser" && !cef_child) {
     die_first();
     if (gamepad_relay > 2) ff::join_gamepad_relay(gamepad_relay);

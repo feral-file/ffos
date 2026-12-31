@@ -101,7 +101,7 @@ void MediaClient::start_live() {
   if (!route.user_agent.empty()) user_agent_ = route.user_agent;
   const auto& url = route.url;
   if (artwork_cache_) {
-    warm_request_ = ArtworkCache::media_request(url, user_agent_, playback_.global_policy().at("localNetwork") == true);
+    warm_request_ = ArtworkCache::media_request(url, user_agent_);
     if (warm_request_) {
       fd = ArtworkCache::open_media(warm_request_->key, playback_.global_policy().at("cache").at("maxAgeDays"));
       if (fd >= 0) {
@@ -130,7 +130,7 @@ void MediaClient::start(int cached_fd) {
   posix_spawn_file_actions_adddup2(&actions, sockets[1], 3);
   if (sockets[1] != 3) posix_spawn_file_actions_addclose(&actions, sockets[1]);
   char* args[] = {const_cast<char*>(worker_.c_str()), const_cast<char*>("--launch-media"),
-                  const_cast<char*>(cached_fd >= 0 || !playback_.online() ? "--offline" : playback_.global_policy().at("localNetwork") == true ? "--lan" : "--public"), nullptr};
+                  const_cast<char*>(cached_fd >= 0 || !playback_.online() ? "--offline" : "--public"), nullptr};
   auto rc = posix_spawn(&pid_, worker_.c_str(), &actions, nullptr, args, environ);
   posix_spawn_file_actions_destroy(&actions);
   close(sockets[1]);

@@ -264,7 +264,7 @@ func TestNativeControlsDevice(t *testing.T) {
 	client := playerlink.New(path)
 	defer func() { _ = client.Close() }()
 	ctx := context.Background()
-	before, err := client.Snapshot(ctx)
+	before, err := client.SnapshotWithPlaylists(ctx)
 	require.NoError(t, err)
 	var playlist struct {
 		ID string `json:"id"`
@@ -369,7 +369,7 @@ func TestNativeRefreshFailedDevice(t *testing.T) {
 	client := playerlink.New(path)
 	defer func() { _ = client.Close() }()
 	ctx := context.Background()
-	before, err := client.Snapshot(ctx)
+	before, err := client.SnapshotWithPlaylists(ctx)
 	require.NoError(t, err)
 	var playlist struct {
 		ID string `json:"id"`

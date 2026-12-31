@@ -225,11 +225,11 @@ can undo. Every hub route refuses a non-local source first with
 
 | State | LAN plaintext `/api/cast` | Relayer plaintext |
 |---|---|---|
-| `legacy` | the LAN-open set and `showPairingQRCode`; anything else `403 {"error":{"code":"enrollment_required"}}` | allowed |
+| `legacy` | the LAN-open set, `reboot`, `downloadPlaylistItem`, `downloadPlaylist` and `showPairingQRCode`; anything else `403 {"error":{"code":"enrollment_required"}}` | allowed |
 | `enrolled` | switch open (`lan:"open"`, the default): the LAN-open set; anything else, and everything with the switch closed, `403 enrollment_required` | controller-tier commands only |
 | `locked` | `401 {"error":{"code":"locked"}}` | controller-tier commands only |
 
-Owner-tier plaintext (`sshAccess`, `factoryReset`, `startWifiSetup`,
+Other owner-tier plaintext (`sshAccess`, `factoryReset`, `startWifiSetup`,
 `shutdown`, …) is refused on the LAN in every state (a
 retired device's `factoryReset` is the one exception, spec §8). The
 relayer column applies only to an image that still configures a legacy
@@ -1607,6 +1607,8 @@ Current relayer error response: none standardized; command failure is logged.
 
 ### reboot
 
+On a paired FF1 this requires an encrypted owner command, even when LAN control is open.
+
 Purpose: reboot the device.
 
 Example:
@@ -2550,6 +2552,8 @@ Common error codes across this command family:
 
 ### downloadPlaylistItem
 
+On a paired FF1 this requires an encrypted owner command, even when LAN control is open.
+
 Purpose: resolve a playlist, verify one item is not a live/streaming
 source, and queue it for offline capture.
 
@@ -2674,6 +2678,8 @@ Errors:
 | `busy` | yes | As in the main table above. |
 
 ### downloadPlaylist
+
+On a paired FF1 this requires an encrypted owner command, even when LAN control is open.
 
 Purpose: resolve a playlist and queue every cacheable item it contains (up
 to `dp1.MAX_PLAYLIST_ITEMS_LIMIT` items) — every class except HLS/DASH manifest
@@ -3892,7 +3898,7 @@ Rules:
   command names with narrow request bodies.
 - The LAN hub serves local sources only (`lan_only` otherwise). With the
   control protocol on, plaintext on it is limited to the LAN-open set
-  (controller tier) in every state, plus `showPairingQRCode` before an
+  (controller tier) in every state, plus `reboot`, `downloadPlaylistItem`, `downloadPlaylist` and `showPairingQRCode` before an
   owner exists, and to nothing once the owner closes the switch; see
   "Plaintext policy" above. Relay v2 admits one plaintext request, the
   exact "show your code" form of `showPairingQRCode`, before an owner

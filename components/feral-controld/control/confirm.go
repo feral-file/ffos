@@ -39,6 +39,9 @@ const (
 // asking. Every other owner-tier command, unknown ones included, needs the
 // phone, so a command added without a decision fails closed.
 var unconfirmedOwnerCommands = map[string]bool{
+	string(commands.CMD_REBOOT):                     true,
+	string(commands.CMD_DOWNLOAD_PLAYLIST_ITEM):     true,
+	string(commands.CMD_DOWNLOAD_PLAYLIST):          true,
 	string(commands.CMD_DISPLAY_CAPSULE):            true,
 	string(commands.CMD_CLEAR_DISPLAY_CACHE):        true,
 	string(commands.CMD_GET_ARTWORK_PERMISSIONS):    true,

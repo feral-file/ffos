@@ -1,0 +1,14 @@
+[Unit]
+Description=FF1 public artwork proxy
+ConditionKernelCommandLine=!archisobasedir
+After=systemd-sysusers.service
+
+[Socket]
+ListenStream=/run/feral-artwork.sock
+SocketUser=root
+SocketGroup=feralfile
+SocketMode=0660
+RemoveOnStop=yes
+
+[Install]
+WantedBy=sockets.target

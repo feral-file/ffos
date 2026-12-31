@@ -1,3 +1,4 @@
+#include <fstream>
 #include "ff/playback.hpp"
 #include "ff/media_kind.hpp"
 #include <algorithm>
@@ -10,6 +11,42 @@
 namespace {
 void check(bool condition,const char* reason){if(!condition)throw std::runtime_error(reason);}
 ff::Json playlist(){return {{"items",{{{"source","https://example.org/work"},{"duration",0}}}}};}
+void check_delayed_network_policy(const std::filesystem::path& directory) {
+  auto root = directory / "delayed";
+  std::filesystem::create_directory(root);
+  auto path = (root / "playback.sqlite").string();
+  {
+    ff::Store store(path);
+    ff::Playback p(store);
+    auto timed = playlist();
+    timed["items"][0]["duration"] = 10;
+    timed["items"].push_back({{"source", "https://example.org/delayed"}, {"duration", 0}});
+    p.tick(1000, 1000);
+    p.command("connectivity.set", {{"online", true}});
+    p.command("playback.replace", {{"playlist", timed}});
+    auto first = p.desired()->id;
+    p.committed(first);
+    p.presented(first);
+    // The scheduler advances without another controller command.
+    p.tick(11000, 11000);
+    check(p.desired()->index == 1 && p.desired()->id != first, "Delayed work needs its own worker");
+    auto second = p.desired()->id;
+    p.committed(second);
+    p.presented(second);
+    p.command("playback.sleep", {{"sleeping", true}});
+    p.command("playback.sleep", {{"sleeping", false}});
+    check(p.desired() && !p.global_policy().at("localNetwork"), "Wake cannot grant LAN");
+    p.command("connectivity.set", {{"online", false}});
+    check(!p.online() && p.desired()->id != second, "Offline transition replaces online work");
+  }
+  std::ofstream(root / "global-policy.json") << R"({"localNetwork":true,"gamepad":true})";
+  ff::Store store(path);
+  ff::Playback restored(store);
+  check(restored.desired() && restored.desired()->index == 1, "Restart restores delayed work");
+  check(!restored.global_policy().at("localNetwork") && restored.global_policy().at("gamepad"),
+        "Restart ignores stale LAN permission without dropping unrelated grants");
+}
+
 
 void check_memory_limit(const std::filesystem::path& directory) {
   ff::Store store((directory / "memory.sqlite").string());
@@ -704,6 +741,7 @@ int main(){
     check(p.desired()->index==1,"A yielded advisory must allow failed offline artwork to advance");
     check_memory_limit(directory);
     check_offline_slot_timing(directory);
+    check_delayed_network_policy(directory);
     std::filesystem::remove_all(directory);std::cout<<"Bounded renderer recovery checks passed\n";
   }catch(const std::exception& error){std::filesystem::remove_all(directory);std::cerr<<error.what()<<'\n';return 1;}
 }

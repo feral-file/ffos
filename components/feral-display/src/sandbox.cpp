@@ -74,22 +74,32 @@ int launch_sandbox(int argc, char** argv) {
     const std::string self = fs::canonical("/proc/self/exe");
     const fs::path root = fs::path(self).parent_path();
     bool browser = std::string_view(argv[1]) == "--launch-browser";
-    if ((browser && argc != 13) || (!browser && argc != 3)) return 2;
+    bool capture = std::string_view(argv[1]) == "--launch-capture";
+    if (capture ? argc < 4 : argc != (browser ? 13 : 3)) return 2;
     const std::string_view video = browser ? argv[11] : "";
     if (browser && video != "hardware-video" && video != "software-video") return 2;
     bool online = browser ? std::string_view(argv[3]) == "online" : std::string_view(argv[2]) != "--offline";
-    bool lan = browser ? std::string_view(argv[5]) == "lan" : std::string_view(argv[2]) == "--lan";
     Args args;
-    if (online) append(args, {self, lan ? "host-lan" : "host"});
+    if (capture) append(args, {self, "capture-host", argv[2]});
+    else if (online) append(args, {self, "host"});
     append(args, {"/usr/bin/bwrap", "--die-with-parent", "--new-session", "--unshare-all", "--clearenv",
                   "--ro-bind", "/usr", "/usr", "--symlink", "usr/lib", "/lib", "--symlink", "usr/lib", "/lib64",
-                  "--proc", "/proc", "--dev", "/dev", "--dev-bind", "/dev/dri", "/dev/dri", "--tmpfs", "/tmp"});
+                  "--proc", "/proc", "--dev", "/dev", "--tmpfs", "/tmp"});
+    if (!capture) append(args, {"--dev-bind", "/dev/dri", "/dev/dri"});
     if (!root.string().starts_with("/usr/")) bind_read_only(args, root);
     for (const char* path : {"/sys/devices", "/sys/dev/char", "/sys/class/drm", "/etc/ssl", "/etc/fonts",
                              "/etc/resolv.conf", "/etc/hosts", "/etc/ca-certificates"})
       if (fs::exists(path)) bind_read_only(args, path);
     append(args, {"--setenv", "LANG", "C.UTF-8"});
     Args child;
+    if (capture) {
+      append(args, {"--setenv", "HOME", "/tmp", "--tmpfs", "/profile",
+                    self, "capture-inside", self, "--cef", "--ffos-headless",
+                    "--user-data-dir=/profile", "--proxy-server=http://127.0.0.1:17873",
+                    "--proxy-bypass-list=<-loopback>"});
+      for (int i = 3; i < argc; ++i) args.emplace_back(argv[i]);
+      return execute(args);
+    }
     if (online) append(child, {self, "inside"});
     int lease = -1;
     if (browser) {

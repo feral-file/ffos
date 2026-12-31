@@ -945,6 +945,7 @@ Json Playback::dispatch(std::string_view method, const Json& p) {
   if (method == "policy.get") { fields(p, {}); return state_["policy"]; }
   if (method == "artworkPermissions.set") {
     validate_global_policy(p);
+    require(!p.value("localNetwork", false), "invalid_params", "Artwork requires public destinations");
     auto next = global_policy_;
     next.update(p, true);
     auto grants = next;

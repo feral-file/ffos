@@ -29,3 +29,4 @@ jobs:
           sudo apt-get update
           sudo apt-get install --yes nftables
           sudo unshare --net scripts/test-owner-firewall.sh
+          sudo scripts/test-artwork-firewall.sh

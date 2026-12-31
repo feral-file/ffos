@@ -117,24 +117,24 @@ void check_slow_swap(ff::Server& server, ff::Playback& playback, const std::stri
   });
   server.poll();
   check(receive_result(fd).at("selected").at("index") == 0, "frame loop regained ownership");
-  playback.command("artworkPermissions.set", {{"localNetwork",true}});
+  playback.command("artworkPermissions.set", {{"gamepad",true}});
   int observer = connect_to(path);
   check(setsockopt(observer, SOL_SOCKET, SO_RCVTIMEO, &timeout, sizeof timeout) == 0, "observer deadline");
   control.submit([&] {
     send_request(observer, hello);
     const auto state = receive_result(observer).at("snapshot");
-    send_request(fd, {{"v",1},{"id","policy"},{"method","artworkPermissions.set"},{"params",{{"localNetwork",false}}},
+    send_request(fd, {{"v",1},{"id","policy"},{"method","artworkPermissions.set"},{"params",{{"gamepad",false}}},
                       {"instance",state.at("instance")},{"generation",state.at("generation")},
                       {"deadlineMs",ff::wall_ms()+5000},{"key","revoke"}});
     send_request(observer, health);
-    check(receive_result(observer).at("artworkPermissions").at("localNetwork") == true,
+    check(receive_result(observer).at("artworkPermissions").at("gamepad") == true,
           "grant is not reported revoked while old workers still have it");
     pollfd pending{fd, POLLIN, 0};
     check(::poll(&pending, 1, 50) == 0, "permission receipt waits for the frame owner");
   });
   control.poll();
   receive_result(fd);
-  check(playback.global_policy().at("localNetwork") == false, "frame owner applies queued revocation");
+  check(playback.global_policy().at("gamepad") == false, "frame owner applies queued revocation");
   const auto selected = playback.desired()->id;
   const auto generation = playback.generation();
   playback.committed(selected);

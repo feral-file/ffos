@@ -1132,7 +1132,7 @@ func initializeApp(
 			if onchfsConfig.RequestTimeoutSeconds > 0 {
 				timeout = time.Duration(onchfsConfig.RequestTimeoutSeconds) * time.Second
 			}
-			onchfsResolver = onchfs.NewResolver(onchfs.MergeEndpoints(overrides, logger), onchfs.NewHTTPClient(timeout), logger)
+			onchfsResolver = onchfs.NewResolver(onchfs.MergeEndpoints(overrides, logger), offlinecache.GuardArtworkClient(onchfs.NewHTTPClient(timeout)), logger)
 			logger.Info("onchfs reader ready", zap.Strings("chains", onchfsResolver.Chains()))
 		}
 		var web3Resolver *web3.Resolver
@@ -1150,7 +1150,7 @@ func initializeApp(
 			if web3Config.RequestTimeoutSeconds > 0 {
 				timeout = time.Duration(web3Config.RequestTimeoutSeconds) * time.Second
 			}
-			web3Resolver = web3.NewResolver(web3.MergeEndpoints(overrides, logger), web3.NewHTTPClient(timeout), logger)
+			web3Resolver = web3.NewResolver(web3.MergeEndpoints(overrides, logger), offlinecache.GuardArtworkClient(web3.NewHTTPClient(timeout)), logger)
 			logger.Info("web3 reader ready", zap.Uint64s("chains", web3Resolver.Chains()))
 		}
 		var arweaveResolver *arweave.Resolver
@@ -1160,7 +1160,7 @@ func initializeApp(
 				timeout = time.Duration(arweaveConfig.RequestTimeoutSeconds) * time.Second
 			}
 			endpoints := arweave.MergeEndpoints(arweaveConfig.Nodes, logger)
-			arweaveResolver = arweave.NewResolver(endpoints, arweave.NewHTTPClient(timeout), logger)
+			arweaveResolver = arweave.NewResolver(endpoints, offlinecache.GuardArtworkClient(arweave.NewHTTPClient(timeout)), logger)
 			logger.Info("arweave reader ready", zap.Strings("nodes", endpoints))
 		}
 		var tezosStorageResolver *tezosstorage.Resolver
@@ -1173,7 +1173,7 @@ func initializeApp(
 			if tezosStorageConfig.RequestTimeoutSeconds > 0 {
 				timeout = time.Duration(tezosStorageConfig.RequestTimeoutSeconds) * time.Second
 			}
-			tezosStorageResolver = tezosstorage.NewResolver(tezosstorage.MergeEndpoints(overrides, logger), tezosstorage.NewHTTPClient(timeout), logger)
+			tezosStorageResolver = tezosstorage.NewResolver(tezosstorage.MergeEndpoints(overrides, logger), offlinecache.GuardArtworkClient(tezosstorage.NewHTTPClient(timeout)), logger)
 			logger.Info("tezos-storage reader ready", zap.Strings("networks", tezosStorageResolver.Networks()))
 		}
 		cfg := offlinecache.DeviceLocalMaterializerConfig{
@@ -1279,7 +1279,7 @@ func initializeApp(
 	// rate/concurrency guards (see feral-file/ffos-user#208). Internal recovery
 	// must never be shed by external client traffic, so it bypasses the gate.
 	rawCmdHandler := commandrouter.New(executor, nativeCommands, dp1, poller, mintPairing, offlineCache, kioskReplay, playlistScheduler, json, logger)
-	wireNativeDefault(nativeCommands, rawCmdHandler, defaultPlaylistResolver(http.DefaultClient, nativeDisplayConfigURL, logger))
+	wireNativeDefault(nativeCommands, rawCmdHandler, defaultPlaylistResolver(offlinecache.GuardArtworkClient(&http.Client{}), nativeDisplayConfigURL, logger))
 	commandrouter.SetNativeControls(rawCmdHandler, nativePlayer)
 	blockUnratedCurated := config.Get().ContentPolicyTuning(logger).BlockUnratedCurated
 	policyStore, policyErr := contentpolicy.Open(constants.CONTENT_POLICY_FILE, blockUnratedCurated)

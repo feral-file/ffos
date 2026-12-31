@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"net"
-	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -14,12 +13,16 @@ import (
 	"testing"
 	"time"
 
+	"github.com/display-protocol/dp1-go/extension/playlists"
 	dp1playlist "github.com/display-protocol/dp1-go/playlist"
 	"github.com/gorilla/websocket"
 	"github.com/stretchr/testify/require"
 	"go.uber.org/zap"
 	"go.uber.org/zap/zaptest/observer"
 
+	"github.com/feral-file/ffos-user/components/feral-controld/contentpath"
+	"github.com/feral-file/ffos-user/components/feral-controld/dp1"
+	"github.com/feral-file/ffos-user/components/feral-controld/ipfs"
 	"github.com/feral-file/ffos-user/components/feral-controld/wrapper"
 )
 
@@ -48,10 +51,7 @@ import (
 // Adding --no-sandbox to make CI run it would mean testing a spawn we do
 // not ship, which is worse than skipping.
 //
-// Two skips, for two different environments: no binary at all, and a
-// binary that cannot start (ErrHeadlessNotReady). The first version of
-// this file had only the former and turned CI red. Set
-// FFOS_CAPTURE_BROWSER_BIN to point at a specific binary.
+// Run through the synthetic routing fixture. Once configured, failed startup fails the test.
 
 func findCaptureBrowserForTest() string {
 	if p := os.Getenv("FFOS_CAPTURE_BROWSER_BIN"); p != "" {
@@ -82,17 +82,11 @@ func freeTCPPortForTest(t *testing.T) int {
 // reach a loopback service, no matter which browsing context it asks
 // from.
 //
-// The page is a data: URL because every alternative is itself blocked —
-// an httptest server is on loopback and a LAN address is private, so
-// there is no "permitted" origin to serve real HTML from without
-// external DNS. data: is permitted by design (the bytes are already in
-// hand; there is nothing to dial), which makes it the only usable
-// stand-in for a permitted page.
-//
+// The isolated routing fixture serves a real origin for the blob worker.
 // Two assertions, and the second is what keeps the first honest:
 //
 //  1. the victim listener recorded zero connections, and
-//  2. the capturer logged a block naming the victim host.
+//  2. the capturer logged a matching denial for each victim request.
 //
 // (1) alone would pass just as happily if Chromium never started, the
 // page never loaded, or the script never ran — the exact failures most
@@ -113,8 +107,6 @@ func TestCapturer_RealBrowser_LoopbackRequestsNeverLeaveTheBrowser(t *testing.T)
 	require.NoError(t, lerr)
 	defer func() { _ = victim.Close() }()
 	victimAddr := victim.Addr().String()
-	victimHost, _, herr := net.SplitHostPort(victimAddr)
-	require.NoError(t, herr)
 	go func() {
 		for {
 			conn, aerr := victim.Accept()
@@ -127,33 +119,18 @@ func TestCapturer_RealBrowser_LoopbackRequestsNeverLeaveTheBrowser(t *testing.T)
 	}()
 	victimURL := "http://" + victimAddr + "/breach"
 
-	// The artwork needs a PERMITTED origin to be served from, and every
-	// address available to a test is reserved. So: serve it from
-	// 127.0.0.2 and override the guard's address policy for that ONE
-	// address. The override delegates everything else to the real
-	// isReservedAddr, so the victim on 127.0.0.1 is still judged by the
-	// production predicate — what is faked is where the artwork lives,
-	// never whether the victim is off limits.
-	//
-	// This is why the page is real HTML over HTTP rather than a data:
-	// URL: a data: document has an opaque origin, which cannot construct
-	// a blob Worker at all, so the worker leg — the auto-attach path,
-	// the whole reason a real browser is needed here — silently never
-	// runs. An earlier version of this test did exactly that and passed
-	// on three blocks while proving nothing about workers.
-	artworkIP := net.ParseIP("127.0.0.2")
-	artworkLn, err := net.Listen("tcp", "127.0.0.2:0")
-	if err != nil {
-		t.Skipf("cannot bind 127.0.0.2 (needed for a permitted origin): %v", err)
+	// Serve the page in the peer namespace without a test-only LAN grant.
+	fixture := os.Getenv("FFOS_CAPTURE_FIXTURE")
+	if fixture != "isolated-peer" {
+		t.Skip("run via egress_public_route_test.sh with the offlinecache test binary")
 	}
-	defer func() { _ = artworkLn.Close() }()
-
 	// Four contexts, because the guard has to hold in all of them: the
 	// root document (fetch and a subresource load), an iframe, and a
 	// dedicated worker. The worker is contained by a DIFFERENT mechanism
 	// than the other three — see the worker assertion at the bottom.
 	html := strings.NewReplacer("__URL__", victimURL).Replace(
 		`<html><body><script>
+new WebSocket("__URL__/websocket".replace("http:", "ws:"));
 fetch('__URL__/root-fetch').catch(function(){});
 var i = new Image(); i.src = '__URL__/root-img';
 var f = document.createElement('iframe');
@@ -165,18 +142,9 @@ new Worker(URL.createObjectURL(b));
 	iframeHTML := strings.NewReplacer("__URL__", victimURL).Replace(
 		`<html><body><script>fetch('__URL__/iframe-fetch').catch(function(){});</script></body></html>`)
 
-	artworkSrv := &http.Server{ReadHeaderTimeout: 5 * time.Second, Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Content-Type", "text/html")
-		if r.URL.Path == "/iframe.html" {
-			_, _ = w.Write([]byte(iframeHTML))
-			return
-		}
-		_, _ = w.Write([]byte(html))
-	})}
-	go func() { _ = artworkSrv.Serve(artworkLn) }()
-	defer func() { _ = artworkSrv.Close() }()
-	page := "http://" + artworkLn.Addr().String() + "/index.html"
-
+	require.NoError(t, os.WriteFile("index.html", []byte(html), 0600))
+	require.NoError(t, os.WriteFile("iframe.html", []byte(iframeHTML), 0600))
+	page := "http://93.184.216.34:18080/index.html"
 	core, logs := observer.New(zap.WarnLevel)
 	logger := zap.New(core)
 
@@ -213,14 +181,6 @@ new Worker(URL.createObjectURL(b));
 		1<<20,
 		logger,
 	)
-	// Permit ONLY the artwork's address; everything else, including the
-	// victim, still goes through the shipped predicate.
-	cap.(*capturer).guard.isReserved = func(ip net.IP) bool {
-		if ip.Equal(artworkIP) {
-			return false
-		}
-		return isReservedAddr(ip)
-	}
 	defer func() { _ = cap.Close() }()
 
 	ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
@@ -230,16 +190,9 @@ new Worker(URL.createObjectURL(b));
 	// capturable resources by construction, and the question under test
 	// is what escaped the browser, not what got stored.
 	//
-	// ErrHeadlessNotReady is the one exception, and it must SKIP rather
-	// than fail: it means no usable browser in this environment (a binary
-	// that never comes up, e.g. without a sandbox), so every assertion below would be measuring nothing. That
-	// is precisely the vacuum the log assertion exists to catch, so
-	// letting it fail there would be the check working correctly on a
-	// question nobody asked. Note the binary-presence skip at the top
-	// cannot cover this: the binary IS present, it just cannot run.
 	_, cerr := cap.Capture(ctx, dp1playlist.PlaylistItem{ID: "browser-guard", Source: page}, 8000)
 	if errors.Is(cerr, ErrHeadlessNotReady) {
-		t.Skipf("browser present but never became ready (%v); no browser to test against here", cerr)
+		t.Fatalf("isolated browser did not start: %v", cerr)
 	}
 	if cerr != nil {
 		t.Logf("capture returned %v (not a failure for this test)", cerr)
@@ -261,10 +214,10 @@ new Worker(URL.createObjectURL(b));
 
 	all := strings.Join(blocked, "\n")
 	for _, leg := range []string{"root-fetch", "root-img", "iframe-fetch"} {
-		require.Contains(t, all, leg,
+		require.Contains(t, all, fmt.Sprint(deniedRequestID(victimURL+"/"+leg)),
 			"the %s request never reached the guard; this leg of the test is vacuous", leg)
 	}
-	require.Contains(t, all, victimHost, "blocks were logged but none named the victim host")
+	require.NotContains(t, all, victimAddr, "denials must not log the URL")
 
 	// The worker leg, and the reason it gets its own assertion: Chromium
 	// does not implement the Fetch domain on worker targets. Measured on
@@ -287,7 +240,102 @@ new Worker(URL.createObjectURL(b));
 			childPaused = true
 		}
 	}
-	require.True(t, childPaused || strings.Contains(all, "worker-fetch"),
+	require.True(t, childPaused || strings.Contains(all, fmt.Sprint(deniedRequestID(victimURL+"/worker-fetch"))),
 		"the worker was neither intercepted nor left paused, yet issued no request: "+
 			"containment cannot be confirmed, so this leg proves nothing")
+
+	renderer := NewMediaHealthRenderer(cap, MediaHealthRouting{})
+	frame, err := renderer.Render(ctx, strings.Replace(page, "index.html", "iframe.html", 1), time.Second)
+	require.NoError(t, err)
+	require.NotNil(t, frame)
+	require.Zero(t, atomic.LoadInt64(&hits), "health render reached the host")
+}
+
+// Run only inside the no-uplink namespace created by egress_public_route_test.sh.
+// The peer counts TCP accepts independently, including incomplete requests.
+func TestPublicArtworkFixture(t *testing.T) {
+	if os.Getenv("FFOS_CAPTURE_FIXTURE") != "isolated-peer" {
+		t.Skip("requires isolated routing fixture")
+	}
+	g := sourceGuard{resolver: net.DefaultResolver}
+	client := NewGuardedHTTPClient(net.DefaultResolver, 5*time.Second)
+	reader := dp1.New(client, wrapper.NewJSON(), wrapper.NewIO(), zap.NewNop(), true, false)
+	const origin = "http://93.184.216.34:18080/"
+	for _, title := range []string{"initial", "refreshed"} {
+		body := fmt.Sprintf(`{"dpVersion":"1.1.0","title":"%s","items":[{"source":"https://example.com/a.html"}]}`, title)
+		require.NoError(t, os.WriteFile("playlist.json", []byte(body), 0600))
+		playlist, _, err := reader.FetchPlaylist(t.Context(), origin+"playlist.json")
+		require.NoError(t, err)
+		require.Equal(t, title, playlist.Title)
+	}
+	_, _, err := reader.FetchPlaylist(t.Context(), origin+"redirect")
+	require.ErrorIs(t, err, ErrUnsafeSource)
+	dynamic := dp1.Playlist{Playlist: dp1playlist.Playlist{DynamicQuery: &playlists.DynamicQuery{
+		Profile: dp1playlist.ProfileGraphQLV1, Endpoint: "http://192.168.250.2:18080/api",
+		Query:           "query { items(limit: {{limit}}, offset: {{offset}}) { id } }",
+		ResponseMapping: playlists.ResponseMapping{ItemsPath: "data.items", ItemSchema: "dp1/1.0"},
+	}}}
+	_, err = reader.ProcessDynamicPlaylist(t.Context(), dynamic, false)
+	require.ErrorIs(t, err, ErrUnsafeSource)
+	for name, client := range map[string]wrapper.HTTPClient{
+		"playlist and media": client,
+		"health probe":       newGuardedProbeHTTPClientFor(g, 5*time.Second),
+	} {
+		t.Run(name, func(t *testing.T) {
+			resp, err := client.Get("http://93.184.216.34:18080/canary")
+			require.NoError(t, err)
+			require.NoError(t, resp.Body.Close())
+			require.Equal(t, 200, resp.StatusCode)
+			for _, path := range []string{"192.168.250.2:18080/canary", "198.18.0.1:18080/canary", "8.8.8.2:18080/canary", "8.8.8.1:18080/canary", "93.184.216.34:18080/redirect"} {
+				resp, err = client.Get("http://" + path)
+				if resp != nil {
+					_ = resp.Body.Close()
+				}
+				require.ErrorIs(t, err, ErrUnsafeSource, path)
+			}
+		})
+	}
+}
+
+// The live fixture provides a fresh HOME, a synthetic media origin and a
+// second player process which consumes this exact store with networking off.
+func TestDownloadForOfflinePlayback(t *testing.T) {
+	if os.Getenv("FFOS_CAPTURE_FIXTURE") != "isolated-peer" {
+		t.Skip("requires the isolated playback fixture")
+	}
+	root := filepath.Join(os.Getenv("HOME"), ".cache", "offline-artworks")
+	logger := zap.NewNop()
+	store := NewStore(root, wrapper.NewOS(), wrapper.NewJSON(), logger)
+	cap := NewMediaCapturer(NewGuardedHTTPClient(net.DefaultResolver, 5*time.Second),
+		store, wrapper.NewJSON(), wrapper.NewClock(), 16<<20, logger)
+	for _, url := range []string{"http://192.168.250.2:18080/download.mp4", "http://93.184.216.34:18080/redirect"} {
+		_, err := cap.Capture(t.Context(), dp1playlist.PlaylistItem{Source: url})
+		require.ErrorIs(t, err, ErrUnsafeSource)
+	}
+	rec, err := cap.Capture(t.Context(), dp1playlist.PlaylistItem{Source: "http://93.184.216.34:18080/download.mp4"})
+	require.NoError(t, err)
+	require.True(t, rec.Coverage.Complete)
+	require.Len(t, rec.Resources, 1)
+}
+
+// The isolated node starts empty. Only the fixture gateway has the CAR.
+func TestIsolatedIPFSGateway(t *testing.T) {
+	cid := os.Getenv("FFOS_FIXTURE_CID")
+	if cid == "" || os.Getenv("FFOS_CAPTURE_FIXTURE") != "isolated-peer" {
+		t.Skip("requires the isolated Kubo fixture")
+	}
+	ref, ok := contentpath.ParseIPFS("ipfs://" + cid)
+	require.True(t, ok)
+	limits := ipfs.DefaultLimits
+	limits.PeerWait = 2 * time.Second
+	limits.Stall = 5 * time.Second
+	reader := ipfs.NewReader("/run/fixture-ipfs.sock", limits)
+	reader.UseGateways(NewGuardedHTTPClient(net.DefaultResolver, 5*time.Second), []string{"https://93.184.216.34:18443"})
+	tree, err := reader.Fetch(t.Context(), ref, "https://192.168.250.2:18443", t.TempDir())
+	require.NoError(t, err)
+	defer tree.Release()
+	require.Contains(t, tree.Files, "")
+	body, err := os.ReadFile(tree.Files[""].Disk)
+	require.NoError(t, err)
+	require.Equal(t, "artwork-response\n", string(body))
 }

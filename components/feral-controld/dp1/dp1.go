@@ -446,7 +446,7 @@ func New(httpClient wrapper.HTTPClient, json wrapper.JSON, io wrapper.IO, logger
 }
 
 func (d *dp1) ProcessPlaylistURL(ctx context.Context, url string, minimal bool) (*Playlist, error) {
-	d.logger.Info("Processing playlist from URL", zap.String("url", url))
+	d.logger.Info("Processing playlist from URL")
 
 	playlist, _, err := d.fetchPlaylist(url)
 	if err != nil {
@@ -471,7 +471,7 @@ func (d *dp1) ProcessPlaylistURL(ctx context.Context, url string, minimal bool) 
 // a later setSeriesPlayback re-narrow has it for THIS display too, not only a
 // static one.
 func (d *dp1) ProcessPlaylistURLForCast(ctx context.Context, url string, deviceMode *SeriesPlaybackMode) (*Playlist, CastPlan, error) {
-	d.logger.Info("Processing playlist from URL for initial display request", zap.String("url", url))
+	d.logger.Info("Processing playlist from URL for initial display request")
 
 	playlist, rawPlaylist, err := d.fetchPlaylist(url)
 	if err != nil {
@@ -835,7 +835,7 @@ func (p *Playlist) HasStaticBesideQuery() bool {
 // can, and resolveSeriesCastPlan needs those raw bytes, not the typed
 // struct, to read it (feral-file/ffos-user#452).
 func (d *dp1) fetchPlaylist(url string) (Playlist, json.RawMessage, error) {
-	d.logger.Info("Fetching playlist from URL", zap.String("url", url))
+	d.logger.Info("Fetching playlist from URL")
 	resp, err := d.httpClient.Get(url)
 	if err != nil {
 		return Playlist{}, nil, err
@@ -898,8 +898,7 @@ func (d *dp1) fetchPlaylist(url string) (Playlist, json.RawMessage, error) {
 	// Refused here, before any caller can run the dynamicQuery the document
 	// names.
 	if err := verdict.Refusal(); err != nil {
-		d.logger.Warn("Refusing playlist: its signature is not established",
-			zap.String("url", url), zap.Error(err))
+		d.logger.Warn("Refusing playlist: its signature is not established")
 		return Playlist{}, nil, err
 	}
 	playlist.BindOriginal(bytes, verdict)

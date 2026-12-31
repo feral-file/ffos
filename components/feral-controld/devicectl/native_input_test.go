@@ -329,7 +329,7 @@ func TestNativeInputDevice(t *testing.T) {
 			t.Error(err)
 		}
 	}()
-	snapshot, err := client.Snapshot(context.Background())
+	snapshot, err := client.SnapshotWithPlaylists(context.Background())
 	if err != nil {
 		t.Fatal(err)
 	}

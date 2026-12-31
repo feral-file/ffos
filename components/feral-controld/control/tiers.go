@@ -47,6 +47,11 @@ const CmdCaptureScreenshot = "captureScreenshot"
 // so a new command
 // cannot ship untiered.
 var commandTiers = map[string]Tier{
+	// Restart interrupts the display and explicit saves can evict downloads.
+	string(commands.CMD_REBOOT):                 TierOwner,
+	string(commands.CMD_DOWNLOAD_PLAYLIST_ITEM): TierOwner,
+	string(commands.CMD_DOWNLOAD_PLAYLIST):      TierOwner,
+
 	// --- owner: device ownership, setup, remote shell ---
 	string(commands.CMD_DISPLAY_CAPSULE):            TierOwner,
 	string(commands.CMD_SSH_ACCESS):                 TierOwner,
@@ -108,8 +113,6 @@ var commandTiers = map[string]Tier{
 	string(commands.CMD_REFRESH_ARTWORK):           TierController,
 	string(commands.CMD_GET_RECENTLY_PLAYED):       TierController,
 	string(commands.CMD_PLAY_RECENTLY_PLAYED):      TierController,
-	string(commands.CMD_DOWNLOAD_PLAYLIST_ITEM):    TierController,
-	string(commands.CMD_DOWNLOAD_PLAYLIST):         TierController,
 	string(commands.CMD_CLEAR_PLAYLIST_ITEM_CACHE): TierController,
 	string(commands.CMD_CLEAR_PLAYLIST_CACHE):      TierController,
 	string(commands.CMD_GET_OFFLINE_CACHE_STATUS):  TierController,
@@ -131,7 +134,6 @@ var commandTiers = map[string]Tier{
 	string(commands.CMD_SET_SLEEP_MODE):          TierController,
 	string(commands.CMD_SLEEP_NOW):               TierController,
 	string(commands.CMD_WAKE_NOW):                TierController,
-	string(commands.CMD_REBOOT):                  TierController,
 	string(commands.CMD_RUN_NETWORK_DIAGNOSTICS): TierController,
 	string(commands.CMD_GET_CONTENT_POLICY):      TierController,
 	string(commands.CMD_GET_SERIES_PLAYBACK):     TierController,

@@ -45,7 +45,7 @@ func deny(code string) Decision { return Decision{Code: code} }
 // "LAN" here is the hub, which serves local sources only (hub
 // localsource.go). lanOpen is the owner's switch and matters only once
 // there is an owner: closed, an owned device refuses all LAN plaintext.
-// Before an owner exists the one owner-tier plaintext admitted is
+// Before an owner exists, preserve restart, offline saves and
 // showPairingQRCode, which puts the first-owner invitation on the physical
 // screen (§5.1); enroll itself is an envelope.
 func Policy(state State, lanOpen bool, route Route, cmd string, req json.RawMessage) Decision {
@@ -61,8 +61,16 @@ func Policy(state State, lanOpen bool, route Route, cmd string, req json.RawMess
 		// The legacy (topic) relayer keeps its pre-protocol behavior: new
 		// images carry no relayer block, so that route carries no traffic
 		// (§15); it goes when the v1 client code is deleted.
-		if route == RouteRelayer || tier == TierController || cmd == cmdShowPairingQRCode {
+		if route == RouteRelayer || tier == TierController {
 			return allow
+		}
+		// These commands remain available on ownerless FF1s only (§7.2).
+		if route == RouteLAN {
+			switch commands.Type(cmd) {
+			case commands.CMD_SHOW_PAIRING_QR_CODE, commands.CMD_REBOOT,
+				commands.CMD_DOWNLOAD_PLAYLIST_ITEM, commands.CMD_DOWNLOAD_PLAYLIST:
+				return allow
+			}
 		}
 		return deny(CodeEnrollmentRequired)
 	case StateEnrolled:

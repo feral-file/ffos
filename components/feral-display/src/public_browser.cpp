@@ -176,13 +176,13 @@ PublicBrowser::PublicBrowser(
     posix_spawnattr_setflags(&attr, POSIX_SPAWN_SETPGROUP);
     posix_spawnattr_setpgroup(&attr, 0);
     const auto& permissions = p.global_policy();
-    auto cache_key = !cache_mode.empty() ? "" : ArtworkCache::browser_key(source, permissions.at("localNetwork") == true);
+    auto cache_key = !cache_mode.empty() ? "" : ArtworkCache::browser_key(source);
     auto cache_bytes = std::to_string(permissions.at("cache").at("maxBytes").get<int64_t>());
     auto cache_days = std::to_string(permissions.at("cache").at("maxAgeDays").get<int>());
     char* args[] = {const_cast<char*>(launcher.c_str()), const_cast<char*>("--launch-browser"), const_cast<char*>(profile_.c_str()),
                     const_cast<char*>(offline_ ? "offline" : "online"),
                     const_cast<char*>(debugger ? "debug" : "normal"),
-                    const_cast<char*>(permissions.at("localNetwork") == true ? "lan" : "public"),
+                    const_cast<char*>("public"),
                     const_cast<char*>(permissions.at("autoplay") == true ? "auto" : "gesture"),
                     cache_key.data(), cache_bytes.data(), cache_days.data(), const_cast<char*>((capture_ ? capture_->root : bundle_root_).c_str()),
                     const_cast<char*>(software_video_ ? "software-video" : "hardware-video"),
@@ -210,7 +210,7 @@ PublicBrowser::PublicBrowser(
     };
     for (auto name : {"geolocation","camera","microphone","notifications"})
       set_permission(name, permissions.at(name).get<bool>());
-    set_permission("local-network", permissions.at("localNetwork").get<bool>());
+    set_permission("local-network", false);
     set_permission("loopback-network", false);
     send("Browser.getVersion", Json::object(), "",
          [this](const Json& value) {

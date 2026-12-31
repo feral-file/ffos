@@ -157,8 +157,8 @@ func TestDownloader_StartsFeralDisplayOffScreen(t *testing.T) {
 	_, err := ts.downloader.Acquire(context.Background())
 	require.NoError(t, err)
 
-	assert.Contains(t, ts.lastStartArgs, "--cef")
-	assert.Contains(t, ts.lastStartArgs, "--ffos-headless")
+	assert.NotContains(t, ts.lastStartArgs, "--cef")
+	assert.Contains(t, ts.lastStartArgs, "--launch-capture")
 	assert.Contains(t, ts.lastStartArgs, "--ozone-platform=headless")
 	assert.Contains(t, ts.lastStartArgs, "--remote-debugging-address=127.0.0.1")
 	assert.Contains(t, ts.lastStartArgs, "--use-angle=swiftshader")
