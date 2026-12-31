@@ -2386,9 +2386,7 @@ func (e *executor) setSshAccess(ctx context.Context, args []byte) (interface{}, 
 		}
 		if err := e.runSudoCommand(ctx, "systemctl", "start", "sshd.service"); err != nil {
 			e.logger.Error("Failed to start SSH service, rolling back SSH access", zap.Error(err))
-			if removeErr := e.removeFileIfExists(constants.SSH_AUTHORIZED_KEYS_FILE); removeErr != nil {
-				e.logger.Error("Rollback failed: could not remove authorized_keys", zap.Error(removeErr))
-			}
+			e.closeSshAfterFailedOpen()
 			return nil, fmt.Errorf("failed to start SSH service: %w", err)
 		}
 
@@ -2400,14 +2398,7 @@ func (e *executor) setSshAccess(ctx context.Context, args []byte) (interface{}, 
 					zap.Error(err),
 					zap.Int("ttlSeconds", ttlSeconds))
 
-				// The whole close, sessions included: one may be open from
-				// before this request, and its timer is gone. On its own
-				// time: the request's may be what ran out.
-				closeCtx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-				defer cancel()
-				if _, closeErr := e.setSshAccess(closeCtx, []byte(`{"enabled":false}`)); closeErr != nil {
-					e.logger.Error("Rollback failed: could not close SSH", zap.Error(closeErr))
-				}
+				e.closeSshAfterFailedOpen()
 
 				return nil, fmt.Errorf("failed to schedule SSH disable: %w", err)
 			}
@@ -2437,6 +2428,18 @@ func (e *executor) setSshAccess(ctx context.Context, args []byte) (interface{}, 
 	return map[string]interface{}{
 		"enabled": false,
 	}, nil
+}
+
+// closeSshAfterFailedOpen runs the whole close, sessions included: SSH may
+// have been open before the request, with a session in it, and the timer
+// that would have ended it is cleared by then. On its own time: the
+// request's may be what ran out.
+func (e *executor) closeSshAfterFailedOpen() {
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	if _, err := e.setSshAccess(ctx, []byte(`{"enabled":false}`)); err != nil {
+		e.logger.Error("Rollback failed: could not close SSH", zap.Error(err))
+	}
 }
 
 // armSshExpiry records when SSH closes and schedules it. The record is what
@@ -2488,7 +2491,10 @@ func (e *executor) RestoreSshAccess() {
 		}
 		_ = e.clearSshDisableTimer(ctx)
 		if err := e.runSudoCommand(ctx, "systemctl", "start", "sshd.service"); err != nil {
+			// Not left as it was: sshd may still run from before a restart
+			// of this daemon alone, and its timer is cleared.
 			e.logger.Warn("Could not open SSH again after a restart", zap.Error(err))
+			closeIt()
 			return
 		}
 		if err := e.scheduleSshDisable(ctx, at); err != nil {
