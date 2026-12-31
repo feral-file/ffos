@@ -156,7 +156,7 @@ func TestControlReleased_PaintsInvitationAndClosesAccess(t *testing.T) {
 	mockExec.EXPECT().CommandContext(gomock.Any(), "sudo", gomock.Any()).
 		DoAndReturn(func(_ context.Context, _ string, args ...string) wrapper.ExecCmd {
 			switch strings.Join(args, " ") {
-			case "systemctl stop sshd.service":
+			case "/bin/bash -c " + sshCloseCmd:
 				close(sshStopped)
 			case "timeout -k 5 60 " + ownerTailscaleBin + " reset":
 				close(tailscaleReset)
@@ -239,8 +239,7 @@ func TestControlOwnersRemoved_ClosesWhatTheRemovedOwnerOpened(t *testing.T) {
 					t.Fatal("owner Tailscale was not reset")
 				}
 				mu.Lock()
-				assert.Contains(t, ran, "systemctl stop sshd.service")
-				assert.Contains(t, ran, "pkill -u feralfile sshd", "open sessions end too")
+				assert.Contains(t, ran, "/bin/bash -c "+sshCloseCmd, "sshd stops and open sessions end")
 				mu.Unlock()
 			} else if prev, done := e.sshTurn(); prev != nil {
 				// The decision is made inside the SSH turn: wait it out. The
@@ -630,7 +629,7 @@ func TestRestoreSshAccess(t *testing.T) {
 			defer mu.Unlock()
 			all := strings.Join(ran, "\n")
 			assert.Equal(t, tc.opens, slices.Contains(ran, "systemctl start sshd.service"), all)
-			assert.Equal(t, tc.closes, slices.Contains(ran, "systemctl stop sshd.service"), all)
+			assert.Equal(t, tc.closes, slices.Contains(ran, "/bin/bash -c "+sshCloseCmd), all)
 			if tc.opens {
 				// The close is set to the recorded wall-clock time.
 				assert.Contains(t, all, "--on-calendar "+ahead.UTC().Format("2006-01-02 15:04:05 UTC"))

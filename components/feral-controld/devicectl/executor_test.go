@@ -1254,7 +1254,7 @@ func TestExecutor_SshAccess_Enable_CapsTtlAndSchedulesDisable(t *testing.T) {
 				gomock.Any(),
 				"/bin/bash",
 				"-c",
-				"pkill -u feralfile sshd || true; systemctl stop sshd.service",
+				`p=$(systemctl show -p MainPID --value sshd.service); [ "${p:-0}" -gt 0 ] && pkill -P "$p"; systemctl stop sshd.service`,
 			).
 			Return(ts.mockExecCmd),
 		ts.mockExecCmd.EXPECT().
@@ -1322,19 +1322,13 @@ func TestExecutor_SshAccess_Disable_StopsService(t *testing.T) {
 		ts.mockExecCmd.EXPECT().
 			CombinedOutput().
 			Return([]byte(""), nil),
+		// Open sessions end with it: nothing else would end them now.
 		ts.mockExec.EXPECT().
-			CommandContext(gomock.Any(), "sudo", "systemctl", "stop", "sshd.service").
+			CommandContext(gomock.Any(), "sudo", "/bin/bash", "-c", `p=$(systemctl show -p MainPID --value sshd.service); [ "${p:-0}" -gt 0 ] && pkill -P "$p"; systemctl stop sshd.service`).
 			Return(ts.mockExecCmd),
 		ts.mockExecCmd.EXPECT().
 			CombinedOutput().
 			Return([]byte(""), nil),
-		// Open sessions end with it: nothing else would end them now.
-		ts.mockExec.EXPECT().
-			CommandContext(gomock.Any(), "sudo", "pkill", "-u", "feralfile", "sshd").
-			Return(ts.mockExecCmd),
-		ts.mockExecCmd.EXPECT().
-			CombinedOutput().
-			Return([]byte(""), errors.New("exit status 1")),
 	)
 
 	result, err := ts.executor.Execute(ts.ctx, cmd)
@@ -2559,7 +2553,7 @@ func TestExecutor_OwnerEnrolledRevokesLegacySsh(t *testing.T) {
 	ts.mockExecCmd.EXPECT().CombinedOutput().Return([]byte(""), nil).AnyTimes()
 	ts.mockExec.EXPECT().CommandContext(gomock.Any(), "sudo", gomock.Any()).
 		DoAndReturn(func(_ context.Context, _ string, args ...string) wrapper.ExecCmd {
-			if len(args) == 3 && args[1] == "stop" && args[2] == "sshd.service" {
+			if len(args) == 3 && args[0] == "/bin/bash" && args[1] == "-c" {
 				close(stopped)
 			}
 			return ts.mockExecCmd
@@ -2599,7 +2593,7 @@ func TestExecutor_OwnerSshAccessRunsAfterEnrollmentRevocation(t *testing.T) {
 	ts.mockExecCmd.EXPECT().CombinedOutput().Return([]byte(""), nil).AnyTimes()
 	ts.mockExec.EXPECT().CommandContext(gomock.Any(), "sudo", gomock.Any()).
 		DoAndReturn(func(_ context.Context, _ string, args ...string) wrapper.ExecCmd {
-			if len(args) == 3 && args[1] == "stop" && args[2] == "sshd.service" {
+			if len(args) == 3 && args[0] == "/bin/bash" && args[1] == "-c" {
 				record("revoke:stop-sshd")
 				<-release // hold the revocation mid-way
 			}
@@ -2647,5 +2641,5 @@ func TestExecutor_OwnerSshAccessRunsAfterEnrollmentRevocation(t *testing.T) {
 	}
 	mu.Lock()
 	defer mu.Unlock()
-	assert.Equal(t, []string{"revoke:stop-sshd", "revoke:remove-key", "enable:write-key", "enable:start-sshd"}, events)
+	assert.Equal(t, []string{"revoke:remove-key", "revoke:stop-sshd", "enable:write-key", "enable:start-sshd"}, events)
 }

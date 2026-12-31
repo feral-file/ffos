@@ -28,9 +28,8 @@ The owner listener permits only `feralfile`, public-key authentication and the
 registered source IPv4; forwarding and user SSH rc scripts are disabled.
 
 Normal support SSH remains controlled by `ff-cli ssh enable --ttl …` on port 22.
-It does not enroll or revoke owner access. Support expiry and `ff-cli ssh disable` use a global
-`pkill -u feralfile sshd`; it may interrupt an open owner session, but cannot
-remove its key or stop the owner listener. Reconnect on port 2222 if that occurs.
+It does not enroll or revoke owner access. Support expiry and `ff-cli ssh disable` end the sessions
+open through port 22 and no others: an owner session on port 2222 stays.
 Do not describe `ff-cli ssh disable` as revoking the persistent owner grant.
 
 Tailscale SSH is disabled. The FF1 accepts neither tailnet DNS nor subnet routes,

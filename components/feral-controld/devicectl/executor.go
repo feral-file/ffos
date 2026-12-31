@@ -2422,18 +2422,16 @@ func (e *executor) setSshAccess(ctx context.Context, args []byte) (interface{}, 
 	if err := e.clearSshDisableTimer(ctx); err != nil {
 		return nil, fmt.Errorf("failed to clear SSH disable timer: %w", err)
 	}
-	if err := e.runSudoCommand(ctx, "systemctl", "stop", "sshd.service"); err != nil {
+	// The key and the closing time go first: if sshd cannot be stopped, a
+	// restart must still find nothing to open again (RestoreSshAccess).
+	keyErr := e.removeFileIfExists(constants.SSH_AUTHORIZED_KEYS_FILE)
+	_ = e.os.Remove(constants.SSH_EXPIRES_FILE)
+	if err := e.runSudoCommand(ctx, "/bin/bash", "-c", sshCloseCmd); err != nil {
 		return nil, fmt.Errorf("failed to stop SSH service: %w", err)
 	}
-	// Stopping sshd leaves open sessions running, and the timer that would
-	// have ended them is gone. pkill exits non-zero when there is none.
-	_ = e.runSudoCommand(ctx, "pkill", "-u", "feralfile", "sshd")
-	if err := e.removeFileIfExists(constants.SSH_AUTHORIZED_KEYS_FILE); err != nil {
-		return nil, fmt.Errorf("failed to remove authorized keys: %w", err)
+	if keyErr != nil {
+		return nil, fmt.Errorf("failed to remove authorized keys: %w", keyErr)
 	}
-	// Best effort: with the key gone a restart opens nothing, whatever the
-	// record says.
-	_ = e.os.Remove(constants.SSH_EXPIRES_FILE)
 
 	return map[string]interface{}{
 		"enabled": false,
@@ -2520,14 +2518,17 @@ func (e *executor) writeAuthorizedKey(publicKey string) error {
 	return e.os.WriteFile(constants.SSH_AUTHORIZED_KEYS_FILE, []byte(key), 0600)
 }
 
+// sshCloseCmd ends the sessions open through this sshd, then stops it:
+// stopping alone leaves them running. Only its own children are ended, so
+// owner Tailscale sessions, which another sshd serves, stay
+// (docs/OWNER_TAILSCALE.md).
+const sshCloseCmd = `p=$(systemctl show -p MainPID --value sshd.service); [ "${p:-0}" -gt 0 ] && pkill -P "$p"; systemctl stop sshd.service`
+
 // scheduleSshDisable closes SSH at the wall-clock time at, which holds
-// across a clock that is set later; a time already past never fires, so the
-// callers only pass one ahead.
+// across a clock that is set later. A time already past never fires, and
+// is an error: the callers then close SSH themselves.
 func (e *executor) scheduleSshDisable(ctx context.Context, at time.Time) error {
-	// Kill active SSH sessions first, then stop the listener.
-	// pkill may exit non-zero if no matching processes exist, so we ignore its exit code with "|| true".
-	disableCmd := "pkill -u feralfile sshd || true; systemctl stop sshd.service"
-	return e.runSudoCommand(
+	if err := e.runSudoCommand(
 		ctx,
 		"systemd-run",
 		"--unit",
@@ -2536,8 +2537,15 @@ func (e *executor) scheduleSshDisable(ctx context.Context, at time.Time) error {
 		at.UTC().Format("2006-01-02 15:04:05 UTC"),
 		"/bin/bash",
 		"-c",
-		disableCmd,
-	)
+		sshCloseCmd,
+	); err != nil {
+		return err
+	}
+	// The time is written to the second, and may have passed meanwhile.
+	if !at.Truncate(time.Second).After(time.Now()) {
+		return fmt.Errorf("the SSH closing time has passed")
+	}
+	return nil
 }
 
 func (e *executor) clearSshDisableTimer(ctx context.Context) error {

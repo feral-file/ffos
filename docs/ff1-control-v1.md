@@ -933,6 +933,9 @@ for every sender, and the reply's `ttlSeconds` and `expiresAt` say what was
 applied. That time holds across a restart of the device: it keeps when SSH
 closes in `/home/feralfile/.state/ssh-expires`, opens SSH again on start for
 the time that is left, and closes it for good when the time has passed.
+A software update is the exception: the updated system starts without the
+key, so SSH is closed after it. Closing SSH ends the sessions open through
+it, and leaves owner Tailscale sessions (`OWNER_TAILSCALE.md`) alone.
 
 **Which commands.** Every owner-tier command, unknown names included, except
 the ones listed in `control/confirm.go` (`unconfirmedOwnerCommands`). Today
