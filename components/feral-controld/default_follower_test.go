@@ -121,12 +121,14 @@ func TestFollowWaitsForAPendingCast(t *testing.T) {
 	timed := playing(oldDefault)
 	other := "https://feed.example/later"
 	timed.CohortPlaylistURL = &other
+	timed.CohortWaiting = true
 	old := oldDefault
 	// The old default itself is still to come, with nothing or something else
 	// on screen meanwhile.
-	waiting := playerlink.Snapshot{CohortPlaylistURL: &old, WaitingSource: &playerlink.WaitingSource{PlaylistURL: oldDefault}}
+	waiting := playerlink.Snapshot{CohortPlaylistURL: &old, CohortWaiting: true, WaitingSource: &playerlink.WaitingSource{PlaylistURL: oldDefault}}
 	queuedUnder := playing("https://feed.example/mine")
 	queuedUnder.CohortPlaylistURL = &old
+	queuedUnder.CohortWaiting = true
 	scheduledUnder := playing("https://feed.example/mine")
 	scheduledUnder.Schedule = json.RawMessage(`{"atMs":1,"playlistUrl":"` + oldDefault + `"}`)
 	// A new timed cast of the URL on screen, none of it due yet.
@@ -157,6 +159,40 @@ func TestFollowSwitchesATimedDefault(t *testing.T) {
 	f := newFollower(t, &followPlayer{state: state}, router, newDefault)
 	require.NoError(t, f.follow(context.Background()))
 	require.Len(t, router.commands, 1)
+}
+
+// A timed default refused with nothing on screen is still named as the waiting
+// source, but nothing of it can arrive any more.
+func TestFollowSwitchesAFailedTimedDefault(t *testing.T) {
+	old := oldDefault
+	state := playerlink.Snapshot{CohortPlaylistURL: &old, WaitingSource: &playerlink.WaitingSource{PlaylistURL: oldDefault}}
+	router := &followRouter{}
+	f := newFollower(t, &followPlayer{state: state}, router, newDefault)
+	require.NoError(t, f.follow(context.Background()))
+	require.Len(t, router.commands, 1)
+}
+
+// A timed cast that failed for good is still named by the player. It holds back
+// neither the switch nor the record, whichever playlist it came from.
+func TestFollowIgnoresATimedCastThatCanNoLongerArrive(t *testing.T) {
+	for name, tc := range map[string]struct {
+		screen, cohort string
+		switched       int
+	}{
+		"of another source over the default": {oldDefault, "https://feed.example/later", 1},
+		"of the default under another":       {"https://feed.example/mine", oldDefault, 0},
+	} {
+		t.Run(name, func(t *testing.T) {
+			state := playing(tc.screen)
+			cohort := tc.cohort
+			state.CohortPlaylistURL = &cohort
+			router := &followRouter{}
+			f := newFollower(t, &followPlayer{state: state}, router, newDefault)
+			require.NoError(t, f.follow(context.Background()))
+			require.Len(t, router.commands, tc.switched)
+			require.Equal(t, newDefault, recorded(t, f))
+		})
+	}
 }
 
 func TestFollowRetriesAFailedSwitch(t *testing.T) {

@@ -428,11 +428,30 @@ int main(){
       check(p.snapshot()["scheduleOutcome"]["outcome"]=="failed"&&p.snapshot()["cohortWaiting"]==false,
             "A refused one-shot cast must not make an active timed cast wait");
       p.tick(2,3000);
-      check(p.snapshot()["cohortWaiting"]==true,"A refused timed activation is still waiting");
+      check(p.snapshot()["cohortWaiting"]==false,"A refused last activation waits for nothing");
+      p.command("playback.replace",{{"playlist",planned},{"activationTimes",{3500,3200}}});
+      p.tick(2,3200);
+      check(p.snapshot()["cohortWaiting"]==true,"A refused activation with a later one left still waits");
       auto retimed=playlist();retimed["items"][0]=planned["items"][0];retimed["items"][0]["duration"]=5;
       p.command("playback.replace",{{"playlist",retimed},{"activationTimes",{4000,5000}}});
       p.tick(2,4000);
       check(p.snapshot()["cohortWaiting"]==true,"A new work from the source on screen still waits while it loads");
+      p.tick(2,5000);
+      check(p.snapshot()["cohortWaiting"]==true,"A last activation still loading must report that it waits");
+      for(int64_t now=10000;now<=40000;now+=10000){p.failed(p.desired()->id,"dead");p.tick(now,5000);}
+      check(p.snapshot()["recovery"]["exhausted"]==true&&p.snapshot()["cohortWaiting"]==false,
+            "A last activation that failed every attempt waits for nothing");
+    }
+    {
+      ff::Store store((directory/"refused-blank.sqlite").string());ff::Playback p(store);p.tick(1,1000);
+      p.command("policy.set",{{"version",1},{"showMatureContent",false},{"strictPersonal",false},{"blockUnratedCurated",false}});
+      auto planned=playlist();planned["items"][1]["contentRating"]="mature";
+      p.command("playback.replace",{{"playlist",planned},{"activationTimes",{2000,3000}}});
+      check(p.snapshot()["cohortWaiting"]==true,"A timed cast with nothing due waits on a blank screen too");
+      // The clock jumps past the first slot, so only the blocked one is due.
+      p.tick(2,3000);
+      check(!p.snapshot()["waitingSource"].is_null()&&p.snapshot()["cohortWaiting"]==false,
+            "A refused cast on a blank screen keeps its source but waits for nothing");
     }
     std::filesystem::remove_all(directory);std::cout<<"Scheduling, durable failure and pause recovery checks passed\n";
   }catch(const std::exception& error){std::filesystem::remove_all(directory);std::cerr<<error.what()<<'\n';return 1;}

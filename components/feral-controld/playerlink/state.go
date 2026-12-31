@@ -84,7 +84,7 @@ type Snapshot struct {
 	// holds, started or not; "" for an inline one, nil when there is none.
 	CohortPlaylistURL *string `json:"cohortPlaylistUrl,omitempty"`
 	// CohortWaiting reports that the screen shows none of that cast's current
-	// works yet.
+	// works and one can still get there.
 	CohortWaiting bool   `json:"cohortWaiting,omitempty"`
 	Context       string `json:"context"`
 	Stopped       bool   `json:"stopped"`
@@ -148,20 +148,20 @@ func (s Snapshot) PlaysPlaylistURL(url string) bool {
 	return !s.Stopped && s.PlaylistRef != nil && s.PlaylistRef.ItemCount > 0 && s.PlaylistURL == url
 }
 
-// HasPendingCast reports a cast that has not taken the screen and that
-// replacing url would cancel: a scheduled one, a timed one still waiting (of
-// url itself too), or a timed one of another source.
-func (s Snapshot) HasPendingCast(url string) bool {
+// HasPendingCast reports a cast still to take the screen, which a replace would
+// cancel: a scheduled one, or a timed one still waiting. CohortWaiting alone
+// says whether a timed cast waits, whatever its source: the player keeps naming
+// one that failed for good, in CohortPlaylistURL and WaitingSource alike.
+func (s Snapshot) HasPendingCast() bool {
 	if len(s.Schedule) > 0 && string(s.Schedule) != "null" {
 		return true
 	}
-	return s.WaitingSource != nil || s.CohortWaiting ||
-		(s.CohortPlaylistURL != nil && *s.CohortPlaylistURL != url)
+	return s.CohortWaiting
 }
 
 // HoldsCastOf reports whether url is on screen or still to come.
 func (s Snapshot) HoldsCastOf(url string) bool {
-	if s.PlaysPlaylistURL(url) || (s.CohortPlaylistURL != nil && *s.CohortPlaylistURL == url) {
+	if s.PlaysPlaylistURL(url) || (s.CohortWaiting && s.CohortPlaylistURL != nil && *s.CohortPlaylistURL == url) {
 		return true
 	}
 	var scheduled struct {

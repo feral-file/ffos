@@ -914,7 +914,8 @@ the player is on that recorded URL, it casts the new URL through the same
 pipeline and records it. This includes a controller's own cast of that URL.
 A player on anything else keeps it, and only the record moves. A scheduled
 cast, or a timed cast that has not taken the screen, delays the switch; so
-does one of the recorded URL itself, whatever is on screen meanwhile. An
+does one of the recorded URL itself, whatever is on screen meanwhile. A timed
+cast that was refused or failed for good delays nothing. An
 unreadable file changes nothing; a new playlist that cannot be fetched or is
 refused leaves the old one on screen, with no rejection notice, and is tried
 again on the next read.

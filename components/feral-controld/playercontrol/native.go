@@ -160,7 +160,7 @@ func (h *Native) Send(ctx context.Context, command commands.Command) (interface{
 	// The default follower's switch is for a device still on the old default,
 	// and is asked here for the same reason as above.
 	if from, ok := ctx.Value(onlyIfPlaylistURLKey{}).(string); ok && method == "playback.replace" &&
-		(!state.PlaysPlaylistURL(from) || state.HasPendingCast(from)) {
+		(!state.PlaysPlaylistURL(from) || state.HasPendingCast()) {
 		return controlFailure("playlist_changed", "Playback changed; playlist switch skipped")
 	}
 	if command.Type == commands.CMD_DISPLAY_PLAYLIST {

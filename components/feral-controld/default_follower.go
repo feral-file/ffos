@@ -141,7 +141,7 @@ func (f *defaultFollower) follow(ctx context.Context) error {
 		return errDefaultFollowPlayerNotReady
 	}
 	switch {
-	case state.PlaysPlaylistURL(previous) && !state.HasPendingCast(previous):
+	case state.PlaysPlaylistURL(previous) && !state.HasPendingCast():
 		// The same pipeline as any cast. The host is asked again, after the
 		// playlist has been fetched, that nothing else was selected meanwhile.
 		castCtx := playercontrol.WithOnlyIfPlaylistURL(commandrouter.WithoutRejectionNotice(ctx), previous)

@@ -94,8 +94,11 @@ verification verdict to an outgoing occurrence from an earlier generation.
 cast's `playlistUrl` (empty for an inline one). A timed cast with nothing due
 yet leaves `playlist`/`playlistUrl` on the work still showing, so this field is
 the only sign of it, and a replacing cast would cancel it. That cast can carry
-the URL already showing, so `cohortWaiting` accompanies the field: true until
-the screen shows one of the timed cast's current works.
+the URL already showing, so `cohortWaiting` accompanies the field: true while
+the screen shows none of the timed cast's current works and one can still get
+there (a later activation is left, or a current work is selected and has load
+attempts left). A refused or failed last activation is not waiting, even while
+`waitingSource` still names the cast.
 
 An accepted playback/seek response identifies its occurrence. Follow snapshots
 for presentation or failure of that occurrence. `outcome: applied` means the
