@@ -268,6 +268,11 @@ label rendered as another's.
 
 The first owner.
 
+- Only the Feral File app becomes one: an `enroll.platform` other than `ios`
+  or `android` is `invalid_request`, whatever the invitation, which stays
+  good. Every other owner is one a phone added (§5.6), so ownership always
+  ends at a phone (§5.5 `last_owner`). `platform` is what the controller
+  called itself: this sorts honest clients, not a program that lies (§13).
 - Valid only in state `legacy` (no active owner grant); otherwise the reply is
   `invitation_invalid`.
 - Admitted on every route: the LAN, the legacy relayer and relay v2
@@ -315,7 +320,8 @@ The first owner.
   spent anyway (§4.3). The first owner retries `enroll` with a new `ctr`,
   with or without the same `inv`: from the `ctl` that holds the
   invitation-approved grant with the same `enc` either form returns that
-  grant (§5.3); anyone else gets `invitation_invalid`. A client recovers
+  grant (§5.3); anyone else gets `invitation_invalid` (`invalid_request` if
+  it is no phone, above). A client recovers
   with that idempotent `enroll`.
 
 ### 5.2 `op=requestAccess`
@@ -431,7 +437,8 @@ never reach the command router):
   is a role (and expiry) change of an **active** grant in place: keys, `nk`,
   window and `createdAt` are kept and `approvedBy` becomes the approver. With
   neither (unknown or revoked `ctl`, nothing pending) it fails `not_pending`.
-  Demoting an owner fails `last_owner` when no other active owner remains.
+  Demoting an owner fails `last_owner` when it may not stop being one (the
+  rule below).
   `expiresAt` must be in the future and is allowed only for
   `role:"controller"`: an owner grant never expires, so the last owner cannot
   silently lapse. A pending-request approval of a `ctl` that already has a
@@ -494,11 +501,40 @@ never reach the command router):
   a `ctl` that the display store holds (a `ctl` is never in both stores).
 
 An owner cannot revoke the last active owner (`last_owner`). That would make
-the device unowned without a reset. An owner whose `platform` is `other` (a
-browser) does not count as the owner left behind when any other owner is
-revoked or demoted: it could not answer its own confirmations (§5.8). An owner may revoke itself while another
-active owner exists. `releaseOwnership` is the one exception: it makes the
-device unowned on purpose.
+the device unowned without a reset. The phone is where ownership ends: a
+phone owner (`platform` `ios` or `android`) is left behind only by another
+phone owner, so the last phone is neither revoked nor demoted, by itself or
+by any other owner, while a computer or a browser still owns the device. It
+gives the device up with `releaseOwnership`, which revokes them all, the one
+exception to `last_owner`: it makes the device unowned on purpose. An owner
+that is no phone may revoke itself, or be revoked, while any other active
+owner exists.
+
+**Remote access goes with the owner who opened it.** SSH and owner Tailscale
+are root on the device and belong to no grant, so an owner who opened them
+could keep them after its grant is gone, and write itself back in. The
+device records which owners sent `sshAccess{"enabled":true}` since SSH was
+last closed for everyone (owner Tailscale is set up from an SSH session, so
+whoever has it opened SSH first). When an owner grant is revoked or becomes
+a controller's and the device keeps another owner:
+
+- that owner is in the record, or the device has no record (firmware before
+  this rule, or an update that did not carry the file): SSH is closed and
+  owner Tailscale is reset, as a release does, and the record starts
+  afresh. An owner who still wants them opens them again;
+- otherwise nothing is closed: removing an owner that never opened SSH
+  leaves the others' access alone.
+
+Closing SSH also ends the sessions that are open. For two minutes after its
+removal an owner's `sshAccess{"enabled":true}` fails: one admitted just
+before the removal would otherwise open SSH after it.
+
+The record is `/home/feralfile/.state/ssh-openers`, outside the control
+state. A first owner's enrollment and a release close SSH for everyone,
+reset owner Tailscale and start the record afresh too. When a Tailscale
+reset fails the record is removed, so the next removal closes everything
+again. It is cleanup, not a guarantee (§13): root that was used before the
+removal may have left something behind.
 
 **Self-revoke.** `revokeController` whose `ctl` is the signer's own is the
 one owner-tier form a **controller** grant may send: a controller that
@@ -667,8 +703,10 @@ idempotent per `ctl`:
 - No record: a new grant (`approvedBy` = the owner, a fresh `nk`). If the
   same `ctl` has a live LAN `requestAccess`, the grant takes that request's
   replay window, so its spent `ctr`s stay spent.
-- An **active** grant: role, expiry, label and platform are replaced; keys,
-  `nk`, window and `createdAt` are kept.
+- An **active** grant: role, expiry and label are replaced; keys, `nk`,
+  window, `createdAt` and platform are kept. The platform decides who may be
+  left as owner (§5.5) and who asks a phone first (§5.8), so no owner
+  rewrites it: `req.platform` is ignored here.
 - A **revoked or expired** record: reactivated with a fresh `nk`, keeping its
   window and `createdAt` (§6), so its old envelopes stay replays.
 - A record whose `enc` differs from `req.enc`: `invalid_request`. `sig` is
@@ -836,9 +874,10 @@ device whose owners are all browsers.
 
 Accepted residuals: a grant's `platform` is what its request says, so a
 browser that is the only kind of owner can make an owner under any platform,
-and that grant is not a browser's afterwards. Beside ff-cli alone there is no
-phone to ask, and a browser's other sensitive commands (`sshAccess` among
-them) run as before this rule.
+and that grant is not a browser's afterwards. Beside ff-cli alone (a device
+whose last phone left on firmware before the `last_owner` rule of §5.5)
+there is no phone to ask, and a browser's other sensitive commands
+(`sshAccess` among them) run as before this rule.
 
 **The question.** The device answers `confirmation_required` with
 `res` `{"id","expiresAt"}` and does not run the command. The browser sends the
@@ -875,13 +914,14 @@ anyone but a phone owner. The app offers them when status lists
 `confirmations` in `control.features` (§11).
 
 **Without a phone owner** the browser is not asked for a confirmation nobody
-could give. A phone cannot go away and leave only browsers as owners
-(`last_owner`, §5.5). Beside another kind of owner, such as ff-cli, the last
-phone may leave, and the browser then runs every owner command directly.
+could give. The last phone cannot go away and leave other owners behind
+(`last_owner`, §5.5), so this is a device no phone ever owned, or one whose
+last phone left on firmware before that rule; the browser there runs every
+owner command directly.
 
 **A lost phone** still counts as a phone owner, so the browser keeps waiting
-for it. Another phone or ff-cli owner can revoke it; if there is none, only a
-factory reset that does not go through the browser helps.
+for it. Another phone owner can revoke it; if there is none, only a factory
+reset that does not go through the browser helps.
 
 **What it does not cover.** `platform` is what the controller called itself,
 shown to the owner who added it. A program that claims to be `cli` is trusted
@@ -2281,9 +2321,11 @@ showed what goes wrong without them.
    notification (§9). An owner approves only after comparing codes.
 7. **Removal.** A controller that removes an FF1 sends a best-effort sealed
    self-revoke (`revokeController` with its own `ctl`, §5.5) before deleting
-   its keys, and deletes them whatever the outcome. An owner's Remove is
-   blocked when it is the last active owner ("add another owner first");
-   the device refuses that self-revoke with `last_owner` anyway.
+   its keys, and deletes them whatever the outcome, except after a verified
+   `last_owner`: the device refuses the self-revoke of the last owner and of
+   the last phone owner (§5.5), and deleting the keys then would leave an
+   owner grant nobody holds. Such an owner's Remove is blocked ("add another
+   phone first"), and it gives the device up with `releaseOwnership`.
 8. **Registration.** A controller adds itself only through §5.6: it shows
    its QR, waits for a sealed result that passes §5.6.3, and treats a
    timeout as "not completed". An owner app sends `approved` only after a
@@ -2353,7 +2395,9 @@ showed what goes wrong without them.
     - **Outcome.** On a verified `ok` the controller saves the grant,
       records the device with `relayV2` in its transports, and, on a first
       claim, sends the sealed `connect` on the route that just worked. A
-      verified `invitation_invalid` returns to the scanner. Enroll comes
+      verified `invitation_invalid` returns to the scanner (a client that
+      is no phone gets `invalid_request` instead and does not offer this
+      path, §5.1). Enroll comes
       before `connect` (§5.1): a claimed `legacy` device is never claimed
       in plaintext.
     - **Asking for the code.** A claimed `legacy` device whose code is not

@@ -41,6 +41,10 @@ const (
 
 	SSH_AUTHORIZED_KEYS_FILE = "/home/feralfile/.ssh/authorized_keys"
 	SSH_DISABLE_UNIT         = "ff1-ssh-disable"
+	// SSH_OPENERS_FILE lists, one ctl per line, the owners that opened SSH
+	// since remote access was last closed for everyone. Absent means not
+	// known (firmware before it, or an update that did not carry it).
+	SSH_OPENERS_FILE = "/home/feralfile/.state/ssh-openers"
 
 	// WORK_FILES_DIR holds per-work folders of files saved by web artworks
 	// (feral-file#3671), written by feral-display under its --state-dir and

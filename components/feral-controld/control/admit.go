@@ -238,6 +238,12 @@ type Admission struct {
 	// and closes the previous owner's remote access whatever the reply says,
 	// because a retry is answered access_revoked (§5.5).
 	Released bool
+	// RemovedOwners lists the owners that stopped being one while the device
+	// keeps another (revokeController, or a role change to controller), once
+	// the write committed. Remote access one of them opened (SSH, owner
+	// Tailscale) is tied to no grant and would outlive this one, so the
+	// caller closes it (§5.5).
+	RemovedOwners []string
 	// RevokedCtls lists the controllers this admission made inactive
 	// (revokeController, including a self-revoke, and releaseOwnership),
 	// once the store write committed. A transport that binds connections to
@@ -1069,11 +1075,13 @@ func (a *Authority) controlCommand(adm *Admission, c RequestClaims, window Windo
 			return a.persistFailure(adm)
 		}
 	}
+	var removedOwners []string
 	err := a.store.Update(func(gs []Grant) ([]Grant, error) {
 		gs, err := setWindow(adm.ctl, window)(gs)
 		if err != nil {
 			return nil, err
 		}
+		owners := activeOwners(gs, now)
 		switch c.Cmd {
 		case CmdApproveController:
 			gs, out, approvedPending = a.approve(gs, display, adm.ctl, c.Req, now)
@@ -1091,6 +1099,8 @@ func (a *Authority) controlCommand(adm *Admission, c RequestClaims, window Windo
 		default:
 			out = a.list(gs, display, adm.ctl)
 		}
+		left := activeOwners(gs, now)
+		removedOwners = slices.DeleteFunc(owners, func(ctl string) bool { return slices.Contains(left, ctl) })
 		return gs, nil
 	})
 	// A committed write is what a restart reads, even when its directory
@@ -1121,6 +1131,8 @@ func (a *Authority) controlCommand(adm *Admission, c RequestClaims, window Windo
 		a.pending = map[string]*pendingRequest{}
 		a.denied = map[string]int64{}
 		adm.Released = true
+	} else {
+		adm.RemovedOwners = removedOwners
 	}
 	// The revoked controller's seq is kept: a re-approval continues the
 	// sequence instead of restarting below what it already saw (§9).
@@ -1227,6 +1239,17 @@ func demotesLastOwner(gs []Grant, ctl string, role Role, now int64) bool {
 	return leavesNoOwner(gs, i, now)
 }
 
+// activeOwners lists the ctls of the active owner grants.
+func activeOwners(gs []Grant, now int64) []string {
+	var ctls []string
+	for _, g := range gs {
+		if g.Role == RoleOwner && g.Active(now) {
+			ctls = append(ctls, g.Ctl)
+		}
+	}
+	return ctls
+}
+
 // activeOthers counts the active grants other than ctl's.
 func activeOthers(gs []Grant, ctl string, now int64) int {
 	n := 0
@@ -1269,8 +1292,8 @@ type registerResult struct {
 
 // register is registerController (§5.6): an owner adds a controller from the
 // keys it scanned off the controller's own screen. It is idempotent per ctl:
-//   - an active grant keeps its keys, nk, window and createdAt and takes the
-//     new role, expiry and label;
+//   - an active grant keeps its keys, nk, window, createdAt and platform and
+//     takes the new role, expiry and label;
 //   - a revoked or expired record is reactivated with a fresh nk, keeping
 //     its window and createdAt;
 //   - a record whose enc differs is refused: ctl = thumb(sig) pins sig, and
@@ -1312,8 +1335,11 @@ func (a *Authority) register(gs []Grant, display []DisplayGrant, approver string
 		return gs, controlResult{failure: "last_owner"}, ""
 	}
 	if i >= 0 && gs[i].Active(now) {
+		// The platform stays what the grant was made with: it decides who
+		// may be left as owner (leavesNoOwner) and who is asked first
+		// (§5.8), and an owner that could rewrite it would decide both.
 		gs[i].Role, gs[i].ExpiresAt, gs[i].ApprovedBy = Role(role), expiresAt, approver
-		gs[i].Label, gs[i].Platform = label, platform
+		gs[i].Label = label
 		return gs, res, ctl
 	}
 	if activeOthers(gs, ctl, now) >= maxActiveGrants {
@@ -1619,15 +1645,22 @@ func (a *Authority) enrollWithInvitation(adm *Admission, c RequestClaims, g Gran
 		// (review round 3 L-2).
 		return a.enrollApproved(adm, c, g, known, now)
 	}
-	invalid := func() (*Admission, error) {
+	refused := func(code string) (*Admission, error) {
 		if known {
-			return a.refuse(adm, g.Ctl, window.Accept(c.Ctr), CodeInvitationInvalid)
+			return a.refuse(adm, g.Ctl, window.Accept(c.Ctr), code)
 		}
 		if pending {
 			p.window = window.Accept(c.Ctr)
 		}
-		return a.fail(adm, CodeInvitationInvalid, nil)
+		return a.fail(adm, code, nil)
 	}
+	if !isPhone(c.Enroll.Platform) {
+		// The first owner is the Feral File app (§5.1): every other owner
+		// is one a phone added, so ownership always ends at a phone
+		// (leavesNoOwner). Whether the invitation was right is not said.
+		return refused(CodeInvalidRequest)
+	}
+	invalid := func() (*Admission, error) { return refused(CodeInvitationInvalid) }
 	if a.stateLocked(now) != StateLegacy {
 		// Every route is admitted, the relay included: the invitation is
 		// sealed to the device key the controller read off the same QR, so

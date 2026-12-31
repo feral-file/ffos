@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"os"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -17,6 +18,8 @@ import (
 	"github.com/stretchr/testify/require"
 	"go.uber.org/zap"
 
+	constants "github.com/feral-file/ffos-user/components/feral-controld/constant"
+	"github.com/feral-file/ffos-user/components/feral-controld/control"
 	"github.com/feral-file/ffos-user/components/feral-controld/mocks"
 	"github.com/feral-file/ffos-user/components/feral-controld/otagate"
 	"github.com/feral-file/ffos-user/components/feral-controld/setupui"
@@ -136,6 +139,10 @@ func TestControlReleased_PaintsInvitationAndClosesAccess(t *testing.T) {
 	mockOS.EXPECT().Remove(gomock.Any()).Return(nil).AnyTimes()
 	mockOS.EXPECT().Stat(ownerTailscaleBin).Return(nil, nil)
 	mockOS.EXPECT().Stat(gomock.Any()).Return(nil, errors.New("absent")).AnyTimes()
+	// SSH is closed for everyone: the record of who opened it starts afresh.
+	recordReset := make(chan struct{})
+	mockOS.EXPECT().WriteFile(constants.SSH_OPENERS_FILE, []byte(nil), gomock.Any()).
+		DoAndReturn(func(string, []byte, os.FileMode) error { close(recordReset); return nil })
 	mockCmd := mocks.NewMockExecCmd(ctrl)
 	mockCmd.EXPECT().CombinedOutput().Return(nil, nil).AnyTimes()
 	mockExec := mocks.NewMockExec(ctrl)
@@ -156,7 +163,7 @@ func TestControlReleased_PaintsInvitationAndClosesAccess(t *testing.T) {
 	e := &executor{logger: zap.NewNop(), setupNarrator: spy, os: mockOS, exec: mockExec, json: wrapper.NewJSON()}
 	e.SetControl(fc)
 	e.ControlReleased()
-	for name, ch := range map[string]chan struct{}{"sshd stop": sshStopped, "tailscale reset": tailscaleReset} {
+	for name, ch := range map[string]chan struct{}{"sshd stop": sshStopped, "tailscale reset": tailscaleReset, "record reset": recordReset} {
 		select {
 		case <-ch:
 		case <-time.After(5 * time.Second):
@@ -170,6 +177,122 @@ func TestControlReleased_PaintsInvitationAndClosesAccess(t *testing.T) {
 	assert.Contains(t, spy.lastURL, "|i|s|e|g", "a claimed device's QR must carry the invitation")
 	assert.Equal(t, int32(1), fc.issued.Load())
 	e.stopInvitationRefresh()
+}
+
+// §5.5: removing an owner closes SSH and owner Tailscale only when that owner
+// opened SSH, or when it is not known who did; the screen is left alone.
+func TestControlOwnersRemoved_ClosesWhatTheRemovedOwnerOpened(t *testing.T) {
+	for name, tc := range map[string]struct {
+		record  []byte // nil: no record
+		removed string
+		closes  bool
+	}{
+		"the removed owner opened SSH": {[]byte("laptop\nphone\n"), "laptop", true},
+		"another owner opened SSH":     {[]byte("phone\n"), "laptop", false},
+		"nobody opened SSH":            {[]byte{}, "laptop", false},
+		"not known who opened SSH":     {nil, "laptop", true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			ctrl := gomock.NewController(t)
+			mockOS := mocks.NewMockOS(ctrl)
+			if tc.record == nil {
+				mockOS.EXPECT().ReadFile(constants.SSH_OPENERS_FILE).Return(nil, errors.New("absent"))
+			} else {
+				mockOS.EXPECT().ReadFile(constants.SSH_OPENERS_FILE).Return(tc.record, nil)
+			}
+			mockOS.EXPECT().IsNotExist(gomock.Any()).Return(true).AnyTimes()
+			mockCmd := mocks.NewMockExecCmd(ctrl)
+			mockCmd.EXPECT().CombinedOutput().Return(nil, nil).AnyTimes()
+			mockExec := mocks.NewMockExec(ctrl)
+			var mu sync.Mutex
+			var ran []string
+			tailscaleReset := make(chan struct{})
+			if tc.closes {
+				// The record starts afresh once SSH is closed for everyone.
+				mockOS.EXPECT().WriteFile(constants.SSH_OPENERS_FILE, []byte(nil), gomock.Any()).Return(nil)
+				mockOS.EXPECT().Stat(ownerTailscaleBin).Return(nil, nil)
+				mockExec.EXPECT().CommandContext(gomock.Any(), "sudo", gomock.Any()).
+					DoAndReturn(func(_ context.Context, _ string, args ...string) wrapper.ExecCmd {
+						mu.Lock()
+						defer mu.Unlock()
+						ran = append(ran, strings.Join(args, " "))
+						if args[0] == "timeout" {
+							close(tailscaleReset)
+						}
+						return mockCmd
+					}).AnyTimes()
+			}
+			spy := &narratorSpy{}
+			e := &executor{logger: zap.NewNop(), setupNarrator: spy, os: mockOS, exec: mockExec, json: wrapper.NewJSON()}
+			e.ControlOwnersRemoved([]string{tc.removed})
+			if tc.closes {
+				select {
+				case <-tailscaleReset:
+				case <-time.After(5 * time.Second):
+					t.Fatal("owner Tailscale was not reset")
+				}
+				mu.Lock()
+				assert.Contains(t, ran, "systemctl stop sshd.service")
+				assert.Contains(t, ran, "pkill -u feralfile sshd", "open sessions end too")
+				mu.Unlock()
+			} else if prev, done := e.sshTurn(); prev != nil {
+				// The decision is made inside the SSH turn: wait it out. The
+				// mocks fail the test on any command or write.
+				<-prev
+				done()
+			}
+			assert.Empty(t, spy.calls, "an owned device shows no code")
+		})
+	}
+}
+
+// The owner that opens SSH is recorded before it opens, so its removal can
+// close it (§5.5). Nothing is written while there is no record.
+func TestSshAccess_RecordsWhoOpensIt(t *testing.T) {
+	owner := control.WithPrincipal(context.Background(), control.Principal{ControllerID: "laptop", Role: control.RoleOwner})
+	for name, tc := range map[string]struct {
+		record []byte
+		writes []byte
+	}{
+		"added to the record":   {[]byte("phone\n"), []byte("phone\nlaptop\n")},
+		"already in the record": {[]byte("laptop\n"), nil},
+		"no record":             {nil, nil},
+	} {
+		t.Run(name, func(t *testing.T) {
+			ctrl := gomock.NewController(t)
+			mockOS := mocks.NewMockOS(ctrl)
+			if tc.record == nil {
+				mockOS.EXPECT().ReadFile(constants.SSH_OPENERS_FILE).Return(nil, errors.New("absent"))
+			} else {
+				mockOS.EXPECT().ReadFile(constants.SSH_OPENERS_FILE).Return(tc.record, nil)
+			}
+			if tc.writes != nil {
+				mockOS.EXPECT().WriteFile(constants.SSH_OPENERS_FILE, tc.writes, gomock.Any()).Return(nil)
+			}
+			e := &executor{logger: zap.NewNop(), os: mockOS}
+			require.NoError(t, e.noteSshOpener(owner))
+			// A plaintext sender has no name to record.
+			require.NoError(t, e.noteSshOpener(context.Background()))
+		})
+	}
+}
+
+// An sshAccess admitted just before its sender's removal may reach its turn
+// after it: it is refused, or SSH would open for an owner nobody removes
+// again. The mocks fail the test on any write or command.
+func TestSshAccess_RefusedForAnOwnerJustRemoved(t *testing.T) {
+	ctrl := gomock.NewController(t)
+	mockOS := mocks.NewMockOS(ctrl)
+	mockOS.EXPECT().ReadFile(constants.SSH_OPENERS_FILE).Return([]byte("phone\n"), nil)
+	e := &executor{logger: zap.NewNop(), os: mockOS, exec: mocks.NewMockExec(ctrl), json: wrapper.NewJSON()}
+	e.ControlOwnersRemoved([]string{"laptop"})
+	laptop := control.WithPrincipal(context.Background(), control.Principal{ControllerID: "laptop", Role: control.RoleOwner})
+	_, err := e.setSshAccessInOrder(laptop, []byte(`{"enabled":true,"publicKey":"ssh-ed25519 AAAA"}`))
+	require.ErrorContains(t, err, "just removed")
+
+	// Added back later, it opens SSH again.
+	e.sshRemoved["laptop"] = time.Now().Add(-2 * sshRemovedHold)
+	assert.False(t, e.removedJustNow(laptop))
 }
 
 func TestRefreshInvitationQR_OnlyWhileShowing(t *testing.T) {

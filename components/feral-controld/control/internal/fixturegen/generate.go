@@ -160,6 +160,7 @@ func (g *gen) positives() error {
 			nil, func(c *control.RequestClaims) {
 				c.Op, c.Cmd, c.Req = control.OpEnroll, "", nil
 				c.Enroll = g.enroll("stranger", "")
+				c.Enroll.Platform = "ios" // The first owner is a phone (§5.1).
 			}, nil, false, ""},
 		{"requestAccess-pending", "A later controller asks for access; the owner gets a sealed controller_approval_request (§5.2).", "stranger", nil,
 			func(c *control.RequestClaims) {

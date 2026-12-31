@@ -2535,18 +2535,20 @@ func TestExecutor_ScreenRotation_ConcurrentTapsAdvanceTwoSteps(t *testing.T) {
 func TestExecutor_OwnerEnrolledRevokesLegacySsh(t *testing.T) {
 	ts := setup(t)
 	defer ts.teardown()
+	// Owner Tailscale goes too; this image has none.
+	ts.mockOS.EXPECT().Stat(gomock.Any()).Return(nil, errors.New("absent")).AnyTimes()
 
 	stopped, done := make(chan struct{}), make(chan struct{})
 	ts.mockJSON.EXPECT().Unmarshal([]byte(`{"enabled":false}`), gomock.Any()).Return(nil)
-	// The authorized_keys removal is the last step.
-	ts.mockOS.EXPECT().IsNotExist(gomock.Any()).DoAndReturn(func(error) bool {
-		close(done)
-		return true
-	})
+	ts.mockOS.EXPECT().IsNotExist(gomock.Any()).Return(true)
+	// Last step: SSH is closed for everyone, so the record of who opened it
+	// starts afresh.
+	ts.mockOS.EXPECT().WriteFile(constants.SSH_OPENERS_FILE, []byte(nil), gomock.Any()).
+		DoAndReturn(func(string, []byte, os.FileMode) error { close(done); return nil })
 	ts.mockExecCmd.EXPECT().CombinedOutput().Return([]byte(""), nil).AnyTimes()
-	ts.mockExec.EXPECT().CommandContext(gomock.Any(), "sudo", "systemctl", gomock.Any(), gomock.Any()).
+	ts.mockExec.EXPECT().CommandContext(gomock.Any(), "sudo", gomock.Any()).
 		DoAndReturn(func(_ context.Context, _ string, args ...string) wrapper.ExecCmd {
-			if args[1] == "stop" && args[2] == "sshd.service" {
+			if len(args) == 3 && args[1] == "stop" && args[2] == "sshd.service" {
 				close(stopped)
 			}
 			return ts.mockExecCmd
@@ -2568,6 +2570,10 @@ func TestExecutor_OwnerEnrolledRevokesLegacySsh(t *testing.T) {
 func TestExecutor_OwnerSshAccessRunsAfterEnrollmentRevocation(t *testing.T) {
 	ts := setup(t)
 	defer ts.teardown()
+	// Closing SSH for everyone starts the record of who opened it afresh.
+	ts.mockOS.EXPECT().WriteFile(constants.SSH_OPENERS_FILE, []byte(nil), gomock.Any()).Return(nil)
+	// Owner Tailscale goes too; this image has none.
+	ts.mockOS.EXPECT().Stat(gomock.Any()).Return(nil, errors.New("absent")).AnyTimes()
 
 	var mu sync.Mutex
 	var events []string

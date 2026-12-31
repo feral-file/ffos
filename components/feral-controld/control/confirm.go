@@ -72,15 +72,23 @@ type confirmation struct {
 	denied    bool
 }
 
+// isPhone reports whether platform names the Feral File app. It is what the
+// controller called itself (§5.8): it sorts honest clients and stolen keys,
+// not a program that lies about what it is.
+func isPhone(platform string) bool {
+	return platform == "ios" || platform == "android"
+}
+
 // isPhoneOwner reports whether g may answer confirmations.
 func isPhoneOwner(g Grant, now int64) bool {
-	return g.Role == RoleOwner && g.Active(now) && (g.Platform == "ios" || g.Platform == "android")
+	return g.Role == RoleOwner && g.Active(now) && isPhone(g.Platform)
 }
 
 // needsConfirmation reports whether g must ask a phone before cmd. Without a
 // phone owner there is nobody to ask, and refusing would lock the only owner
-// out. The last_owner rule (leavesNoOwner) keeps a phone from leaving only
-// browsers behind; beside another owner, such as ff-cli, it may leave.
+// out. The last_owner rule (leavesNoOwner) keeps the last phone from leaving
+// other owners behind, so that is a device no phone ever owned, or one from
+// firmware before the rule.
 func (a *Authority) needsConfirmation(g Grant, c RequestClaims, now int64) bool {
 	if g.Platform != platformOther || TierOf(c.Cmd) != TierOwner || unconfirmedOwnerCommands[c.Cmd] || isSelfRevoke(c, g.Ctl) {
 		return false
@@ -160,11 +168,14 @@ func (a *Authority) browserChangesOwner(g Grant, c RequestClaims, now int64) boo
 }
 
 // leavesNoOwner is the last_owner rule (§5.5): whether owner gs[i] may not
-// stop being one. A browser owner does not count as the owner left behind by
-// any other kind, because it cannot answer its own confirmations.
+// stop being one. The phone is where ownership ends: a phone owner is left
+// behind only by another phone owner, so the last phone cannot leave beside
+// a computer or a browser, and gives the device up with releaseOwnership,
+// which revokes them all. An owner that is no phone may leave beside any
+// other owner.
 func leavesNoOwner(gs []Grant, i int, now int64) bool {
 	for j, g := range gs {
-		if j != i && g.Role == RoleOwner && g.Active(now) && (g.Platform != platformOther || gs[i].Platform == platformOther) {
+		if j != i && g.Role == RoleOwner && g.Active(now) && (isPhone(g.Platform) || !isPhone(gs[i].Platform)) {
 			return false
 		}
 	}

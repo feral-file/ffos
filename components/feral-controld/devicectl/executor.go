@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -158,6 +159,8 @@ type executor struct {
 	// that owner sends next, or it deletes the key that command installed.
 	sshMu   sync.Mutex
 	sshTail chan struct{}
+	// sshRemoved holds when each owner was removed (see sshRemovedHold).
+	sshRemoved map[string]time.Time
 
 	// nameObserver, when set, is notified after the device name is stored so
 	// the mDNS record can be re-registered with it. Same wiring discipline as
@@ -710,7 +713,10 @@ func (e *executor) ControlOwnerEnrolled() {
 	// Remote shell granted while the device had no owner (sshAccess is open
 	// to the LAN on an unclaimed device and to any topic holder in legacy)
 	// must not outlive the owner's arrival (review round 4 L6).
+	// So is owner Tailscale set up from such a shell: with it left up, the
+	// fresh record of who opened SSH would vouch for access nobody owns.
 	e.revokeSshAccess("owner enrollment")
+	go e.resetOwnerTailscale()
 }
 
 // ControlReleased runs after the owner released the device (§5.5
@@ -734,6 +740,111 @@ func (e *executor) ControlReleased() {
 	}()
 }
 
+// ControlOwnersRemoved runs after owners stopped being one on a device that
+// keeps another (§5.5). SSH and owner Tailscale are root on the device and
+// belong to no grant, so an owner that opened SSH could keep them, and with
+// them write itself back in: when one of ctls opened SSH, or it is not known
+// who did, both are closed. Owner Tailscale is set up from an SSH session,
+// so whoever has it opened SSH first. An owner that never did leaves the
+// others' access alone.
+func (e *executor) ControlOwnersRemoved(ctls []string) {
+	if e.exec == nil || e.os == nil {
+		return
+	}
+	e.sshMu.Lock()
+	if e.sshRemoved == nil {
+		e.sshRemoved = map[string]time.Time{}
+	}
+	for _, ctl := range ctls {
+		e.sshRemoved[ctl] = time.Now()
+	}
+	e.sshMu.Unlock()
+	prev, done := e.sshTurn()
+	go func() {
+		if prev != nil {
+			<-prev
+		}
+		openers, known := e.sshOpeners()
+		opened := !known || slices.ContainsFunc(ctls, func(ctl string) bool { return slices.Contains(openers, ctl) })
+		if opened {
+			e.closeSshAccess("owner removal")
+		}
+		// The Tailscale reset may take a minute: not inside the SSH turn.
+		done()
+		if opened {
+			e.resetOwnerTailscale()
+		}
+	}()
+}
+
+// sshRemovedHold is how long after its removal an owner's sshAccess is still
+// refused: a request admitted just before the removal may reach its SSH turn
+// after it, and would open SSH for an owner nobody will remove again. Longer
+// than a request lives; short enough that an owner added back is not stuck.
+const sshRemovedHold = 2 * time.Minute
+
+// removedJustNow reports whether the owner on ctx was removed within
+// sshRemovedHold.
+func (e *executor) removedJustNow(ctx context.Context) bool {
+	p, ok := control.PrincipalFrom(ctx)
+	if !ok {
+		return false
+	}
+	e.sshMu.Lock()
+	defer e.sshMu.Unlock()
+	at, removed := e.sshRemoved[p.ControllerID]
+	if removed && time.Since(at) > sshRemovedHold {
+		delete(e.sshRemoved, p.ControllerID)
+		return false
+	}
+	return removed
+}
+
+// sshOpeners reads SSH_OPENERS_FILE. known is false when it cannot be read.
+func (e *executor) sshOpeners() (ctls []string, known bool) {
+	b, err := e.os.ReadFile(constants.SSH_OPENERS_FILE)
+	if err != nil {
+		return nil, false
+	}
+	return strings.Fields(string(b)), true
+}
+
+// noteSshOpener records the owner on ctx before SSH opens for it. While the
+// record is absent nothing is written: one name would then read as all of
+// them, and an owner from before the record would keep what it opened.
+func (e *executor) noteSshOpener(ctx context.Context) error {
+	p, ok := control.PrincipalFrom(ctx)
+	if !ok || p.ControllerID == "" {
+		return nil
+	}
+	openers, known := e.sshOpeners()
+	if !known || slices.Contains(openers, p.ControllerID) {
+		return nil
+	}
+	return e.os.WriteFile(constants.SSH_OPENERS_FILE, []byte(strings.Join(append(openers, p.ControllerID), "\n")+"\n"), 0600)
+}
+
+// closeSshAccess closes SSH for everyone and starts the record of who opens
+// it afresh. The caller holds the SSH turn.
+func (e *executor) closeSshAccess(after string) {
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	if _, err := e.setSshAccess(ctx, []byte(`{"enabled":false}`)); err != nil {
+		// The record stays: SSH may still be open for whoever is in it.
+		e.logger.Warn("Could not revoke SSH access", zap.String("after", after), zap.Error(err))
+		return
+	}
+	// Stopping sshd leaves open sessions running; a revoked owner must not
+	// keep a root shell. pkill exits non-zero when there is none.
+	_ = e.runSudoCommand(ctx, "pkill", "-u", "feralfile", "sshd")
+	if e.os == nil {
+		return
+	}
+	if err := e.os.WriteFile(constants.SSH_OPENERS_FILE, nil, 0600); err != nil {
+		e.logger.Warn("Could not reset the record of who opened SSH", zap.Error(err))
+	}
+}
+
 // revokeSshAccess runs the sshAccess{enabled:false} steps off the request
 // goroutine. The turn is taken here, before the caller's reply goes out, so
 // any sshAccess sent afterwards runs after this revocation.
@@ -747,11 +858,7 @@ func (e *executor) revokeSshAccess(after string) {
 		if prev != nil {
 			<-prev
 		}
-		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-		defer cancel()
-		if _, err := e.setSshAccess(ctx, []byte(`{"enabled":false}`)); err != nil {
-			e.logger.Warn("Could not revoke SSH access", zap.String("after", after), zap.Error(err))
-		}
+		e.closeSshAccess(after)
 	}()
 }
 
@@ -770,7 +877,12 @@ func (e *executor) resetOwnerTailscale() {
 		return
 	}
 	if err := e.runSudoCommand(context.Background(), "timeout", "-k", "5", "60", ownerTailscaleBin, "reset"); err != nil {
-		e.logger.Warn("Could not revoke owner Tailscale access after ownership release", zap.Error(err))
+		e.logger.Warn("Could not revoke owner Tailscale access", zap.Error(err))
+		// Access may be left that the record no longer accounts for: without
+		// the record the next removal closes everything again.
+		if err := e.removeFileIfExists(constants.SSH_OPENERS_FILE); err != nil {
+			e.logger.Warn("Could not drop the record of who opened SSH", zap.Error(err))
+		}
 	}
 }
 
@@ -2276,6 +2388,12 @@ func (e *executor) setSshAccess(ctx context.Context, args []byte) (interface{}, 
 	if cmdArgs.Enabled {
 		if strings.TrimSpace(cmdArgs.PublicKey) == "" {
 			return nil, fmt.Errorf("publicKey is required to enable SSH")
+		}
+		if e.removedJustNow(ctx) {
+			return nil, fmt.Errorf("this owner was just removed")
+		}
+		if err := e.noteSshOpener(ctx); err != nil {
+			return nil, fmt.Errorf("failed to record who opens SSH: %w", err)
 		}
 		if err := e.writeAuthorizedKey(cmdArgs.PublicKey); err != nil {
 			return nil, fmt.Errorf("failed to write authorized key: %w", err)
