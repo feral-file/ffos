@@ -129,9 +129,14 @@ func TestFollowWaitsForAPendingCast(t *testing.T) {
 	queuedUnder.CohortPlaylistURL = &old
 	scheduledUnder := playing("https://feed.example/mine")
 	scheduledUnder.Schedule = json.RawMessage(`{"atMs":1,"playlistUrl":"` + oldDefault + `"}`)
+	// A new timed cast of the URL on screen, none of it due yet.
+	queuedOverItself := playing(oldDefault)
+	queuedOverItself.CohortPlaylistURL = &old
+	queuedOverItself.CohortWaiting = true
 	for name, state := range map[string]playerlink.Snapshot{
 		"scheduled": scheduled, "timed": timed, "waiting for its first item": waiting,
-		"old default queued under another": queuedUnder, "old default scheduled": scheduledUnder,
+		"timed cast of the old default still to come": queuedOverItself,
+		"old default queued under another":            queuedUnder, "old default scheduled": scheduledUnder,
 	} {
 		t.Run(name, func(t *testing.T) {
 			router := &followRouter{}

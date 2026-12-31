@@ -1853,6 +1853,9 @@
         "cohortPlaylistUrl": {
           "type": "string"
         },
+        "cohortWaiting": {
+          "type": "boolean"
+        },
         "playlistRef": {
           "anyOf": [
             {

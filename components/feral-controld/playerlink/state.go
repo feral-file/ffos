@@ -83,13 +83,16 @@ type Snapshot struct {
 	// CohortPlaylistURL is the playlist URL of the timed cast the player
 	// holds, started or not; "" for an inline one, nil when there is none.
 	CohortPlaylistURL *string `json:"cohortPlaylistUrl,omitempty"`
-	Context           string  `json:"context"`
-	Stopped           bool    `json:"stopped"`
-	Sleeping          bool    `json:"sleeping"`
-	Paused            bool    `json:"paused"`
-	MediaPaused       bool    `json:"mediaPaused"`
-	Loop              string  `json:"loop"`
-	Shuffle           bool    `json:"shuffle"`
+	// CohortWaiting reports that the screen shows none of that cast's current
+	// works yet.
+	CohortWaiting bool   `json:"cohortWaiting,omitempty"`
+	Context       string `json:"context"`
+	Stopped       bool   `json:"stopped"`
+	Sleeping      bool   `json:"sleeping"`
+	Paused        bool   `json:"paused"`
+	MediaPaused   bool   `json:"mediaPaused"`
+	Loop          string `json:"loop"`
+	Shuffle       bool   `json:"shuffle"`
 	// Order lists the current playlist's document indices in play order. It
 	// differs from document order only while shuffled.
 	Order []int `json:"order,omitempty"`
@@ -146,13 +149,14 @@ func (s Snapshot) PlaysPlaylistURL(url string) bool {
 }
 
 // HasPendingCast reports a cast that has not taken the screen and that
-// replacing url would cancel: a scheduled one, a timed one with nothing on
-// screen yet, or a timed one of another source.
+// replacing url would cancel: a scheduled one, a timed one still waiting (of
+// url itself too), or a timed one of another source.
 func (s Snapshot) HasPendingCast(url string) bool {
 	if len(s.Schedule) > 0 && string(s.Schedule) != "null" {
 		return true
 	}
-	return s.WaitingSource != nil || (s.CohortPlaylistURL != nil && *s.CohortPlaylistURL != url)
+	return s.WaitingSource != nil || s.CohortWaiting ||
+		(s.CohortPlaylistURL != nil && *s.CohortPlaylistURL != url)
 }
 
 // HoldsCastOf reports whether url is on screen or still to come.

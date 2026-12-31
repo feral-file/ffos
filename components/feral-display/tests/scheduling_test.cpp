@@ -372,11 +372,15 @@ int main(){
       check(p.desired()->id==old,"Future-only cohort must retain current artwork");
       check(p.snapshot()["waitingSource"].is_null()&&p.snapshot()["cohortPlaylistUrl"]=="",
             "A pending timed cast over a playing one must be visible to controld");
+      check(p.snapshot()["cohortWaiting"]==true,"A timed cast with nothing due must report that it waits");
       check(p.state()["schedule"].is_null(),"Deferred cast must cancel the superseded one-shot schedule");
       p.tick(2,1500);check(p.desired()->id==old,"Superseded schedule must not erase the new plan");
       p.command("schedule.set",{{"playlist",playlist()},{"atMs",4000}});
       p.tick(2,2000);check(p.desired()->item["source"]=="https://example.org/morning","Host must execute timed cohort");
       check(!p.state()["schedule"].is_null(),"Cohort progression must retain a later accepted scheduled cast");
+      check(p.snapshot()["cohortWaiting"]==true,"A timed cast still loading must report that it waits");
+      auto current=p.desired()->id;p.committed(current);p.presented(current);
+      check(p.snapshot()["cohortWaiting"]==false,"A timed cast on screen no longer waits");
       check(p.document(p.state()["boot"]["playlist"])==planned,"Boot intent must retain complete source");
     }
     {
@@ -409,6 +413,26 @@ int main(){
       p.system_boot("second-boot");check(p.snapshot()["scheduleOutcome"]["outcome"]=="failed","Blocked boot intent must leave usable host and explicit failure");
       p.system_boot("second-boot");
       p.command("playback.stop",ff::Json::object());p.tick(2,4000);check(!p.desired(),"Stop cancels timed progression");
+    }
+    {
+      ff::Store store((directory/"waiting.sqlite").string());ff::Playback p(store);p.tick(1,1000);
+      p.command("policy.set",{{"version",1},{"showMatureContent",false},{"strictPersonal",false},{"blockUnratedCurated",false}});
+      auto planned=playlist();planned["items"][1]["contentRating"]="mature";
+      planned["items"][0]["source"]="https://example.org/morning";
+      p.command("playback.replace",{{"playlist",playlist()}});
+      p.command("playback.replace",{{"playlist",planned},{"activationTimes",{2000,3000}}});
+      p.tick(2,2000);
+      auto current=p.desired()->id;p.committed(current);p.presented(current);
+      p.command("schedule.set",{{"playlist",playlist("mature")},{"atMs",2500}});
+      p.tick(2,2500);
+      check(p.snapshot()["scheduleOutcome"]["outcome"]=="failed"&&p.snapshot()["cohortWaiting"]==false,
+            "A refused one-shot cast must not make an active timed cast wait");
+      p.tick(2,3000);
+      check(p.snapshot()["cohortWaiting"]==true,"A refused timed activation is still waiting");
+      auto retimed=playlist();retimed["items"][0]=planned["items"][0];retimed["items"][0]["duration"]=5;
+      p.command("playback.replace",{{"playlist",retimed},{"activationTimes",{4000,5000}}});
+      p.tick(2,4000);
+      check(p.snapshot()["cohortWaiting"]==true,"A new work from the source on screen still waits while it loads");
     }
     std::filesystem::remove_all(directory);std::cout<<"Scheduling, durable failure and pause recovery checks passed\n";
   }catch(const std::exception& error){std::filesystem::remove_all(directory);std::cerr<<error.what()<<'\n';return 1;}

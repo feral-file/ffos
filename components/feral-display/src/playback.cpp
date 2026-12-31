@@ -1549,8 +1549,20 @@ Json Playback::snapshot(bool references) const {
           {"updateOutcome",state_.value("updateOutcome",Json(nullptr))}};
   // waitingSource names a timed cast only while nothing is on screen. A cast
   // accepted over a playing one shows up here alone.
-  if (state_.contains("cohortPlan") && !state_["cohortPlan"].is_null())
-    snapshot["cohortPlaylistUrl"] = state_["cohortPlan"].value("playlistUrl", "");
+  if (state_.contains("cohortPlan") && !state_["cohortPlan"].is_null()) {
+    const auto& plan = state_["cohortPlan"];
+    snapshot["cohortPlaylistUrl"] = plan.value("playlistUrl", "");
+    // Its URL can be the one on screen, so the URL alone cannot tell a cast
+    // still to come from the one playing. It waits until the screen shows one
+    // of its current works, whatever keeps it off.
+    const auto active = plan.value("activeAt", Json(nullptr));
+    const auto& times = plan["activationTimes"];
+    const auto& items = doc(plan["playlist"])["items"];
+    bool shown = false;
+    for (size_t i = 0; presented_ && !shown && i < times.size(); ++i)
+      shown = (times[i].is_null() || times[i] == active) && same_publisher_item(items[i], presented_->item);
+    snapshot["cohortWaiting"] = !shown;
+  }
   if (references) {
     snapshot["playlistRef"] = playlist_reference(documents_.of(state_["playlist"]));
     snapshot["presentedPlaylistRef"] = presented_ ? playlist_reference(presented_->document) : Json(nullptr);

@@ -93,7 +93,9 @@ verification verdict to an outgoing occurrence from an earlier generation.
 `cohortPlaylistUrl` is present while the host holds a timed cast, and is that
 cast's `playlistUrl` (empty for an inline one). A timed cast with nothing due
 yet leaves `playlist`/`playlistUrl` on the work still showing, so this field is
-the only sign of it, and a replacing cast would cancel it.
+the only sign of it, and a replacing cast would cancel it. That cast can carry
+the URL already showing, so `cohortWaiting` accompanies the field: true until
+the screen shows one of the timed cast's current works.
 
 An accepted playback/seek response identifies its occurrence. Follow snapshots
 for presentation or failure of that occurrence. `outcome: applied` means the
