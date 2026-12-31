@@ -908,11 +908,13 @@ kept and the reply is `ok` without a cast.
 
 A device playing the default follows it when `display.json` is pointed
 elsewhere (`default_follower.go`). Controld reads the file at start and every
-5 minutes. When `defaultPlaylistURL` differs from the value it last recorded
+5 minutes. When `defaultPlaylistURL` differs from the default on record
 (`.state/default-playlist`; the built-in URL on a device with no record) and
 the player is on that recorded URL, it casts the new URL through the same
-pipeline and records it. This includes a controller's own cast of that URL.
-A player on anything else keeps it, and only the record moves. A scheduled
+pipeline. This includes a controller's own cast of that URL. A default the
+player has taken becomes the recorded one only once it is on screen: a timed
+one that shows later is recorded then, and followed from there. A player on
+anything else keeps it. A scheduled
 cast, or a timed cast that has not taken the screen, delays the switch; so
 does one of the recorded URL itself, whatever is on screen meanwhile. A timed
 cast that was refused or failed for good delays nothing. An

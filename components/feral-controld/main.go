@@ -1280,11 +1280,7 @@ func initializeApp(
 	// must never be shed by external client traffic, so it bypasses the gate.
 	rawCmdHandler := commandrouter.New(executor, nativeCommands, dp1, poller, mintPairing, offlineCache, kioskReplay, playlistScheduler, json, logger)
 	defaultPlaylist := &defaultRecord{path: constants.DEFAULT_PLAYLIST_FILE}
-	wireNativeDefault(nativeCommands, rawCmdHandler, defaultPlaylistResolver(http.DefaultClient, nativeDisplayConfigURL, logger), func(url string) {
-		if err := defaultPlaylist.save(url); err != nil {
-			logger.Warn("Could not record the default playlist", zap.Error(err))
-		}
-	})
+	wireNativeDefault(nativeCommands, rawCmdHandler, defaultPlaylistResolver(http.DefaultClient, nativeDisplayConfigURL, logger), defaultPlaylist, logger)
 	commandrouter.SetNativeControls(rawCmdHandler, nativePlayer)
 	blockUnratedCurated := config.Get().ContentPolicyTuning(logger).BlockUnratedCurated
 	policyStore, policyErr := contentpolicy.Open(constants.CONTENT_POLICY_FILE, blockUnratedCurated)

@@ -91,12 +91,9 @@ func readDisplayConfig(ctx context.Context, client *http.Client, configURL strin
 	return raw, nil
 }
 
-// pushed is told the URL of every default push a snapshot shows on the wall,
-// for the follower (default_follower.go) to know what this device's default is.
-// It is called before the next cast can land, so records keep the order of
-// playback. One the player only holds for later, or cannot be asked about,
-// leaves the record as it was: the follower records it when it sees it arrive.
-func wireNativeDefault(player *playercontrol.Native, router commandrouter.Handler, playlistURL func(context.Context) string, pushed func(string)) {
+// Every default push the player takes is recorded, for the follower
+// (default_follower.go) to know what this device's default is.
+func wireNativeDefault(player *playercontrol.Native, router commandrouter.Handler, playlistURL func(context.Context) string, record *defaultRecord, logger *zap.Logger) {
 	player.Default = func(ctx context.Context, only bool) (interface{}, error) {
 		if only {
 			snapshot, err := player.Player.Snapshot(ctx)
@@ -108,12 +105,7 @@ func wireNativeDefault(player *playercontrol.Native, router commandrouter.Handle
 			}
 		}
 		url := playlistURL(ctx)
-		castCtx := playercontrol.WithAfterReplace(ctx, func() {
-			if state, err := player.Player.Snapshot(ctx); err == nil && state.PlaysPlaylistURL(url) {
-				pushed(url)
-			}
-		})
-		return router.Process(castCtx, commands.Command{Type: commands.CMD_DISPLAY_PLAYLIST, Arguments: map[string]any{"playlistUrl": url, "contentContext": "curated", "onlyIfNoPlaylist": only}})
+		return router.Process(record.recording(ctx, player.Player, url, logger), commands.Command{Type: commands.CMD_DISPLAY_PLAYLIST, Arguments: map[string]any{"playlistUrl": url, "contentContext": "curated", "onlyIfNoPlaylist": only}})
 	}
 }
 
