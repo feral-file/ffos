@@ -114,13 +114,20 @@ func (a *Authority) hasPhoneOwner(now int64) bool {
 	return false
 }
 
-// opensSSH reports whether c is sshAccess{"enabled":true}. Read as the
-// executor reads it; a request that does not parse opens nothing.
+// opensSSH reports whether c is an sshAccess that may open SSH: every one
+// but exactly {"enabled":false}. The executor reads the request through
+// other decoders than this one, so nothing is inferred from a request that
+// has more to it (an "Enabled" beside "enabled" reads differently there).
 func opensSSH(c RequestClaims) bool {
-	var m struct {
-		Enabled bool `json:"enabled"`
+	if c.Cmd != string(commands.CMD_SSH_ACCESS) {
+		return false
 	}
-	return c.Cmd == string(commands.CMD_SSH_ACCESS) && json.Unmarshal(c.Req, &m) == nil && m.Enabled
+	m, err := strictObject(c.Req, []string{"enabled"}, nil)
+	if err != nil {
+		return true
+	}
+	enabled, err := boolMember(m, "enabled")
+	return err != nil || enabled
 }
 
 // cliRefused reports what no ff-cli grant does, with or without a phone's

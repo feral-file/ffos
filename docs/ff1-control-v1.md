@@ -756,7 +756,11 @@ the app link around it) and `na`, `nc` are the `b64u` strings.
 - **Controller.** It takes the **first** well-formed nonce message, sends
   the reveal and shows the code with words to the effect of "add only if
   the app shows this number". The same `na` again gets the reveal again; a
-  different `na` is ignored, and the code never changes for this QR.
+  different `na` is ignored, and the code never changes for this QR: its
+  sender already knows `nc`. So a QR is good for one scan. An app that gets
+  no reveal (it scanned the QR a second time, or someone else answered it
+  first) says to show a new code, and the controller makes one with new
+  keys, `ps`, `nc` and `channelId`.
 
 Why both nonces, and why `cc`. A hash of the QR alone could be matched
 before anything is shown: about 20 bits fall to generating keys until the
@@ -914,7 +918,8 @@ there for automation, so it is asked little and may do less:
   commands do, by the same question and answer. The yes is for that request,
   its public key and `ttlSeconds` included. On a device with no phone owner
   it is `permission_denied`: ff-cli never opens SSH unasked. Closing SSH
-  asks nobody.
+  asks nobody, and only a `req` of exactly `{"enabled":false}` is closing:
+  any other `sshAccess` is treated as opening.
 - ff-cli decides nobody's access but its own. `registerController`,
   `approveController`, `releaseOwnership` and `revokeController` of any
   `ctl` but its own are `permission_denied`, for owners and controllers

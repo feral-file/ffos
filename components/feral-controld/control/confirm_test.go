@@ -225,6 +225,10 @@ func TestCliManagesNobodyAndAsksForSSH(t *testing.T) {
 	d.expectExecute(cli, d.cmdClaims(cli, "shutdown", `{}`))
 	d.expectExecute(cli, d.cmdClaims(cli, "sshAccess", `{"enabled":false}`))
 
+	// Only the plain closing form is taken for closing.
+	d.expectCode(cli, d.cmdClaims(cli, "sshAccess", `{"enabled":true,"Enabled":false,"publicKey":"ssh-ed25519 AAAA"}`), CodeConfirmationRequired)
+	d.advance(confirmationInterval)
+
 	// Opening SSH waits for the phone, and the yes is for that request.
 	d.expectCode(cli, d.cmdClaims(cli, "sshAccess", sshReq), CodeConfirmationRequired)
 	d.expectOK(phone, d.answer(phone, d.questions(phone)[0].ID, "true"))
