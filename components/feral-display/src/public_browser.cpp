@@ -554,10 +554,10 @@ void PublicBrowser::record_observed_resource(const std::string& raw_url, const s
   if (!hinted_request_.empty() && url == hinted_request_) url = unhinted_request_;
   std::string method = raw_method.empty() ? "GET" : raw_method;
   std::transform(method.begin(), method.end(), method.begin(), [](unsigned char c) { return g_ascii_toupper(c); });
-  if (status < 200 || status >= 400) {
-    if (status >= 400) observed_incomplete_ = true;
-    return;
-  }
+  // Preserve HTTP errors as bounded observations. controld records them as
+  // coverage misses without fetching them again. A failed optional API call
+  // must not discard the document. Navigation errors still fail below.
+  if (status < 200) return;
 
   std::string redirect_to;
   if (!raw_redirect.empty()) {

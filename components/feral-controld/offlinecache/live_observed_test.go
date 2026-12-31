@@ -1084,3 +1084,33 @@ func TestCaptureObserved_RevalidatedNotModifiedCapturesAsComplete(t *testing.T) 
 		assert.False(t, rec.Coverage.Complete)
 	})
 }
+
+func TestCaptureObserved_FailedAPIKeepsDocumentPartial(t *testing.T) {
+	var unexpected atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/" {
+			unexpected.Add(1)
+			http.Error(w, "missing parameter", http.StatusBadRequest)
+			return
+		}
+		w.Header().Set("Content-Type", "text/html")
+		_, _ = w.Write([]byte("<canvas></canvas>"))
+	}))
+	defer srv.Close()
+	store := offlinecache.NewStore(t.TempDir(), wrapper.NewOS(), wrapper.NewJSON(), zap.NewNop())
+	client := wrapper.NewHTTPClient()
+	cap := offlinecache.NewCapturer(nil, nil, client, client, publicResolver{}, store, wrapper.NewJSON(), wrapper.NewIO(), wrapper.NewClock(), 0, zap.NewNop())
+	item := dp1playlist.PlaylistItem{Source: srv.URL + "/"}
+	rec, err := cap.(offlinecache.ObservedCapturer).CaptureObserved(context.Background(), item, item.Source, []offlinecache.ObservedResource{
+		{URL: item.Source, Method: "GET", Status: 200, MimeType: "text/html"},
+		{URL: srv.URL + "/api", Method: "GET", Status: 400},
+	})
+	require.NoError(t, err)
+	require.False(t, rec.Coverage.Complete)
+	assert.Contains(t, rec.Coverage.Reason, "http_error(400)")
+	assert.Zero(t, unexpected.Load())
+	saved, err := store.LoadItem(offlinecache.SourceKey(item.Source))
+	require.NoError(t, err)
+	require.NotEmpty(t, saved.Resources)
+	assert.NotEmpty(t, saved.Resources[0].SHA256)
+}

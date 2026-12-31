@@ -90,3 +90,12 @@ CEF is pinned in `maintenance/cef-ff1.json`; FFmpeg, mpv, wlroots, and SDK archi
 ```sh
 pacman -Q $(awk '{print $1}' ffos-worker-packages.lock) | diff -u ffos-worker-packages.lock -
 ```
+
+### Live offline capture and HTTP errors
+
+A failed navigation still fails the work. When the document loads but a
+subrequest returns an HTTP error, the live observer includes its status in
+the bounded resource list. Controld keeps the document and other usable
+responses, reports partial coverage, and skips refetching the error.
+A work that requires a live API or blockchain RPC can still use its own
+offline fallback. Partial coverage does not promise identical playback.

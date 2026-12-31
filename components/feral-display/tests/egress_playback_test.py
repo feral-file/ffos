@@ -21,7 +21,7 @@ origin = "http://93.184.216.34:18080/"
 Path("public.svg").write_text('<svg xmlns="http://www.w3.org/2000/svg" width="2" height="2"/>')
 for name in ("heartbeat", "image-ok", "ws-ok"):
     Path(name).write_text("ok")
-Path("first.html").write_text("<body style='background:blue'>first</body>")
+Path("first.html").write_text("<body style='background:blue'>first<script>fetch('/optional-api')</script></body>")
 Path("second.html").write_text("""<body style="background:green">second<script>
 setTimeout(() => {
   const img = new Image();
@@ -96,10 +96,14 @@ with tempfile.TemporaryDirectory() as home, socket.socket() as host:
     with running_player():
         call("connectivity.set", {"online": True})
         call("playback.replace", {"playlist": {"items": [
-            {"source": origin + "first.html", "duration": 6},
+            {"source": origin + "first.html", "duration": 10},
             {"source": origin + "second.html", "duration": 0}]}})
         wait_for(lambda s: s["renderer"] == "presented" and s["selected"]["index"] == 0)
-        time.sleep(7)
+        observed = wait_for(lambda s: s.get("liveObserved"))["liveObserved"]
+        assert not observed.get("incomplete"), observed
+        statuses = {r["url"]: r["status"] for r in observed["resources"]}
+        assert statuses[origin + "first.html"] == 200 and statuses[origin + "optional-api"] == 404
+        time.sleep(10)
         wait_for(lambda s: s["renderer"] == "presented" and s["selected"]["index"] == 1
                  and requests("/image-ok") and requests("/ws-ok") and requests("/heartbeat") >= 2)
         call("playback.sleep", {"sleeping": True})
